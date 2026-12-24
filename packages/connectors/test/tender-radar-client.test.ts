@@ -267,23 +267,24 @@ describe('TenderRadarClient errors, retries and cancellation', () => {
     expect(denied.request).toHaveBeenCalledTimes(1);
   });
 
-  it('retries keyed writes with the same key and honors Retry-After', async () => {
+  it('does not retry keyed writes on 429/5xx/network: exactly 1 attempt and 1 key even with maxRetries=2', async () => {
     const sleep = vi.fn(async () => undefined);
-    const { client, request } = harness(async (_input, attempt) => attempt === 1
-      ? { status: 429, headers: { 'retry-after': '2' }, data: { code: 'RATE_LIMITED' } }
-      : ok({ released: true }), { sleep });
-    await client.releaseClaim('tender-1', { idempotencyKey: 'replay-1' });
-    expect(request).toHaveBeenCalledTimes(2);
+    const { client, request } = harness(async () => ({ status: 429, headers: { 'retry-after': '2' }, data: { code: 'RATE_LIMITED' } }), { sleep });
+    await expectCode(client.releaseClaim('tender-1', { idempotencyKey: 'replay-1' }), 'RATE_LIMITED');
+    expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][0].idempotencyKey).toBe('replay-1');
-    expect(request.mock.calls[1][0].idempotencyKey).toBe('replay-1');
-    expect(sleep).toHaveBeenCalledWith(2_000, undefined);
-  });
+    expect(sleep).not.toHaveBeenCalled();
 
-  it('does not retry a failed write after exhausting retries or retry cancelled requests', async () => {
     const failed = harness(async () => ok({}, 500), { maxRetries: 1, sleep: async () => undefined });
     await expectCode(failed.client.claimTender('tender-1'), 'INTERNAL_ERROR');
-    expect(failed.request).toHaveBeenCalledTimes(2);
+    expect(failed.request).toHaveBeenCalledTimes(1);
 
+    const network = harness(async () => { throw new Error('connection refused'); }, { sleep: async () => undefined });
+    await expectCode(network.client.claimTender('tender-1'), 'TRANSPORT_ERROR');
+    expect(network.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry cancelled requests', async () => {
     const controller = new AbortController();
     controller.abort('user navigated away');
     const cancelled = harness();

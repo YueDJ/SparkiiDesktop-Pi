@@ -299,7 +299,7 @@ describe('P1-1a radar-lifecycle.db schema v1 and RadarLifecycleService scaffold'
       .toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
     resolution = { state: 'confirmed', accountKey: 'user-A' };
     const sync = await hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.lifecycle.sync', {});
-    expect(sync).toMatchObject({ ok: true, data: { skipped: true, reason: 'delta-not-implemented' } });
+    expect(sync).toMatchObject({ ok: true, data: { skipped: true, reason: 'legacy' } });
     expect(fetchImpl).not.toHaveBeenCalled();
     lifecycle.close();
   });

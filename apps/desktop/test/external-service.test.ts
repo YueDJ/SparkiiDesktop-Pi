@@ -523,7 +523,7 @@ describe('P-TR3 request boundary, retries and cancellation', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('retries GET and idempotent writes with one key, but not non-idempotent writes', async () => {
+  it('retries GET but never writes (including keyed writes): write 429/5xx is exactly 1 HTTP attempt (§3.7 N6)', async () => {
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(json({ error: true }, { status: 503, headers: { 'retry-after': '0' } }))
       .mockResolvedValueOnce(json({ error: true }, { status: 429, headers: { 'retry-after': '0' } }))
@@ -532,14 +532,18 @@ describe('P-TR3 request boundary, retries and cancellation', () => {
     await configure(hub);
     vi.mocked(fetchImpl).mockClear();
     const request: ConnectorRequest = { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: { status: 'following' }, idempotencyKey: 'action-1' };
-    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: true });
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(vi.mocked(fetchImpl).mock.calls.map(([, init]) => new Headers(init?.headers).get('idempotency-key'))).toEqual(['action-1', 'action-1', 'action-1']);
-
-    vi.mocked(fetchImpl).mockClear();
-    vi.mocked(fetchImpl).mockResolvedValue(json({ error: true }, { status: 500 }));
-    expect(await hub.request('session:a', 'radar', { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: {} })).toMatchObject({ ok: false });
+    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: false });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(new Headers(vi.mocked(fetchImpl).mock.calls[0]?.[1]?.headers).get('idempotency-key')).toBe('action-1');
+
+    // GET still retries up to 2 times (3 HTTP attempts total) with Retry-After honored.
+    vi.mocked(fetchImpl).mockReset();
+    vi.mocked(fetchImpl)
+      .mockResolvedValueOnce(json({ error: true }, { status: 503, headers: { 'retry-after': '0' } }))
+      .mockResolvedValueOnce(json({ error: true }, { status: 429, headers: { 'retry-after': '0' } }))
+      .mockResolvedValue(json({ ok: true }));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/me' })).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it('honors Retry-After before retrying', async () => {

@@ -195,7 +195,7 @@ export function RadarList({
   const searchQ = filters.q.trim();
 
   return <div className="radar-list-view">
-    <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />{loading ? '同步中…' : '刷新'}</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
+    <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" aria-label="刷新" onClick={onRefresh} disabled={loading}><Icon name="refresh" />{loading ? '同步中…' : '刷新'}</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
     <StatusSlot
       testId="radar-offline-slot"
       tone="error"

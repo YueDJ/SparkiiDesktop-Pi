@@ -161,13 +161,13 @@ function WhoFollows({ rows, item, busy, onStatus, bidImported }: {
     <dl>{rows.map((row) => <div className="fact-row value" key={row.key} data-who={row.key} title={row.title}>
       <dt>{row.label}</dt>
       <dd>{row.key === 'status' && !privateItem
-        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => { if (!archived || event.target.value === 'won' || event.target.value === 'lost') onStatus(event.target.value); }}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
+        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => onStatus(event.target.value)}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
         : row.value}</dd>
     </div>)}
     {bidRow ? <div className="fact-row value" data-who={bidRow.key} title={bidRow.title}><dt>{bidRow.label}</dt><dd>{bidRow.value}</dd></div> : null}
     </dl>
     {archived ? <p className="muted archived-result-note" data-testid="archived-result-action-note">{ARCHIVED_RESULT_ACTION_NOTE}</p> : null}
-    {archived && !isClaimedTeam(item) ? <p className="archived-result-hint" data-testid="archived-result-hint" role="note">{UNCLAIMED_ARCHIVED_RESULT_HINT}</p> : null}
+    {archived && !isClaimedTeam(item) ? <p className="archived-result-hint" data-testid="detail-archived-result-hint" role="note">{UNCLAIMED_ARCHIVED_RESULT_HINT}</p> : null}
   </section>;
 }
 

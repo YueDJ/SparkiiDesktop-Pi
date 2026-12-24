@@ -256,7 +256,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
     expect(inPlace.textContent).toBe('已归档 · 不能生成新详评');
 
     // Unclaimed archived row shows the fixed pre-confirm hint.
-    expect(screen.getByTestId('archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
+    expect(screen.getByTestId('detail-archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
     const select = screen.getByRole('combobox', { name: '商机状态' }) as HTMLSelectElement;
     const options = [...select.options];
     expect(options.find((option) => option.value === 'new')?.disabled).toBe(true);
@@ -288,7 +288,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
       item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false}
     />);
-    expect(screen.queryByTestId('archived-result-hint')).toBeNull();
+    expect(screen.queryByTestId('detail-archived-result-hint')).toBeNull();
     expect(document.body.textContent).not.toContain(UNCLAIMED_ARCHIVED_RESULT_HINT);
   });
 
@@ -456,7 +456,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     // Provide removed/capabilities via the same personal/session local action delegate.
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });
@@ -498,16 +498,16 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     expect(fixture.requests.some((request) => request.path.endsWith('/claim') || request.path.endsWith('/analyses'))).toBe(false);
 
     // Unclaimed hint is fixed before confirm; won/lost backfill succeeds (owner/admin path).
-    expect(screen.getByTestId('archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
+    expect(screen.getByTestId('detail-archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
     fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'won' } });
     const dialog = await screen.findByRole('dialog', { name: '回填中标结果' });
-    expect(within(dialog).getByTestId('write-confirm-archived-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
+    expect(within(dialog).getByTestId('archived-result-hint').textContent).toBe(UNCLAIMED_ARCHIVED_RESULT_HINT);
     fireEvent.change(within(dialog).getByLabelText('结果说明（选填）'), { target: { value: '  已中标，说明  ' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认回填' }));
     await waitFor(() => expect(fixture.requests.some((request) => request.method === 'POST' && request.path.endsWith('/status'))).toBe(true));
     const post = fixture.requests.find((request) => request.method === 'POST' && request.path.endsWith('/status'))!;
     expect(post.json).toEqual({ status: 'won', note: '  已中标，说明  ' });
-    expect(post.headers?.['If-Match']).toBe('W/"511"');
+    expect(post.headers?.['If-Match']).toBe('W/"514"');
     expect(fixture.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/status'))).toHaveLength(1);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '回填中标结果' })).toBeNull());
     expect((screen.getByRole('combobox', { name: '商机状态' }) as HTMLSelectElement).value).toBe('won');
@@ -521,7 +521,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });
@@ -536,7 +536,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'lost' } });
     const dialog = await screen.findByRole('dialog', { name: '回填中标结果' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认回填' }));
-    const card = await screen.findByTestId('write-failure-card');
+    const card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('没有权限执行这次操作');
     expect(card.textContent).toContain(UNCLAIMED_ARCHIVED_RESULT_HINT);
     expect(within(card).queryByRole('button', { name: '重试' })).toBeNull();
@@ -544,9 +544,9 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(fixture.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/status'))).toHaveLength(1);
     expect(fixture.requests.filter((request) => request.path === '/v1/tenders/T-ARCH').length).toBe(detailRequestsBefore);
-    expect(screen.getByTestId('write-failure-card')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('write-failure-close'));
-    expect(screen.queryByTestId('write-failure-card')).toBeNull();
+    expect(screen.getByTestId('radar-conflict-card')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('conflict-close'));
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
   }, 20_000);
 
   it('archived result note >4000 code points is blocked locally with request count 0', async () => {
@@ -555,7 +555,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });
@@ -588,7 +588,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
       const { store, localActionMock } = memoryStore();
       const delegate = localActionMock.getMockImplementation();
       localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-        if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+        if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
         if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
         return delegate!(service, action, args);
       });
@@ -601,7 +601,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
       fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'won' } });
       const dialog = await screen.findByRole('dialog', { name: '回填中标结果' });
       fireEvent.click(within(dialog).getByRole('button', { name: '确认回填' }));
-      const card = await screen.findByTestId('write-failure-card');
+      const card = await screen.findByTestId('radar-conflict-card');
       if (code === 'TENDER_ARCHIVED') {
         expect(card.textContent).toContain('这条商机已归档');
         expect(card.textContent).toContain('更新状态没有提交');
@@ -631,7 +631,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });
@@ -653,7 +653,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       if (action === 'radar.lifecycle.removed.record') return { ok: true, data: { recorded: true } };
       return delegate!(service, action, args);
@@ -676,7 +676,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     const { store, localActionMock } = memoryStore();
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });
@@ -710,7 +710,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     await store.addManual(privateItem() as never, {});
     const delegate = localActionMock.getMockImplementation();
     localActionMock.mockImplementation(async (service: string, action: string, args?: Record<string, unknown>) => {
-      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: true, annotations: true, writeIdempotency: true }, confirmed: true } };
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true }, confirmed: true } };
       if (action === 'radar.lifecycle.removed.list') return { ok: true, data: { items: [] } };
       return delegate!(service, action, args);
     });

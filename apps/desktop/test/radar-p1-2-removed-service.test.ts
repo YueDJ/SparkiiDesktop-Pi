@@ -125,7 +125,7 @@ describe('P1-2 removed tombstones / detail 404 and read-forbidden local actions'
     expect(lifecycle.listAnnotations('user-A')).toEqual([]);
     expect(lifecycle.listRemoved('user-A')).toEqual([]);
     expect(lifecycle.listAttachmentIndex('user-A')).toEqual([]);
-    expect(lifecycle.getSyncState('user-A')).toBeUndefined();
+    expect(lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1 });
     expect(lifecycle.listTenders('user-B')).toMatchObject([{ id: 'T-B' }]);
     // Login state is not touched by the read-403 local action.
     expect(resolution).toEqual({ state: 'confirmed', accountKey: 'user-A' });

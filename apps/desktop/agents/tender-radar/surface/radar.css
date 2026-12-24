@@ -980,3 +980,4 @@ input[type=checkbox] { accent-color:var(--accent); }
   padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-btn);
   background: var(--surface-2); font-size: var(--fs-sm);
 }
+.radar-conflict-slot { padding: 8px 16px 0; }

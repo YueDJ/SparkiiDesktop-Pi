@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   TENDER_RADAR_SERVICE, TENDER_RADAR_TOOL_DECLARATIONS, createTenderRadarMockTransport,
-  containsContactData, type ToolResult,
+  containsContactData, formatIfMatch, normalizeConflictCurrent, type TenderConflictCurrent, type ToolResult,
 } from '@sparkii/connectors';
 import { ExternalServiceHub, type ExternalServiceDefinition } from './external-service.js';
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
@@ -13,7 +13,83 @@ import { sanitizeFileName } from '../../shared/safe-filename.js';
 
 const SAFE_TARGET_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
+const failureWith = (error: { code: string; message: string; status?: number; requestId?: string; current?: unknown }): ToolResult => ({
+  ok: false, error,
+});
 const safeTargetId = (value: unknown): value is string => typeof value === 'string' && SAFE_TARGET_ID.test(value) && !/^[A-Za-z]:/.test(value);
+
+type RadarAccountInfo = { confirmed: boolean; accountKey?: string };
+function radarAccountOf(rt: Runtime): RadarAccountInfo {
+  const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
+  const resolved = platform && typeof platform.resolveAccount === 'function' ? platform.resolveAccount() : undefined;
+  if (resolved?.state === 'confirmed') return { confirmed: true, accountKey: resolved.accountKey };
+  if (resolved?.state === 'local') return { confirmed: false, accountKey: 'local' };
+  return { confirmed: false };
+}
+
+function headerOf(headers: Record<string, string> | undefined, name: string): { key: string; value: string } | undefined {
+  if (!headers) return undefined;
+  const found = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  return found ? { key: found[0], value: found[1] } : undefined;
+}
+
+function radarConflictCurrentOf(value: unknown): TenderConflictCurrent | undefined {
+  return normalizeConflictCurrent(value);
+}
+
+const CONFLICT_REFRESH_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'PRECONDITION_REQUIRED']);
+const CONFLICT_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED', 'PRECONDITION_REQUIRED', 'IDEMPOTENCY_CONFLICT', 'NOT_FOUND']);
+
+/**
+ * Shared main-process 409/428 handling (desktop design §5.3/§5.7):
+ * merge error.current into cache (clears detail_revision), then at most ONE detail
+ * refresh without If-None-Match; never replays the write request.
+ */
+const TENDER_LEVEL_WRITE_ACTIONS = new Set(['tender.claim', 'tender.release', 'tender.status', 'analysis.create']);
+
+async function applyRadarWriteConflict(
+  rt: Runtime,
+  accountKey: string | undefined,
+  tenderId: string | undefined,
+  code: string,
+  rawCurrent: unknown,
+  refreshDetail: (tenderId: string) => Promise<{ ok: boolean; status?: number; data?: unknown; error?: { code?: string; message?: string } }>,
+  action?: string,
+): Promise<void> {
+  const lifecycle = rt.radarLifecycle;
+  if (!lifecycle || !accountKey || !tenderId) return;
+  // R3: only tender-level writes treat 404 NOT_FOUND as proof the tender vanished.
+  // Analysis child resources (cancel/feedback/export 404) are action-level errors: no tender deletion.
+  const tenderLevelAction = action !== undefined && TENDER_LEVEL_WRITE_ACTIONS.has(action);
+  if (code === 'NOT_FOUND' && !tenderLevelAction) return;
+  const current = radarConflictCurrentOf(rawCurrent);
+  const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
+  const forceDelete = code === 'TENDER_DELETED' || (code === 'NOT_FOUND' && tenderLevelAction) || currentDeleted;
+  let deleted = false;
+  if (forceDelete) {
+    // Even when error.current is present but deletedAt is empty, a TENDER_DELETED/404 write
+    // must tombstone the local row and clear attachment index/bytes (B2/B3).
+    await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', current?.revision, code, current);
+    deleted = true;
+  } else if (current) {
+    const merged = await lifecycle.applyConflictCurrent(accountKey, current, code);
+    deleted = merged?.deleted === true;
+  }
+  if (deleted || !CONFLICT_REFRESH_CODES.has(code)) return;
+  // At most one auto detail refresh; explicitly without If-None-Match so a 304 cannot swallow it.
+  const refreshed = await refreshDetail(tenderId);
+  if (refreshed.ok && refreshed.status !== undefined && refreshed.status >= 200 && refreshed.status < 300) {
+    if (refreshed.data !== undefined) lifecycle.upsertTenderFromDetail(accountKey, refreshed.data);
+  } else if (refreshed.status === 404) {
+    await lifecycle.markTenderDeleted(accountKey, tenderId);
+  }
+}
+
+/** Write success backfill into main cache (6 lifecycle fields; detail_revision=NULL). */
+function applyRadarWriteBackfill(rt: Runtime, accountKey: string | undefined, tenderId: string | undefined, action: string, data: unknown): void {
+  if (!rt.radarLifecycle || !accountKey || !tenderId) return;
+  rt.radarLifecycle.applyWriteResponse(accountKey, tenderId, data, action);
+}
 
 function createTenderRadarSessionIsolation(rt: Runtime): {
   guard: NonNullable<Runtime['sessionPromptGuard']>;
@@ -148,18 +224,79 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
     } catch { return true; }
   };
   const WRITE_TOOLS = new Set(['tender.generate_analysis', 'tender.status', 'tender.claim', 'tender.feedback']);
+  const ACTION_OF_TOOL: Record<string, string> = {
+    'tender.generate_analysis': 'analysis.create',
+    'tender.status': 'tender.status',
+    'tender.claim': 'tender.claim',
+    'tender.feedback': 'analysis.feedback',
+  };
   return async ({ toolName, args, owner, targetTenderId, target, request }) => {
+    const account = radarAccountOf(rt);
     if (WRITE_TOOLS.has(toolName)) {
-      const platform = (rt as unknown as { platform?: { resolveAccount?: () => import('./tender-radar-account.js').RadarAccountResolution } }).platform;
-      const resolved = platform && typeof platform.resolveAccount === 'function' ? platform.resolveAccount() : undefined;
-      if (resolved?.state === 'unconfirmed') {
+      if (radarAccountOf(rt).confirmed === false && (rt as unknown as { platform?: { resolveAccount?: () => { state: string } } }).platform?.resolveAccount?.().state === 'unconfirmed') {
         return failure('IDENTITY_UNCONFIRMED', '当前账号尚未确认，请联网后重试');
       }
-      if (rt.radarCapabilities && resolved?.state === 'confirmed') {
-        const snapshot = rt.radarCapabilities.snapshot(resolved.accountKey);
+      if (rt.radarCapabilities && account.confirmed) {
+        const snapshot = rt.radarCapabilities.snapshot(account.accountKey);
         if (!snapshot.confirmed) return failure('CAPABILITY_UNKNOWN', '正在确认平台能力，请稍后重试');
       }
     }
+    /** Tool writes: inject If-Match from main cache (or detail read first) + one Idempotency-Key per attempt. */
+    const performToolWrite = async (action: string, writeRequest: {
+      method: 'POST' | 'PUT' | 'DELETE'; path: string; json?: unknown;
+    }) => {
+      const snapshot = rt.radarCapabilities && account.confirmed ? rt.radarCapabilities.snapshot(account.accountKey) : undefined;
+      const lifecycleRequired = snapshot?.confirmed === true && snapshot.state === 'ready' && snapshot.enabled.lifecycle === true;
+      const idempotencyKey = randomUUID();
+      let ifMatch: string | undefined;
+      if (lifecycleRequired && targetTenderId && rt.radarLifecycle && account.accountKey) {
+        const cached = rt.radarLifecycle.getTender(account.accountKey, targetTenderId);
+        let revision = typeof cached?.revision === 'number' && cached.revision > 0 ? cached.revision : undefined;
+        if (revision === undefined) {
+          // lifecycle=true and no usable cached row/revision: read detail first (never skip If-Match).
+          const detail = await request({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}` });
+          if (!detail.ok) return failureWith(detail.error ?? { code: 'TARGET_UNKNOWN', message: 'detail read failed' });
+          const data = detail.data && typeof detail.data === 'object' && !Array.isArray(detail.data)
+            ? detail.data as Record<string, unknown> : null;
+          const rawRevision = data?.revision;
+          if (typeof rawRevision === 'number' && Number.isSafeInteger(rawRevision) && rawRevision > 0) {
+            revision = rawRevision;
+            rt.radarLifecycle.upsertTenderFromDetail(account.accountKey, data);
+          }
+          if (revision === undefined) return failure('TARGET_UNKNOWN', '商机版本不可用，请刷新后重试');
+        }
+        ifMatch = formatIfMatch(revision);
+      }
+      const writeResult = await request({
+        method: writeRequest.method,
+        path: writeRequest.path,
+        ...(writeRequest.json !== undefined ? { json: writeRequest.json } : {}),
+        idempotencyKey,
+        ...(ifMatch ? { headers: { 'If-Match': ifMatch } } : {}),
+      });
+      if (writeResult.ok) {
+        applyRadarWriteBackfill(rt, account.accountKey, targetTenderId, action, writeResult.data);
+        return writeResult;
+      }
+      const error = writeResult.error ?? { code: 'INTERNAL_ERROR', message: 'write failed' };
+      if (CONFLICT_CODES.has(error.code)) {
+        await applyRadarWriteConflict(
+          rt, account.accountKey, targetTenderId, error.code, error.current,
+          async (tenderId) => {
+            const refreshed = await request({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(tenderId)}` });
+            return refreshed.ok
+              ? { ok: true, status: 200, data: refreshed.data }
+              : { ok: false, status: refreshed.error?.status, error: refreshed.error };
+          },
+          action,
+        );
+      }
+      const normalizedCurrent = normalizeConflictCurrent(error.current);
+      return failureWith({
+        ...error,
+        ...(normalizedCurrent ? { current: normalizedCurrent } : {}),
+      });
+    };
     if (toolName === 'tender.search') {
       const privateContext = await privateContextEnabled(owner);
       const privateFields = ['q', 'category', 'region', 'cursor'].filter((key) => typeof args[key] === 'string');
@@ -168,36 +305,40 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
         return failure('PRIVACY_DENIED', '自由文本搜索和游标在私有上下文开启时不可用');
       }
       return request({
-      method: 'GET', path: '/v1/tenders',
-      query: {
-        scope: 'team',
-        ...(typeof args.q === 'string' ? { q: args.q } : {}),
-        ...(typeof args.category === 'string' ? { category: args.category } : {}),
-        ...(typeof args.region === 'string' ? { region: args.region } : {}),
-        ...(typeof args.status === 'string' ? { status: args.status } : {}),
-        ...(typeof args.minScore === 'number' ? { minScore: args.minScore } : {}),
-        ...(typeof args.hasDetail === 'boolean' ? { hasDetail: args.hasDetail } : {}),
-        ...(typeof args.cursor === 'string' ? { cursor: args.cursor } : {}),
-        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-      },
-    });
+        method: 'GET', path: '/v1/tenders',
+        query: {
+          scope: 'team',
+          ...(typeof args.q === 'string' ? { q: args.q } : {}),
+          ...(typeof args.category === 'string' ? { category: args.category } : {}),
+          ...(typeof args.region === 'string' ? { region: args.region } : {}),
+          ...(typeof args.status === 'string' ? { status: args.status } : {}),
+          ...(typeof args.minScore === 'number' ? { minScore: args.minScore } : {}),
+          ...(typeof args.hasDetail === 'boolean' ? { hasDetail: args.hasDetail } : {}),
+          ...(typeof args.cursor === 'string' ? { cursor: args.cursor } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        },
+      });
     }
     if (toolName === 'news.list') return request({ method: 'GET', path: '/v1/news' });
     if (toolName === 'sources.health') return request({ method: 'GET', path: '/v1/sources/health' });
     if (toolName === 'tender.get') return request({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}` });
-    if (toolName === 'tender.generate_analysis') return request({
-      method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/analyses`,
-      json: { type: args.analysisType, ...(args.tenderVersion !== undefined ? { tenderVersion: args.tenderVersion } : {}), ...(args.force !== undefined ? { force: args.force } : {}), ...(args.force === true ? { reason: 'regenerate' } : {}) },
-      idempotencyKey: randomUUID(),
-    });
-    if (toolName === 'tender.status') return request({
-      method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/status`,
-      json: { status: args.status },
-      idempotencyKey: randomUUID(),
-    });
-    if (toolName === 'tender.claim') return request({
-      method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/claim`, json: {}, idempotencyKey: randomUUID(),
-    });
+    if (toolName === 'tender.generate_analysis') {
+      return performToolWrite(ACTION_OF_TOOL[toolName]!, {
+        method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/analyses`,
+        json: { type: args.analysisType, ...(args.tenderVersion !== undefined ? { tenderVersion: args.tenderVersion } : {}), ...(args.force !== undefined ? { force: args.force } : {}), ...(args.force === true ? { reason: 'regenerate' } : {}) },
+      });
+    }
+    if (toolName === 'tender.status') {
+      return performToolWrite(ACTION_OF_TOOL[toolName]!, {
+        method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/status`,
+        json: { status: args.status },
+      });
+    }
+    if (toolName === 'tender.claim') {
+      return performToolWrite(ACTION_OF_TOOL[toolName]!, {
+        method: 'POST', path: `/v1/tenders/${encodeURIComponent(targetTenderId!)}/claim`, json: {},
+      });
+    }
     if (toolName === 'analysis.get' || toolName === 'tender.feedback') {
       if (!target || !targetTenderId) return failure('INVALID_ARGS', `${toolName} requires a team target`);
       const summary = target.analysisSummary;
@@ -226,19 +367,15 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
         return failure('ANALYSIS_DENIED', 'analysis target changed during verification');
       }
       if (toolName === 'analysis.get') return verified;
-      return request({
+      return performToolWrite(ACTION_OF_TOOL[toolName]!, {
         method: 'POST', path: `/v1/analyses/${encodeURIComponent(analysisId)}/feedback`,
-        json: { verdict: args.verdict, reason: args.verdict === 'worthwhile' ? '值得' : '不值得' }, idempotencyKey: randomUUID(),
+        json: { verdict: args.verdict, reason: args.verdict === 'worthwhile' ? '值得' : '不值得' },
       });
     }
     return undefined;
   };
 }
 
-/**
- * 写操作的人类可读名字。确认文案已经搬到渲染层（APP 内模态），这里只留给日志/审计人读；
- * 审计的机器键仍然是原始 action id。
- */
 export const WRITE_ACTION_LABELS: Record<string, string> = {
   'analysis.create': '生成团队详评',
   'analysis.cancel': '取消团队详评',
@@ -252,12 +389,22 @@ export const WRITE_ACTION_LABELS: Record<string, string> = {
   'tenant.update': '更新租户配置',
 };
 
-export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefinition['rendererAction']> {
+export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalServiceDefinition['rendererAction']> {
   const denied = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
   const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const exactKeys = (value: Record<string, unknown>, allowed: string[]): boolean => Object.keys(value).every((key) => allowed.includes(key));
   return async ({ action, request, transport, validateTarget }) => {
     const fail = (code: string, message: string) => denied(code, message);
+    const account = rt ? radarAccountOf(rt) : undefined;
+    const lifecycle = rt?.radarLifecycle;
+    const capSnapshot = rt?.radarCapabilities && account?.confirmed ? rt.radarCapabilities.snapshot(account.accountKey) : undefined;
+    const capabilityKnown = capSnapshot?.confirmed === true;
+    const lifecycleEnabled = capabilityKnown && capSnapshot!.state === 'ready' && capSnapshot!.enabled.lifecycle === true;
+    // Legacy / lifecycle=false: old servers must not receive If-Match from this client.
+    const stripIfMatch = capabilityKnown && (capSnapshot!.state === 'legacy' || capSnapshot!.enabled.lifecycle !== true);
+    let headers: Record<string, string> = { ...(request.headers ?? {}) };
+    const originalIfMatch = headerOf(headers, 'if-match');
+    if (stripIfMatch && originalIfMatch) delete headers[originalIfMatch.key];
     const verifyAnalysis = async (analysisId: string, cancelling = false): Promise<{ ok: true; targetTenderId: string } | { ok: false; result: ReturnType<typeof fail> }> => {
       const verified = await transport({ method: 'GET', path: `/v1/analyses/${encodeURIComponent(analysisId)}` });
       if (!verified.ok) return { ok: false, result: fail(verified.error.code, 'analysis verification failed') };
@@ -300,15 +447,42 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (!verified.ok) return verified.result;
       targetTenderId = verified.targetTenderId;
     }
+    const isWrite = request.method !== 'GET' && request.method !== undefined;
+    // Button writes with lifecycle=true: use the captured expectedRevision header verbatim; only when
+    // absent fall back to main cache revision, and with no cache read detail once (never replace it).
+    if (rt && lifecycle && account?.accountKey && isWrite && lifecycleEnabled && targetTenderId && !headerOf(headers, 'if-match')) {
+      const cached = lifecycle.getTender(account.accountKey, targetTenderId);
+      let revision = typeof cached?.revision === 'number' && cached.revision > 0 ? cached.revision : undefined;
+      if (revision === undefined) {
+        const detail = await transport({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(targetTenderId)}` });
+        if (!detail.ok) return detail;
+        const detailData = object(detail.data);
+        if (detailData && typeof detailData.revision === 'number' && Number.isSafeInteger(detailData.revision) && detailData.revision > 0) {
+          revision = detailData.revision;
+          lifecycle.upsertTenderFromDetail(account.accountKey, detailData);
+        }
+      }
+      if (revision !== undefined) headers['If-Match'] = formatIfMatch(revision);
+    }
+    // BLOCK 8: for writes carrying If-Match (or new interfaces), a pre-check 404/TARGET_UNKNOWN must not
+    // block the server-ordered 428/409 TENDER_DELETED/REVISION_CONFLICT/404 semantics.
+    const hasIfMatch = Boolean(headerOf(headers, 'if-match'));
+    const tolerantPrecheck = hasIfMatch;
+    const precheckTolerable = new Set(['NOT_FOUND', 'TARGET_UNKNOWN', 'TARGET_CATALOG_UNAVAILABLE']);
     if (targetTenderId) {
       const checked = await validateTarget(targetTenderId, `renderer:${action}`);
-      if (!checked.ok) return fail(checked.error.code, checked.error.message);
+      if (!checked.ok) {
+        if (tolerantPrecheck && precheckTolerable.has(checked.error.code)) {
+          // BLOCK 8: with If-Match let the server decide 428/409/404; no cleanup here.
+        } else {
+          if (rt && account?.accountKey && checked.error.code === 'NOT_FOUND') {
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }), action);
+          }
+          return fail(checked.error.code, checked.error.message);
+        }
+      }
     }
-    // C7（计划 v8 §2.2/§6）：客户端**不做角色授权**。原先这里用 /v1/me 的 roles
-    // 预判 sales/admin，与契约 §4 冲突；授权以服务端为准：
-    //   · 无雷达读资格 → /v1/* 一律 403 FORBIDDEN（客户端统一渲染「无权限」）；
-    //   · 有 radar_member 的销售 → upload/share 200，config/tenant 403（handler 判 CanConfigure）。
-    // 两个 403 在雷达信封里是同一个枚举位，客户端无法区分原因，所以不写角色名。
+    // C7（计划 v8 §2.2/§6）：客户端**不做角色授权**。授权以服务端为准。
     let json = object(request.json);
     if (action === 'analysis.create') {
       if (request.method !== 'POST' || targetMatch?.[2] !== 'analyses' || !json || !exactKeys(json, ['type', 'tenderVersion', 'force', 'reason']) || json.type !== 'team') return fail('INVALID_ARGS', 'invalid analysis request');
@@ -318,7 +492,7 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       else if (json.reason !== undefined) return fail('INVALID_ARGS', 'invalid analysis reason');
     } else if (action === 'tender.status') {
       if (request.method !== 'POST' || targetMatch?.[2] !== 'status' || !json || !exactKeys(json, ['status', 'note']) || !['new', 'following', 'won', 'lost', 'paused'].includes(String(json.status))) return fail('INVALID_ARGS', 'invalid status request');
-      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
+      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note].length > 4000 || [...json.note.trim()].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
     } else if (action === 'analysis.feedback') {
       if (request.method !== 'POST' || analysisMatch?.[2] !== 'feedback' || !json || !exactKeys(json, ['verdict', 'reason']) || !['worthwhile', 'not_worthwhile'].includes(String(json.verdict))) return fail('INVALID_ARGS', 'invalid feedback request');
       json = { verdict: json.verdict, reason: json.verdict === 'worthwhile' ? '值得' : '不值得' };
@@ -331,10 +505,12 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (request.method !== 'POST' || request.path !== '/v1/uploads' || !(request.bytes instanceof Uint8Array) || request.bytes.length > 6 * 1024 * 1024 || request.json !== undefined) return fail('INVALID_ARGS', 'invalid attachment upload');
       const contentType = request.headers?.['Content-Type'] ?? request.headers?.['content-type'];
       if (!contentType || !/^[\w.+-]+\/[\w.+-]+$/.test(contentType)) return fail('INVALID_ARGS', 'invalid attachment headers');
-      const ifMatch = Object.entries(request.headers ?? {}).find(([key]) => key.toLowerCase() === 'if-match');
+      const ifMatch = headerOf(headers, 'if-match');
+      const uploadedHeaders: Record<string, string> = { ...(ifMatch ? { 'If-Match': ifMatch.value } : {}), 'Content-Type': contentType };
+      headers = uploadedHeaders;
       request = {
         ...request,
-        headers: { ...(ifMatch ? { [ifMatch[0]]: ifMatch[1] } : {}), 'Content-Type': contentType },
+        headers: uploadedHeaders,
         multipart: { field: 'file', filename: `${randomUUID()}.bin`, contentType },
       };
     } else if (action === 'opportunity.share') {
@@ -347,14 +523,20 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
     } else return fail('ACTION_DENIED', 'unknown renderer action');
     /*
      * 用户同意在**渲染层**完成（APP 内模态，见 tender-radar 宿主的 `pendingWrite`）：
-     * 以前这里是主进程的 `dialog.showMessageBox` —— 真机上像系统错误框，而且弹在点按钮的那一刻。
-     * 现在主进程不弹任何东西：它只负责校验（动作/路由/参数/目标二次复核）与审计。
-     * 弹框挪走的代价是“渲染层先问再发请求”，所以确认前一个 IPC 都不会发生；
-     * 这条顺序由 `tender-radar-detail-fixes.test.tsx` 的请求计数钉住。
+     * 主进程不弹任何原生弹框：它只负责校验（动作/路由/参数/目标二次复核）与审计。
      */
     if (targetTenderId) {
       const rechecked = await validateTarget(targetTenderId, `renderer-execute:${action}`);
-      if (!rechecked.ok) return fail(rechecked.error.code, rechecked.error.message);
+      if (!rechecked.ok) {
+        if (hasIfMatch && precheckTolerable.has(rechecked.error.code)) {
+          // BLOCK 8: pass through to server-ordered semantic error.
+        } else {
+          if (rt && account?.accountKey && rechecked.error.code === 'NOT_FOUND') {
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }), action);
+          }
+          return fail(rechecked.error.code, rechecked.error.message);
+        }
+      }
     }
     if (analysisMatch) {
       let analysisId: string;
@@ -364,7 +546,28 @@ export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefiniti
       if (!verified.ok) return verified.result;
       if (verified.targetTenderId !== targetTenderId) return fail('ANALYSIS_DENIED', 'analysis target changed after confirmation');
     }
-    const result = await transport({ ...request, ...(request.json !== undefined ? { json } : {}), action: undefined });
+    const forwardedHeaders = Object.keys(headers).length ? headers : undefined;
+    const { headers: _originalHeaders, ...requestWithoutHeaders } = request;
+    const result = await transport({
+      ...requestWithoutHeaders, ...(request.json !== undefined ? { json } : {}),
+      ...(forwardedHeaders ? { headers: forwardedHeaders } : {}),
+      action: undefined,
+    });
+    if (result.ok && rt && account?.accountKey && targetTenderId) {
+      applyRadarWriteBackfill(rt, account.accountKey, targetTenderId, action, result.data);
+    }
+    if (!result.ok && rt && targetTenderId && CONFLICT_CODES.has(result.error.code)) {
+      await applyRadarWriteConflict(
+        rt, account?.accountKey, targetTenderId, result.error.code, (result.error as { current?: unknown }).current,
+        async (tenderId) => {
+          const refreshed = await transport({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(tenderId)}` });
+          return refreshed.ok
+            ? { ok: true, status: refreshed.status, data: refreshed.data }
+            : { ok: false, status: refreshed.error.status, error: refreshed.error };
+        },
+        action,
+      );
+    }
     if (action === 'analysis.cancel' && !result.ok && result.error.status === 409) {
       const analysisId = decodeURIComponent(analysisMatch![1]);
       const status = await transport({ method: 'GET', path: `/v1/analyses/${encodeURIComponent(analysisId)}/status` });
@@ -515,7 +718,7 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     ...(localExecutor ? { localExecutor } : {}),
     ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt, snapshots), quietLocalActions: ['view.snapshot', 'view.clear', 'attachment.sync'] } : {}),
     remoteExecutor: tenderRadarRemoteExecutor(rt),
-    rendererAction: tenderRadarRendererAction(),
+    rendererAction: tenderRadarRendererAction(rt),
     configRole: 'admin',
     targetArgument: 'targetTenderId',
     contextFiles: tenderRadarContextFiles(),
