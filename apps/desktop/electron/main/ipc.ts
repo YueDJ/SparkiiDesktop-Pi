@@ -683,7 +683,9 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           profileId: action.profileId,
         });
         if (!decision.approved) return { choice: 'deny' as const };
-        const proposal = rt.gate.get(decision.proposalId);
+        const proposalId = decision.proposalId;
+        if (typeof proposalId !== 'string' || proposalId.length === 0) return { choice: 'deny' as const };
+        const proposal = rt.gate.get(proposalId);
         if (
           !proposal
           || proposal.status !== 'approved'

@@ -4,7 +4,26 @@ export type CapabilityKind =
   | 'process.exec'
   | 'net.connect'
   | 'connector.invoke'
-  | 'task.delegate';
+  | 'task.delegate'
+  | 'memory.read'
+  | 'memory.write';
+
+export const CAPABILITY_KINDS: readonly CapabilityKind[] = [
+  'fs.read',
+  'fs.write',
+  'process.exec',
+  'net.connect',
+  'connector.invoke',
+  'task.delegate',
+  'memory.read',
+  'memory.write',
+] as const;
+
+export interface ApprovalPresentation {
+  summary: string;
+  details?: string[];
+  previewLines?: string[];
+}
 
 export type PolicyDecision = 'allow' | 'ask' | 'deny';
 /** Whether a Task may mutate anything at all. Independent from the permission mode. */
@@ -84,6 +103,10 @@ export interface SecurityAction {
   hardDenyRule?: string;
   shellSafety?: ShellSafetyInfo;
   shellMeta?: ShellAuditMeta;
+  /** Main-only display metadata; never enters payloadHash/actionFingerprint. */
+  presentation?: ApprovalPresentation;
+  noopReason?: 'memory-forget-empty';
+  sessionMemoryExcluded?: boolean;
 }
 
 export interface TaskGrant {

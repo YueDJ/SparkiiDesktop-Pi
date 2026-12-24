@@ -1,10 +1,7 @@
-import type { ApprovalPreview, ProposalRequest } from "@sparkii/approval";
+import type { ApprovalPresentation, ApprovalPreview, ConnectorAuditMode, ProposalRequest } from "@sparkii/approval";
 import type { SideEffect } from "@sparkii/connectors";
 
-export interface ApprovalPresentation {
-  summary: string;
-  details?: string[];
-}
+export type { ApprovalPresentation };
 
 function looksLikePayloadText(text: string): boolean {
   const trimmed = text.trim();
@@ -15,10 +12,21 @@ function looksLikePayloadText(text: string): boolean {
   return false;
 }
 
-function safePresentationLine(line: unknown, maxLength = 300): string | undefined {
+export function looksLikePathOrCredential(line: string): boolean {
+  const n = line.trim().replace(/\\/g, '/');
+  if (!n) return false;
+  if (/^(?:[A-Za-z]:\/|\/(?!\/)|\/\/|~\/|[a-z][a-z0-9+.-]*:\/\/)/i.test(n)) return true;
+  if (/^(?:\/)?(?:Users|home|Windows|Program Files|ProgramData|etc|var|tmp|root|AppData)\//i.test(n)) return true;
+  if (/(?:^|[._\s/《「('"\-：，。、；])(?:\.env(?:\.[^/\s]*)?|\.ssh|id_rsa|id_ed25519)(?=$|[./\s)）》"'。，、；：])/i.test(n)) return true;
+  if (/(?:^|[._\s/《「('"\-：，。、；])(?:credentials?|passwords?)(?:[._-][^\s/]*)?(?=$|[./\s)）》"'。，、；：])/i.test(n)) return true;
+  if (/(?:^|[._\s/《「('"\-：，。、；])(?:secrets?|tokens?)(?:[._-][^\s/]*)?(?=$|[./)）》"'。，、；：])/i.test(n)) return true;
+  return false;
+}
+
+export function safePresentationLine(line: unknown, maxLength = 300): string | undefined {
   if (typeof line !== "string") return undefined;
   const trimmed = line.trim();
-  if (!trimmed || looksLikePayloadText(trimmed)) return undefined;
+  if (!trimmed || looksLikePayloadText(trimmed) || looksLikePathOrCredential(trimmed)) return undefined;
   return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength)}…` : trimmed;
 }
 
@@ -89,7 +97,13 @@ export function writeToolPresentation(toolName: string, args: unknown, presentat
 export function connectorWriteProposal(
   toolName: string,
   args: unknown,
-  extras: { requestId: string; risk: SideEffect; presentation?: ApprovalPresentation },
+  extras: {
+    requestId: string;
+    risk: SideEffect;
+    presentation?: ApprovalPresentation;
+    memoryEligible?: 'session-shell' | 'session-tool' | null;
+    auditMode?: ConnectorAuditMode;
+  },
 ): ProposalRequest & { requestId: string } {
   const { summary, preview } = writeToolPresentation(toolName, args, extras.presentation);
   return {
@@ -100,5 +114,8 @@ export function connectorWriteProposal(
     ...(preview ? { preview } : {}),
     payload: args,
     risk: extras.risk,
+    ...(extras.presentation ? { presentation: extras.presentation } : {}),
+    ...(extras.memoryEligible !== undefined ? { memoryEligible: extras.memoryEligible } : {}),
+    ...(extras.auditMode !== undefined ? { auditMode: extras.auditMode } : {}),
   };
 }

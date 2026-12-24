@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SideEffect } from '@sparkii/connectors';
 import type { ConnectorAuditMode } from './security/connector-contract.js';
-import type { HighRiskReason } from './security/types.js';
+import type { ApprovalPresentation, HighRiskReason } from './security/types.js';
 
 export { DEFAULT_APPROVAL_TIMEOUT_MS } from './constants.js';
 
@@ -21,6 +21,7 @@ export interface ProposalRequest {
   highRiskCategory?: HighRiskReason;
   parentProposalId?: string;
   parentActionId?: string;
+  presentation?: ApprovalPresentation;
 }
 export type ProposalSubmission = ProposalRequest & { requestId: string };
 export interface Proposal {
@@ -42,6 +43,7 @@ export interface Proposal {
   highRiskCategory?: HighRiskReason;
   parentProposalId?: string;
   parentActionId?: string;
+  presentation?: ApprovalPresentation;
 }
 
 export function toPreviewLines(text: string): string[] {
@@ -94,6 +96,7 @@ export function createProposal(req: ProposalSubmission, meta: { profileId: strin
     ...(req.auditMode !== undefined ? { auditMode: req.auditMode } : {}),
     status: 'pending', createdAt: Date.now(),
     ...(req.preview !== undefined ? { preview: req.preview } : {}),
+    ...(req.presentation !== undefined ? { presentation: req.presentation } : {}),
     ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
     ...(req.capability !== undefined ? { capability: req.capability } : {}),
     ...(req.resourceKind !== undefined ? { resourceKind: req.resourceKind } : {}),

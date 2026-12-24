@@ -39,3 +39,11 @@ describe("pi runtime transport envelopes", () => {
     expect(readyEnvelope()).toMatchObject({ direction: "runtime-to-main", ready: true });
   });
 });
+
+import type { ProposalDecision } from '../src/pi-runtime-transport.js';
+it('allows pre-submit denials without proposalId and carries rejection fields', () => {
+  const d: ProposalDecision = { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', reason: 'owner inactive' };
+  expect(d.proposalId).toBeUndefined();
+  const legacy: ProposalDecision = { approved: false, status: 'denied', proposalId: 'p1' };
+  expect(legacy.proposalId).toBe('p1');
+});

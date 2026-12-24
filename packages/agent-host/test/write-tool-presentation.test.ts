@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { connectorWriteProposal, writeToolPresentation } from "../src/write-tool-presentation.js";
+import { connectorWriteProposal, looksLikePathOrCredential, safePresentationLine, writeToolPresentation } from "../src/write-tool-presentation.js";
 
 describe("writeToolPresentation", () => {
   it("titles a report export from the document title and lists headings", () => {
@@ -87,5 +87,31 @@ describe("connectorWriteProposal", () => {
     expect(fallback.summary).toContain("采购合同.docx");
     expect(fallback.summary).toContain("必改 2");
     expect(fallback.summary).not.toContain(base64);
+  });
+});
+
+describe("P0b presentation privacy filters (R15/R16/R17)", () => {
+  it("drops credential/absolute-path lines and keeps ordinary slash titles", () => {
+    const dropped = [
+      '.env', '.ssh', 'id_rsa', 'id_ed25519', 'credentials', 'secrets', 'tokens', 'passwords',
+      '查看 .env 配置', '查看 .env。', 'credentials 配置', 'passwords 文件', '凭据：credentials，',
+      'Credentials', 'CREDENTIALS', 'credentials.json', 'my-token.txt', 'my_token.txt', 'my_secret.txt', 'my_credentials.txt',
+      '/opt/secret', '/usr/local/bin', '/mnt/data', 'C:/Windows/System32', '//server/share', '~/x', 'https://example.com/a',
+    ];
+    for (const line of dropped) expect(looksLikePathOrCredential(line), line).toBe(true);
+    const kept = ['2025/12 报告', '风险/建议', 'Token 用量', 'Secret 配置说明', 'secrets 文件', '导出合同审查意见书'];
+    for (const line of kept) expect(looksLikePathOrCredential(line), line).toBe(false);
+    expect(safePresentationLine('导出《.env》')).toBeUndefined();
+    expect(safePresentationLine('/opt/secret')).toBeUndefined();
+    expect(safePresentationLine('2025/12 报告')).toBe('2025/12 报告');
+  });
+
+  it("connectorWriteProposal carries presentation, memoryEligible and auditMode in ProposalRequest", () => {
+    const req = connectorWriteProposal('report.export', { title: '报告', format: 'docx' }, {
+      requestId: 'r1', risk: 'write', presentation: { summary: '导出《报告》', details: ['章节'] }, memoryEligible: null, auditMode: 'business-proposal',
+    });
+    expect(req.presentation).toEqual({ summary: '导出《报告》', details: ['章节'] });
+    expect(req.memoryEligible).toBeNull();
+    expect(req.auditMode).toBe('business-proposal');
   });
 });

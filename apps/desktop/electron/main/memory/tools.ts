@@ -95,9 +95,10 @@ export async function handleMemoryToolAction(request: RuntimeActionRequest, deps
         await record('memory.forget', 'denied', querySummary(query));
         return result(request, { ok: false, reason: '用户未批准删除' });
       }
-      const proposal = deps.proposalOf(decision.proposalId);
+      const proposalId = decision.proposalId;
+      const proposal = typeof proposalId === 'string' && proposalId.length > 0 ? deps.proposalOf(proposalId) : undefined;
       if (!proposal || proposal.status !== 'approved' || proposal.privacyRedacted) {
-        await record('memory.forget', 'denied', JSON.stringify({ proposalId: decision.proposalId }));
+        await record('memory.forget', 'denied', JSON.stringify({ proposalId: proposalId ?? '' }));
         return result(request, { ok: false, reason: '审批已失效' });
       }
       let removed = 0;

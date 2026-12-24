@@ -3,11 +3,17 @@ import type { PolicyDecision, PolicyOutcome } from '@sparkii/approval';
 /** Opaque provenance issued by Main for one admitted prompt turn. */
 export type RuntimeOriginToken = string;
 
+export interface RuntimeActionHints {
+  supportsImages?: boolean;
+  imageLimits?: { maxWidth?: number; maxHeight?: number; maxBytes?: number; jpegQuality?: number };
+}
+
 export interface RuntimeActionRequest {
   requestId: string;
   toolCallId?: string;
   toolName: string;
   args: Record<string, unknown>;
+  executionHints?: RuntimeActionHints;
 }
 
 export type ActionExecutionStatus =

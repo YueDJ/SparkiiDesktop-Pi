@@ -10,11 +10,16 @@ import type { ToolAuditEvent } from "./tool-audit.js";
 
 export interface ProposalDecision {
   approved: boolean;
-  proposalId: string;
+  /** 仅当存在 Gate proposal 时存在（初始审批/超时/隐私/业务拒绝）；pre-submit 拒绝（admission/owner/task 失效，未调用 gate.submit）缺失。 */
+  proposalId?: string;
   status: string;
   result?: unknown;
   /** How far the user meant the approval to reach. Absent means a single action. */
   approvalScope?: 'once' | 'task' | 'session' | 'trust-dir';
+  code?: string;
+  ruleId?: string;
+  reason?: string;
+  cancelReason?: 'task-revoked' | 'owner-inactive' | 'user-denied' | 'user-cancelled' | 'timeout' | 'privacy-redacted';
 }
 
 export type ConnectorReadImageLimits = {
