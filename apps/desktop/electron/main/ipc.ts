@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
+import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
@@ -127,6 +127,11 @@ import {
   type Proposal,
   type SecurityAction,
   type TaskGrant,
+  type PolicyOutcome,
+  type ConnectorActionExecutor,
+  type ConnectorExecutionStatePort,
+  type MainAdmissionToken,
+  type ResourceRef,
 } from '@sparkii/approval';
 import { createTaskGrant } from './security/task-grant-factory.js';
 import type { TaskAdmissionToken, TaskOwner } from './security/task-lifecycle.js';
@@ -157,10 +162,14 @@ import { resolveCompileProfile } from './security/docx-compile-profile.js';
 import { preparePendingFigures, type PendingChapter } from '../../shared/figures/pending-figures.js';
 import type { FigureKind } from '../../shared/figure-size.js';
 import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-kind.js';
-import { createRuntimeActionRouter } from './security/runtime-action-router.js';
+import { createRuntimeActionRouter, type ApprovalResolution } from './security/runtime-action-router.js';
 import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
-import { buildApprovalPreview } from './security/approval-preview.js';
+import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
+import { createConnectorExportAudit } from './security/action-audit.js';
+import { createConnectorActionExecutor, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
+import { createExportBindSavePath } from './security/export-bind.js';
+import { validateApproval } from './security/approval-settlement.js';
 
 /** 按后端探活：读该后端自己的配置块与凭据，再交给 `knowledge-probe`。 */
 async function probeKnowledgeConnection(
@@ -590,12 +599,167 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     app.once('will-quit', () => memoryConsolidation.stop());
   }
   const transientPromptCancels = new Map<string, Array<{ lease: number; admission?: TaskAdmissionToken; cancel: () => void }>>();
+  const memoryEnabledFor = (profileId: string): boolean => {
+    try { return rt.agentOf(profileId).manifest.memory?.enabled !== false; } catch { return false; }
+  };
+  const memoryToolsEnabledFor = (profileId: string): boolean => memoryEnabledFor(profileId) && rt.memory?.getSettings().enabled === true;
+  const declaredToolsForProfile = (profileId: string): ReadonlySet<string> => new Set([
+    ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
+    ...(memoryToolsEnabledFor(profileId) ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
+  ]);
+  const executionStatePort: ConnectorExecutionStatePort = {
+    assertExecutable: (p) => rt.gate.isApprovedExecutable(p),
+    completeExecution: (p) => rt.gate.completeApprovedExecution(p),
+    failExecution: (p, r) => rt.gate.failApprovedExecution(p, r),
+  };
+  const isCurrentAdmissionToken = (sessionId: string, token: MainAdmissionToken): boolean => {
+    try {
+      const taskToken = toTaskAdmissionToken(token);
+      const owner = rt.security?.taskLifecycle.owner(sessionId);
+      if (!owner || owner.admission !== taskToken) return false;
+      rt.security!.taskLifecycle.assertCurrentAdmission(sessionId, taskToken);
+      return true;
+    } catch { return false; }
+  };
+  const exportAudit = createConnectorExportAudit({ audit: rt.audit, actor: () => rt.subject?.userId ?? 'agent', containsValue: (v) => rt.audit.containsValue(v), platformName: process.platform, sandboxVersion: rt.security?.hostShellReport.version });
+  const buildOldFileLines = async (canonicalPath: string, classified: ResourceRef) => buildOldFileSummaryLines(canonicalPath, classified);
+  async function handleConnectorReadForUnified(
+    req: ConnectorReadRequest, profileId: string, sessionId: string, assertOwner: () => void,
+  ): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }> {
+    assertOwner();
+    if (req.toolName === 'knowledge.search' || req.toolName === 'knowledge.fetch_document') {
+      const owner = captureTaskOwner(sessionId);
+      if (!owner) return { ok: false, error: { code: 'TASK_REVOKED', message: 'task inactive' } };
+      try {
+        const binding = captureRuntimeBinding(sessionId);
+        return handleConnectorRead(req, profileId, sessionId, binding, owner, assertOwner);
+      } catch {
+        return { ok: false, error: { code: 'TASK_REVOKED', message: 'runtime binding unavailable' } };
+      }
+    }
+    const service = rt.externalServices?.serviceForTool(req.toolName);
+    if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'external service unavailable' } };
+    const result = await rt.externalServices.invokeTool(service.id, req.toolName, req.args, `session:${sessionId}`);
+    assertOwner();
+    return result.ok ? { ok: true, data: result.data } : { ok: false, error: { code: 'CONNECTOR_DENIED', message: result.error?.message ?? 'external read denied' } };
+  }
+  const requestApproval = async (action: SecurityAction, _grant: TaskGrant, outcome: PolicyOutcome): Promise<ApprovalResolution> => {
+    const toolPres = writeToolPresentation(action.toolName, action.payload, action.presentation);
+    const rawSummary = safePresentationLine(action.presentation?.summary, 240)
+      ?? safePresentationLine(toolPres.summary, 240)
+      ?? action.reason;
+    const approvalPreviewLines = await buildApprovalPreview(action).catch(() => []);
+    const impactLine = approvalPreviewLines.find((line) => line.startsWith('可能影响'));
+    const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
+    let summary: string = rawSummary;
+    if (action.capability === 'fs.write' && impactLine) {
+      summary = action.presentation ? `${impactLine}：${rawSummary}` : `${impactLine}：${labels[action.toolName] ?? rawSummary}`;
+    }
+    const previewLines: string[] = [];
+    const pushRaw = (line: unknown) => {
+      const s = typeof line === 'string' ? line.trim() : '';
+      if (s && !previewLines.includes(s)) previewLines.push(s.length > 300 ? `${s.slice(0, 300)}…` : s);
+    };
+    const pushSanitized = (line: unknown) => {
+      const safe = safePresentationLine(line, 300);
+      if (safe) pushRaw(safe);
+    };
+    for (const line of action.presentation?.previewLines ?? []) pushSanitized(line);
+    for (const line of action.presentation?.details ?? []) pushSanitized(line);
+    for (const line of toolPres.preview?.lines ?? []) pushSanitized(line);
+    for (const line of approvalPreviewLines) pushRaw(line);
+    const owner = action.taskId ? rt.security?.taskLifecycle.owner(action.sessionId) : undefined;
+    const admission = owner && owner.taskId === action.taskId ? owner.admission : undefined;
+    const decision = await broker.request({
+      requestId: action.id, toolName: action.toolName, targetSystem: `platform:${action.capability}`,
+      summary, preview: { kind: 'text', lines: previewLines.slice(0, 100) },
+      payload: action.payload, risk: outcome.risk ?? action.risk, executionMode: 'caller', auditMode: 'engine-action',
+      capability: action.capability, resourceKind: action.resources[0]?.kind,
+      memoryEligible: outcome.memoryEligible ?? null,
+      highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
+    }, {
+      sessionId: action.sessionId, profileId: action.profileId,
+      ...(action.taskId ? { taskId: action.taskId, proposalTaskId: action.taskId } : {}),
+      ...(admission ? { admission } : {}),
+    });
+    if (!decision.approved) {
+      return {
+        choice: 'deny' as const,
+        ...(decision.code ? { code: decision.code } : {}),
+        ...(decision.ruleId ? { ruleId: decision.ruleId } : {}),
+        reason: decision.reason ?? (decision.cancelReason === 'timeout' || decision.status === 'expired' ? 'approval expired' : 'request denied'),
+      };
+    }
+    const pid = decision.proposalId;
+    if (typeof pid !== 'string' || pid.length === 0) {
+      return { choice: 'deny' as const, code: decision.code ?? 'APPROVAL_INVALIDATED', ruleId: decision.ruleId ?? 'approval.invalidated', reason: decision.reason ?? 'approval proposal id missing' };
+    }
+    const proposal = rt.gate.get(pid);
+    if (!proposal) return { choice: 'deny' as const, code: 'APPROVAL_INVALIDATED', ruleId: 'approval.invalidated', reason: 'approval proposal missing' };
+    const choice = decision.approvalScope === 'session' ? 'session' as const : decision.approvalScope === 'trust-dir' ? 'trust-dir' as const : 'once' as const;
+    return { choice, proposalId: proposal.id };
+  };
+  const mainBindSavePath = rt.security
+    ? createExportBindSavePath({
+      auditMode: 'engine-action',
+      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+      pathProbe: rt.security.pathProbe,
+      buildOldFileSummaryLines: buildOldFileLines,
+      broker,
+      gate: rt.gate,
+      audit: exportAudit,
+      isCurrentAdmission: isCurrentAdmissionToken,
+      now: Date.now,
+    })
+    : undefined;
+  const connectorActionExecutor: (ConnectorActionExecutor & {
+    executeConnectorAction: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
+    executeConnectorRead: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
+  }) | undefined = rt.security
+    ? createConnectorActionExecutor({
+      broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+      pathProbe: rt.security.pathProbe, buildOldFileSummaryLines: buildOldFileLines,
+      authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+      dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
+      errorStore: { append: (event) => rt.errors.append(event as never) },
+      resolveExportPath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      external: {
+        sessionPromptGuard: rt.sessionPromptGuard,
+        invokeTool: async (action, grant, assertOwner) => {
+          const service = rt.externalServices?.serviceForTool(action.toolName);
+          if (!service || !rt.externalServices) return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'service unavailable' } };
+          try {
+            assertOwner();
+            const result = await rt.externalServices.invokeTool(service.id, action.toolName, (action.payload ?? {}) as Record<string, unknown>, `session:${action.sessionId}`);
+            assertOwner();
+            return result;
+          } catch {
+            return { ok: false, error: { code: 'TASK_REVOKED', message: 'task-grant.revoked' } };
+          }
+        },
+        validateProposalTarget: async (action) => {
+          const service = rt.externalServices?.serviceForTool(action.toolName);
+          if (!service || !rt.externalServices) return { ok: true as const };
+          const checked = await rt.externalServices.validateProposalTarget(`session:${action.sessionId}`, service.id, action.toolName, action.payload);
+          return checked.ok ? { ok: true as const } : { ok: false as const, error: { code: checked.error.code ?? 'TARGET_DENIED', message: checked.error.message } };
+        },
+      },
+      document: { executeDocumentRead: (args, ctx) => executeDocumentRead(args, ctx as Parameters<typeof executeDocumentRead>[1]), agentDisplayName: (profileId) => rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId },
+      knowledge: {
+        runSearch: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.search', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner),
+        fetchDocument: async (action, _grant, assertOwner) => handleConnectorReadForUnified({ requestId: action.id, toolName: 'knowledge.fetch_document', args: action.payload as Record<string, unknown> }, action.profileId, action.sessionId, assertOwner),
+      },
+    })
+    : undefined;
   const actionRouter = rt.security
     ? createRuntimeActionRouter({
       lifecycle: rt.security.taskLifecycle,
       normalizer: rt.security.actionNormalizer,
       allowShellExecution: rt.security.hostShellReport.status === 'available',
       approvalMemory: rt.security.approvalMemory,
+      declaredToolsOf: declaredToolsForProfile,
+      proposalOfApproval: (id) => rt.gate.get(id),
       profilePolicyOf: (profileId) =>
         rt.security?.profilePolicies.get(profileId)
         ?? {
@@ -607,16 +771,18 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         Boolean(
           rt.security
           && rt.security.profilePolicies.has(action.profileId)
-          && rt.security.platformReadyFor(action),
+          && rt.security.platformReadyFor(action)
+          && (action.capability !== 'connector.invoke' || Boolean(rt.externalServices))
+          && ((action.capability !== 'memory.read' && action.capability !== 'memory.write') || memoryToolsEnabledFor(action.profileId)),
         ),
-      async execute(action, grant, auth) {
+      async execute(action, grant, auth, context) {
         if (!rt.security) throw new Error('platform security unavailable');
         if (action.capability === 'fs.write') {
           return {
             result: await rt.security.workspaceExecutor.execute(action, grant, auth),
           };
         }
-        if (action.capability === 'fs.read') {
+        if (action.capability === 'fs.read' && ['read', 'ls', 'grep', 'find'].includes(action.toolName)) {
           const target = action.resources.find((resource) => resource.kind === 'path');
           return {
             result: {
@@ -624,6 +790,10 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
               canonicalPath: target?.value,
             },
           };
+        }
+        if (action.toolName === 'document.read') {
+          if (!context || !connectorActionExecutor) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'execute context or security unavailable', ruleId: 'action.execution-failed', audited: false } };
+          return connectorActionExecutor.executeConnectorRead(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints });
         }
         if (action.capability === 'process.exec') {
           const payload = (action.payload ?? {}) as { command?: unknown; timeout?: unknown };
@@ -655,54 +825,35 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
             },
           };
         }
+        if (action.capability === 'connector.invoke' && action.toolName === 'report.export') {
+          if (!context?.admission) return { failure: { decision: 'denied', code: 'TASK_REVOKED', message: 'missing admission', ruleId: 'task-grant.revoked', audited: false } };
+          if (!context.proposal) return { failure: { decision: 'denied', code: 'TARGET_DENIED', message: 'missing proposal', ruleId: 'approval.invalidated', audited: false } };
+          if (!connectorActionExecutor || !mainBindSavePath) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'security executor unavailable', ruleId: 'action.execution-failed', audited: false } };
+          const result = await connectorActionExecutor.executeApprovedExport({
+            proposal: context.proposal, action, grant, admission: toMainAdmissionToken(context.admission),
+            auditMode: 'engine-action', audit: exportAudit, state: executionStatePort,
+            assertOwner: context.assertOwner, bindSavePath: mainBindSavePath,
+          });
+          return mapConnectorExportOutcome(result);
+        }
+        if (action.capability === 'connector.invoke') {
+          if (!context || !connectorActionExecutor) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'execute context or security unavailable', ruleId: 'action.execution-failed', audited: false } };
+          return action.approvalClass === 'auto' || action.risk === 'read'
+            ? connectorActionExecutor.executeConnectorRead(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints })
+            : connectorActionExecutor.executeConnectorAction(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints });
+        }
+        if (action.capability === 'memory.read' || action.capability === 'memory.write') {
+          throw new Error('memory executor unavailable');
+        }
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
-      async requestApproval(action, _grant, outcome) {
-        const previewLines = await buildApprovalPreview(action);
-        const decision = await broker.request({
-          requestId: action.id,
-          toolName: action.toolName,
-          targetSystem: `platform:${action.capability}`,
-          summary: (() => {
-            const impact = previewLines.find((line) => line.startsWith('可能影响'));
-            const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
-            const label = labels[action.toolName] ?? action.toolName;
-            return action.capability === 'fs.write' && impact ? `${impact}：${label}` : action.reason;
-          })(),
-          preview: { kind: 'text', lines: previewLines },
-          payload: action.payload,
-          risk: outcome.risk ?? action.risk,
-          executionMode: 'caller',
-          auditMode: 'engine-action',
-          capability: action.capability,
-          resourceKind: action.resources[0]?.kind,
-          memoryEligible: outcome.memoryEligible ?? null,
-          highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
-        }, {
-          sessionId: action.sessionId,
-          profileId: action.profileId,
-        });
-        if (!decision.approved) return { choice: 'deny' as const };
-        const proposalId = decision.proposalId;
-        if (typeof proposalId !== 'string' || proposalId.length === 0) return { choice: 'deny' as const };
-        const proposal = rt.gate.get(proposalId);
-        if (
-          !proposal
-          || proposal.status !== 'approved'
-          || proposal.privacyRedacted
-          || !proposalMatchesAction(proposal, action)
-        ) {
-          return { choice: 'deny' as const };
-        }
-        const choice = decision.approvalScope === 'session'
-          ? 'session' as const
-          : decision.approvalScope === 'trust-dir'
-            ? 'trust-dir' as const
-            : 'once' as const;
-        return { choice, proposalId: proposal.id };
-      },
+      requestApproval,
       trustDirectory: async (action, grant) => {
         if (!rt.security) return { ok: false as const, code: 'UNAVAILABLE', message: '平台安全层不可用' };
+        if (action.capability !== 'fs.write' || action.resources.length === 0
+          || !action.resources.every((resource) => resource.kind === 'path' && resource.scope === 'external')) {
+          return { ok: false as const, code: 'UNAVAILABLE', message: '信任目录仅用于外部路径写入' };
+        }
         const paths = action.resources.filter((resource) => resource.kind === 'path');
         const target = action.toolName === 'move'
           ? paths[paths.length - 1] ?? paths[0]
@@ -718,16 +869,29 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           rollback: async () => { await rt.security?.trustedDirs.remove(dir); },
         };
       },
-      validateApproval(action, resolution) {
-        if (resolution.choice === 'deny') return null;
-        const proposal = rt.gate.get(resolution.proposalId);
-        if (
-          !proposal
-          || proposal.status !== 'approved'
-          || proposal.privacyRedacted
-          || !proposalMatchesAction(proposal, action)
-        ) return null;
-        return canonicalActionForApproval(action, proposal);
+      validateApproval(action, approval) {
+        if (approval.choice === 'deny') return null;
+        if (approval.choice === 'trust-dir' && !(action.capability === 'fs.write'
+          && action.resources.length > 0
+          && action.resources.every((resource) => resource.kind === 'path' && resource.scope === 'external'))) return null;
+        const p1 = rt.gate.get(approval.proposalId);
+        if (!p1) return null;
+        const result = validateApproval({
+          kind: 'engine-initial', proposal: p1, action,
+          expectedRisk: p1.risk, expectedPayloadHash: p1.payloadHash,
+          decision: { approvalScope: approval.choice },
+          allowedScopes: ['once', 'session', 'trust-dir'],
+          audit: { containsValue: (value) => rt.audit.containsValue(value) },
+        });
+        if (!result.ok) return null;
+        return {
+          action: {
+            ...action, id: action.id, payload: p1.payload, payloadHash: p1.payloadHash, risk: p1.risk,
+            subjectId: p1.decisionBy ?? action.subjectId, reason: p1.summary,
+            ...(action.presentation ? { presentation: action.presentation } : {}),
+          },
+          canonicalProposal: p1,
+        };
       },
       async revalidate(action, grant) {
         if (!rt.security) return false;
@@ -815,6 +979,10 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       const admission = owner.admission;
       const assertOwner = (): void => {
         assertRuntimeRequest(context, captured);
+        const live = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
+        if (!live || live.taskId !== owner.taskId || live.admission !== owner.admission) {
+          throw new Error('runtime origin owner inactive');
+        }
         assertTaskOwner(sessionId, owner, 'action');
       };
       // 平台可信分支：记忆工具不进 action-normalizer、不依赖 rt.security（非 win32 也可用）。
@@ -845,7 +1013,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         };
       }
       assertOwner();
-      const result = await actionRouter.route(request, sessionId, admission);
+      const result = await actionRouter.route(request, sessionId, admission, assertOwner);
       assertOwner();
       assertRuntimeRequest(context, captured);
       return result;
@@ -1984,7 +2152,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     idleTimers.set(sessionId, timer);
   }
 
-  const memoryEnabledFor = (profileId: string): boolean => rt.agentOf(profileId).manifest.memory?.enabled !== false;
   const memoryBlockFor = (profileId: string, input: Parameters<NonNullable<typeof rt.memory>['buildBlock']>[0]) =>
     memoryEnabledFor(profileId) ? rt.memory?.buildBlock(input) : undefined;
 

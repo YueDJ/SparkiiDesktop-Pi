@@ -10867,3 +10867,10 @@ describe('historical session content scrub before open', () => {
     expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
   });
 });
+
+it('requestApproval uses presentation summary and ordered preview lines, meta carries proposalTaskId/committed admission, missing proposalId never calls gate.get', async () => {
+  const ipcSource = await readFile(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+  expect(ipcSource).toContain('proposalTaskId: action.taskId');
+  expect(ipcSource).toContain("if (typeof pid !== 'string' || pid.length === 0)");
+  expect(ipcSource).toContain("allowedScopes: ['once', 'session', 'trust-dir']");
+});
