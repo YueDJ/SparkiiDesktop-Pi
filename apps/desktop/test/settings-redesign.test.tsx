@@ -132,6 +132,7 @@ describe('settings redesign', () => {
     for (const name of ['数据与隐私', '审批与安全']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
+    expect(screen.getByRole('button', { name: '权限与审批' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '智能体与运行' }));
     expect(screen.queryByText('崩溃自动恢复')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '外观' }));
