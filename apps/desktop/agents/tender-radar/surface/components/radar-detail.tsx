@@ -1,15 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '@sparkii/ui';
-import type { Analysis, AnalysisProgress, SimilarCase, SimilarCasesResult, TenderDocument, TenderTimelineItem } from '@sparkii/connectors';
+import type { Analysis, AnalysisProgress, AnnotationList, SimilarCase, SimilarCasesResult, TenderDocument, TenderTimelineItem } from '@sparkii/connectors';
 import type { AnalysisTaskView } from '../analysis-task-store.js';
 import { Icon } from './icons.js';
 import { PrivacyBadge } from './radar-list.js';
 import { ConfirmModal, Layer } from './radar-forms.js';
-import { DecisionCard } from '../../../../shared/feedback/index.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
+import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 import {
-  GENERATE_CONFIRM_NOTE, analysisTiming, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
-  hasStructuredPages, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
+  ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
@@ -52,9 +52,31 @@ export interface DetailActions {
   saveAttachmentCopy?(item: Opportunity, copy: AttachmentCopy): Promise<void>;
   loadContact(ownerId: string): Promise<{ name?: string; phone?: string }>;
   deleteContact(ownerId: string): Promise<void>;
+  /** P1-2 read-only team annotation pagination (GET /annotations) for detail count display. */
+  loadAnnotations?(item: Opportunity, cursor?: string): Promise<AnnotationList>;
 }
 function Loading({ label = '正在加载…' }: { label?: string }) { return <div className="empty-state" role="status"><span className="spinner" />{label}</div>; }
-function Failure({ error, retry }: { error: string; retry?(): void }) { return <div className="state-banner error" role="alert">{error}{retry ? <button className="btn small" onClick={retry}>重试</button> : null}</div>; }
+function forbiddenReadCode(error: unknown): 'FORBIDDEN' | 'ACCESS_DISABLED' | undefined {
+  const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined;
+  if (code === 'ACCESS_DISABLED') return 'ACCESS_DISABLED';
+  if (code === 'FORBIDDEN' || status === 403) return 'FORBIDDEN';
+  return undefined;
+}
+function Failure({ error, retry, onDismiss }: { error: string; retry?(): void; onDismiss?(): void }) {
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  if (dismissed === error) return null;
+  return <div role="alert"><DecisionCard
+    tone="error"
+    testId="detail-error-card"
+    title="读取失败"
+    detail={error}
+    actions={<>
+      {retry ? <button type="button" className="btn small" onClick={retry}>重试</button> : null}
+      <button type="button" className="btn small ghost" onClick={() => { setDismissed(error); onDismiss?.(); }}>关闭</button>
+    </>}
+  /></div>;
+}
 function Timeline({ items }: { items: Array<{ id: string; title: string; occurredAt?: string; at?: string; detail?: string; kind?: string }> }) {
   return <div className="timeline">{items.map((item) => <div className="tl-item done" key={item.id}><div className="tl-time">{formatWhen(item.occurredAt ?? item.at)}</div><div className="tl-title">{item.title}</div><div className="tl-text">{item.detail}</div></div>)}</div>;
 }
@@ -123,28 +145,32 @@ function DecisionBar({ item, decision, pendingExpired, onRefresh }: {
  * 「谁在跟」：认领人 / 跟进状态 / 最近一次动作 / 是否已导入标书。
  * 认领人只有 UUID 时显示「某成员」并把 id 放 title（`followersOf` 已处理）。
  */
-function WhoFollows({ rows, item, busy, onStatus, bidImported }: {
+function WhoFollows({ rows, item, busy, onStatus, bidImported, offline = false }: {
   rows: ReturnType<typeof followersOf>;
   item: Opportunity;
   busy: boolean;
   onStatus(status: string): void;
   bidImported?: { imported: boolean; projectName?: string } | null;
+  offline?: boolean;
 }) {
   if (!rows.length) return null;
   const privateItem = isPrivate(item);
+  const archived = isArchivedTeam(item);
   const bidRow = privateItem || !bidImported
     ? null
     : { key: 'bid-import', label: '标书项目', value: bidImported.imported ? `已导入${bidImported.projectName ? ` · ${bidImported.projectName}` : ''}` : '未导入', title: bidImported.imported ? '导入入口在「下一步」里' : undefined };
   return <section className="who-follows" data-testid="who-follows" aria-label="谁在跟这条商机">
-    <div className="section-head"><h2>谁在跟</h2><span className="muted">{privateItem ? '只保存在本机' : '来自平台的认领与跟进'}</span></div>
+    <div className="section-head"><h2>谁在跟</h2><span className="muted">{privateItem ? '只保存在本机' : archived ? '已归档 · 仅可回填中标/未中标结果' : '来自平台的认领与跟进'}</span></div>
     <dl>{rows.map((row) => <div className="fact-row value" key={row.key} data-who={row.key} title={row.title}>
       <dt>{row.label}</dt>
       <dd>{row.key === 'status' && !privateItem
-        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy} onChange={(event) => onStatus(event.target.value)}><option value="new">新商机</option><option value="following">跟进中</option><option value="paused">已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
+        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy || offline} title={offline ? '当前离线，联网后才能提交' : undefined} onChange={(event) => { const value = event.target.value; if (archived && value !== 'won' && value !== 'lost') return; onStatus(value); }}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
         : row.value}</dd>
     </div>)}
     {bidRow ? <div className="fact-row value" data-who={bidRow.key} title={bidRow.title}><dt>{bidRow.label}</dt><dd>{bidRow.value}</dd></div> : null}
     </dl>
+    {archived ? <p className="muted archived-result-note" data-testid="archived-result-action-note">{ARCHIVED_RESULT_ACTION_NOTE}</p> : null}
+    {archived && !isClaimedTeam(item) ? <p className="archived-result-hint" data-testid="detail-archived-result-hint" role="note">{UNCLAIMED_ARCHIVED_RESULT_HINT}</p> : null}
   </section>;
 }
 
@@ -205,15 +231,17 @@ function FactTable({ rows }: { rows: FactRow[] }) {
   </section>;
 }
 
-function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad }: {
+function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, document, deadline, casesTotal, casesLoad, offline = false }: {
   item: Opportunity; busy: boolean; actions: DetailActions; pendingExpired: boolean; onRefresh(): void;
   analysis: Analysis | null; document: TenderDocument | null;
   /** 三个数字里的另两个：距截止与同类中标条数（条数只认平台 `page.total`）。 */
   deadline: DeadlineState;
   casesTotal: number | undefined;
   casesLoad: 'idle' | 'loading' | 'ready' | 'unavailable' | 'failed';
+  offline?: boolean;
 }) {
   const score = item.score;
+  const archived = isArchivedTeam(item);
   const decision = decisionOf(item);
   const pending = decision.code === 'pending' && !pendingExpired;
   const expired = decision.code === 'pending' && pendingExpired;
@@ -277,7 +305,14 @@ function FitPanel({ item, busy, actions, pendingExpired, onRefresh, analysis, do
       <p><b>{expired ? '还没算完' : decision.label}</b>{pending ? <span className="verdict-dot" aria-hidden="true" /> : null}</p>
       <p className="muted">{expired ? '可稍后刷新一次；客户端不会自动重试。' : `${decision.reasons[0]}。评分后会给出匹配理由与硬性门槛。`}</p>
       {expired ? <button className="btn small" onClick={onRefresh}>刷新</button> : null}
-      {decision.retry ? <button className="btn primary small" onClick={() => actions.generate(item)} disabled={busy}>{isPrivate(item) || !item.scoreUnavailable ? '生成评分' : '重算评分'}</button> : null}
+      {decision.retry ? <button
+        className="btn primary small"
+        data-testid="fit-generate-retry"
+        onClick={() => { if (!archived) actions.generate(item); }}
+        disabled={busy || archived || offline}
+        aria-disabled={busy || archived || offline ? 'true' : undefined}
+        title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : undefined}
+      >{isPrivate(item) || !item.scoreUnavailable ? '生成评分' : '重算评分'}</button> : null}
     </div>}
   </section>;
 }
@@ -390,7 +425,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -416,6 +451,14 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
    * `undefined`/`null` = 拿不到导入态（旧 surface）——这一行不出现，不猜「未导入」。
    */
   bidImported?: { imported: boolean; projectName?: string } | null;
+  /** Offline read-only state: cached detail stays visible, writes stay disabled with a reason. */
+  offline?: boolean;
+  /** P1-4 team annotations + local notes two-zone panel (only when capabilities.annotations=true). */
+  annotationPanel?: ReactNode;
+  /** Persistent error cards must be manually dismissible (shared/feedback §9.2). */
+  onDismissError?(): void;
+  /** Any read GET 403 (detail sub-resources too) enters the whole-cache revoke branch (§3.5/§4.2). */
+  onReadForbidden?(code?: 'FORBIDDEN' | 'ACCESS_DISABLED'): void;
   /** Main-reported attachment cleanup warning (persistent until dismissed). */
   attachmentWarning?: string | null;
   attachmentCacheRevision?: number;
@@ -459,7 +502,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [focusAnchor, setFocusAnchor] = useState<string | null>(null);
   /** Which verdict was already sent for this report; the strip is single-use to keep counts honest. */
   const [feedbackSent, setFeedbackSent] = useState<'yes' | 'no' | null>(null);
+  const [annotations, setAnnotations] = useState<{ state: 'idle' | 'loading' | 'ready' | 'incomplete' | 'error'; items: Array<{ id: string; authorName: string; body: string; createdAt: string; editedAt: string | null; source: string; canEdit: boolean }> }>({ state: 'idle', items: [] });
+  const annotationsFetchRef = useRef<string | null>(null);
+  const onReadForbiddenRef = useRef(onReadForbidden);
+  onReadForbiddenRef.current = onReadForbidden;
   const fileBusy = fileBusyId !== null;
+  const archived = isArchivedTeam(item);
   const [confirming, setConfirming] = useState<{ title: string; body: string; confirmLabel: string; run(): Promise<void> } | null>(null);
   const privateItem = isPrivate(item);
   const paneRef = useRef<HTMLElement | null>(null);
@@ -496,8 +544,45 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
   }, [item.id, onError]);
+  /*
+   * Team annotations are counted ONLY after the user opens the annotation tab
+   * (design §6.2 / owner ruling 10): no list count, no invented total, truncated
+   * pagination says 已加载. Reads stop after MAX_PAGES=10 or when hasMore=false.
+   */
+  useEffect(() => {
+    if (annotationPanel || tab !== 'personal' || privateItem || !actions.loadAnnotations || annotationsFetchRef.current === item.id) return undefined;
+    let alive = true;
+    const tenderId = item.id;
+    annotationsFetchRef.current = tenderId;
+    setAnnotations({ state: 'loading', items: [] });
+    void (async () => {
+      const collected: Array<{ id: string; authorName: string; body: string; createdAt: string; editedAt: string | null; source: string; canEdit: boolean }> = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      let complete = false;
+      try {
+        for (let page = 0; page < 10; page += 1) {
+          const result = await actions.loadAnnotations!(item, cursor);
+          if (!alive || itemIdRef.current !== tenderId) return;
+          for (const entry of result?.items ?? []) {
+            if (!seen.has(entry.id)) { seen.add(entry.id); collected.push(entry); }
+          }
+          if (result?.page?.hasMore !== true) { complete = true; break; }
+          const next = result.page.cursor;
+          if (!next || page === 9) { complete = false; break; }
+          cursor = next;
+        }
+        if (alive && itemIdRef.current === tenderId) setAnnotations({ state: complete ? 'ready' : 'incomplete', items: collected });
+      } catch (reason) {
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
+        else if (alive && itemIdRef.current === tenderId) setAnnotations({ state: 'error', items: collected });
+      }
+    })();
+    return () => { alive = false; };
+  }, [annotationPanel, tab, privateItem, actions, item]);
   const attachmentVersionDep = !isPrivate(item) ? item.attachmentsVersion : undefined;
   const archiveStateDep = !isPrivate(item) ? item.archiveState : undefined;
   useEffect(() => {
@@ -529,7 +614,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     setTimelineLoading(true);
     actions.loadTimeline(item)
       .then((value) => { if (alive) setTimeline(value); })
-      .catch((reason: unknown) => { if (alive) onError(reason instanceof Error ? reason.message : String(reason)); })
+      .catch((reason: unknown) => {
+        if (!alive) return;
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
+        else onError(reason instanceof Error ? reason.message : String(reason));
+      })
       .finally(() => { if (alive) setTimelineLoading(false); });
     return () => { alive = false; };
   }, [item.id, privateItem]);
@@ -555,7 +645,9 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       })
       .catch((reason: unknown) => {
         if (!alive) return;
-        // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败（含 403）走既有错误文案。
+        const forbiddenCode = forbiddenReadCode(reason);
+        if (forbiddenCode && onReadForbiddenRef.current) { onReadForbiddenRef.current(forbiddenCode); return; }
+        // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败走既有错误文案。
         if (similarEndpointMissing(reason)) { setCases([]); setCasesTotal(undefined); setCasesLoad('unavailable'); return; }
         setCasesLoad('failed');
         onError(reason instanceof Error ? reason.message : String(reason));
@@ -588,6 +680,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       if (fresh.length === 0) setCasesMoreNote('这一页没有返回更多记录');
     } catch (reason: unknown) {
       if (itemIdRef.current !== itemId) return;
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) { onReadForbiddenRef.current(forbiddenCode); return; }
       setCasesMoreError(`加载更多失败：${reason instanceof Error ? reason.message : String(reason)}`);
     } finally {
       if (itemIdRef.current === itemId) setCasesLoadingMore(false);
@@ -596,7 +690,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const loadDocument = async () => {
     if (privateItem) return;
     setLoading(true); onError(null);
-    try { setDocument(await actions.loadOriginal(item)); } catch (reason) { setDocument(null); onError(reason instanceof Error ? reason.message : String(reason)); } finally { setLoading(false); }
+    try { setDocument(await actions.loadOriginal(item)); }
+    catch (reason) {
+      setDocument(null);
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
+      else onError(reason instanceof Error ? reason.message : String(reason));
+    } finally { setLoading(false); }
   };
   const save = async () => {
     if (!draft.trim()) return;
@@ -611,7 +711,11 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     setFileBusyId(attachmentId);
     setAttachmentError(null);
     try { await run(); }
-    catch (reason) { setAttachmentError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) {
+      const forbiddenCode = forbiddenReadCode(reason);
+      if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
+      else setAttachmentError(reason instanceof Error ? reason.message : String(reason));
+    }
     finally { setFileBusyId(null); }
   };
   const openPreview = (id: string, label: string) => withFiles(id, async () => {
@@ -719,18 +823,23 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     <aside className="mini-list" aria-label="当前商机列表"><div className="mini-list-head">当前列表<span>{items.length}</span></div>{items.map((row) => <button key={row.id} className={row.id === item.id ? 'active' : ''} title={row.title} onClick={() => onSelect(row)}>{row.title}<small>{row.score?.total ?? '—'} · {row.category}</small></button>)}</aside>
     <article className="report-pane" ref={(node) => { paneRef.current = node; }}><div className="report-wrap">
       <header className="detail-header">
-        <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
+        <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{archived ? <span className="badge outline archived-badge" data-testid="detail-archived-badge">已归档</span> : null}{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
         {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
         <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
       </header>
-      {error ? <Failure error={error} /> : null}
+      {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
+        <b>{archiveBannerLine(item)}</b>
+        <span>{ARCHIVED_BANNER_NOTE}</span>
+      </div> : null}
+      <StatusSlot testId="detail-offline-slot" tone="error" text={offline ? '离线 · 正在显示本地缓存内容；可查看但不能提交写操作。' : ''} />
+      {error ? <Failure error={error} retry={onRefreshDetail} onDismiss={onDismissError} /> : null}
       <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
       <div className="decision-body">
         <div className="decision-main">
           {/* 第一问：值不值得跟（一句判断 + 维度条 + 三个数字 + 依据）。 */}
           <section className="judgement" data-testid="judgement" aria-label="值不值得跟">
             <DecisionBar item={item} decision={decision} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} />
-            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} />
+            <FitPanel item={item} busy={busy} actions={actions} pendingExpired={pendingCode === 'pending' && pendingExpired} onRefresh={refreshDetail} analysis={analysis} document={document} deadline={deadline} casesTotal={casesTotal} casesLoad={casesLoad} offline={offline} />
           </section>
           {/* 第二问之一：能不能跟。 */}
           <RiskPanel items={risks} onGo={goTab} note={privateItem ? LOCAL_RISK_EMPTY_NOTE : RISK_EMPTY_NOTE} />
@@ -739,7 +848,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <aside className="decision-side">
           {/* 第三问：下一步做什么（1024 下变底部常驻条，主按钮只出现一次）。 */}
           <section className="next-card" data-testid="next-steps" data-primary={privateItem ? 'private' : item.claim ? 'import' : 'claim'} aria-label="下一步" title={reason}>
-            <div className="next-head"><h2>下一步</h2><span className="muted">{privateItem ? '仅在本机' : item.claim ? '已认领' : '建议先认领'}</span></div>
+            <div className="next-head"><h2>下一步</h2><span className="muted">{privateItem ? '仅在本机' : archived ? '已归档 · 只读' : item.claim ? '已认领' : '建议先认领'}</span></div>
             <div className="next-body">
               {privateItem ? <>
                 <button className="btn primary next-primary" onClick={() => actions.share(item)} disabled={busy}><Icon name="user" />共享给团队</button>
@@ -749,19 +858,33 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
                 </div>
                 <button className="btn small ghost" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button>
               </> : <>
-                <button className={`btn next-primary${item.claim ? '' : ' primary'}`} data-testid="claim-toggle" onClick={() => actions.claim(item)} disabled={busy}>{item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
+                <button
+                  className={`btn next-primary${item.claim ? '' : ' primary'}`}
+                  data-testid="claim-toggle"
+                  onClick={() => { if (!archived) actions.claim(item); }}
+                  disabled={busy || archived || offline}
+                  aria-disabled={busy || archived || offline ? 'true' : undefined}
+                  title={archived ? '归档商机仅支持只读查看与结果回填' : offline ? '当前离线，联网后才能提交' : undefined}
+                >{archived ? (item.claim ? '已归档 · 不能取消认领' : '已归档 · 不能认领') : item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
                 {/* 导入那一格：状态属于 surface 的 `useBidImport`，这里只给位置。 */}
                 <div className="next-import">{bidSlot}</div>
                 <div className="next-row">
-                  <button className="btn small" data-testid="generate-detail" onClick={() => actions.generate(item)} disabled={busy || Boolean(activeAnalysis) || summaryActive || Boolean(generating) || Boolean(taskView?.submitting) || quotaBlocked} title={quotaBlockedReason ?? undefined}><Icon name="spark" />{item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
-                  <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy} onClick={() => actions.export(item)} title={partial?.badge}><Icon name="download" />导出简报</button>
+                  <button
+                    className="btn small"
+                    data-testid="generate-detail"
+                    onClick={() => { if (!archived) actions.generate(item); }}
+                    disabled={busy || archived || offline || Boolean(activeAnalysis) || summaryActive || Boolean(generating) || Boolean(taskView?.submitting) || quotaBlocked}
+                    title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : quotaBlockedReason ?? undefined}
+                  ><Icon name="spark" />{archived ? '已归档 · 不能生成新详评' : item.hasDetail ? '重新生成详评' : '生成团队详评'}</button>
+                  <button className="btn small ghost" data-testid="export-brief" disabled={!analysisId || busy || offline} onClick={() => actions.export(item)} title={offline ? '当前离线，联网后才能提交' : partial?.badge}><Icon name="download" />导出简报</button>
                 </div>
               </>}
               <p className="next-reason" data-testid="next-reason">{reason}</p>
+              {archived ? <p className="muted archived-readonly-note" data-testid="archived-readonly-note">{ARCHIVED_READONLY_NOTE}</p> : null}
               {!privateItem && quotaLine ? <span className="quota-line" data-testid="quota-line" data-quota={quota?.state} title={quota?.resetAt ? `平台口径：明日 ${formatWhen(quota.resetAt)} 重置` : undefined}>{quotaLine}</span> : null}
             </div>
           </section>
-          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} />
+          <WhoFollows rows={privateItem ? [] : followersOf(item, timeline)} item={item} busy={busy} onStatus={(status) => actions.status(item, status)} bidImported={privateItem ? null : bidImported ?? null} offline={offline} />
           {localContactAvailable ? <section className="local-contact-card" data-testid="local-contact-card" aria-label="本地联系人">
             <div className="section-head"><h2>联系人</h2><span className="muted">只在本机</span></div>
             <p className="local-contact"><Icon name="lock" size={10} /><b>{contactLoading ? '读取中…' : contact?.name ?? '未录入'}{contact?.phone ? ` · ${contact.phone}` : ''}</b><button className="icon-btn" aria-label="删除本地联系人" title="删除本地联系人" disabled={busy} onClick={() => setConfirming({ title: '删除本地联系人', body: '联系人只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: removeContact })}><Icon name="trash" size={12} /></button>{contactError ? <small className="error-text" role="alert">{contactError}</small> : null}</p>
@@ -779,7 +902,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <FactTable rows={factsOf(item)} />
       </details>
       <div className="tabs" role="tablist" aria-label="商机详情分区" ref={tabsRef}>{tabsFor(item).map((key, index, all) => {
-        const labels: Record<DetailTab, string> = { team: '团队详评', personal: '我的补充', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
+        const labels: Record<DetailTab, string> = { team: '团队详评', personal: '批注（我的补充）', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
         return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
           const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
           if (!delta) return;
@@ -794,19 +917,31 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         ? <section className="score-reasons" data-testid="score-reasons">
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
-        </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked} generateDisabledReason={quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} />
+        </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked || archived} generateDisabledReason={archived ? '已归档商机不能生成新详评' : quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} archived={archived} offline={offline} />
         {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
           {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
         </details> : null}
       </div> : null}
-      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal"><section className="personal-wrap">{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section></div> : null}
+      {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal">{annotationPanel ?? <section className="personal-wrap">{!privateItem && actions.loadAnnotations ? <section className="team-annotations" data-testid="team-annotations" aria-label="团队批注">
+        <div className="section-head">
+          <h3 data-testid="team-annotations-heading">{annotations.state === 'ready' ? `团队批注（${annotations.items.length} 条）` : annotations.state === 'incomplete' ? `团队批注（已加载 ${annotations.items.length} 条）` : annotations.state === 'loading' ? '团队批注（读取中…）' : annotations.state === 'error' ? '团队批注（读取失败）' : '团队批注'}</h3>
+          <span className="badge outline">团队成员可见</span>
+        </div>
+        {annotations.items.length ? <div className="annotation-list" data-testid="team-annotation-list">
+          {annotations.items.map((annotation) => <div className="annotation-item" key={annotation.id} data-testid={`team-annotation-${annotation.id}`}>
+            <div className="nc-meta"><b>{annotation.authorName || '某成员'}</b> · {formatWhen(annotation.createdAt)}{annotation.editedAt ? <span className="badge outline">已编辑</span> : null}{annotation.source === 'local' ? <span className="badge outline">本机导入</span> : null}</div>
+            <div className="nc-text">{annotation.body}</div>
+          </div>)}
+        </div> : annotations.state === 'ready' ? <p className="muted">还没有团队批注</p> : annotations.state === 'error' ? <p className="muted">团队批注读取失败；本机批注仍可使用。</p> : null}
+      </section> : null}{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section>}</div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}
       {tab === 'original' ? <div role="tabpanel" id="radar-panel-original" aria-labelledby="radar-tab-original">{privateItem ? null : loading ? <Loading label="正在读取招标原文…" /> : !document
         ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
         : document.pages.length === 0
           ? <OriginalEmpty document={document} onRefresh={() => void loadDocument()} />
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
+
       {tab === 'attachments' ? <div role="tabpanel" id="radar-panel-attachments" aria-labelledby="radar-tab-attachments">
         {archivedItem ? <p className="attach-hint" data-testid="attachment-archived-status">已归档 · 附件只读；平台清空或替换后，本机已下载副本仍可查看。</p> : null}
         {attachmentWarning || fileWarning ? <DecisionCard
@@ -919,7 +1054,7 @@ const CITATION_REF_LABELS: Record<'evidence' | 'requirement' | 'fact', string> =
   evidence: '原文证据', requirement: '招标要求', fact: '招标事实',
 };
 
-function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void }) {
+function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent, onFeedback, lastFailure, generateDisabled, generateDisabledReason, generating, onRetryHydrate, archived = false, offline = false }: { item: Opportunity; analysis: Analysis | null; task: AnalysisTaskView | null; busy: boolean; actions: DetailActions; partial: PartialNotice | null; feedbackSent?: 'yes' | 'no' | null; onFeedback?(worthwhile: boolean): void; lastFailure?: { title: string; at: string; reason?: string } | null; generateDisabled?: boolean; generateDisabledReason?: string | null; generating?: boolean; onRetryHydrate?(): void; archived?: boolean; offline?: boolean }) {
   /*
    * 生成入口就地一份（空态：生成 / 失败态：重试 / 部分结果：补齐），右栏继续保留一颗
    * 同名次按钮。同一动作在同一个视图里只能有一颗主按钮（这里那颗是 primary，右栏是 small），
@@ -930,10 +1065,10 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
   const inPlaceGenerate = (label: string, primary: boolean) => <button
     className={`btn ${primary ? 'primary ' : ''}small`.trim()}
     data-testid="team-generate"
-    onClick={() => actions.generate(item)}
-    disabled={busy || Boolean(live) || summaryActive || Boolean(generateDisabled) || Boolean(generating)}
-    title={generateDisabledReason ?? undefined}
-  ><Icon name="spark" />{label}</button>;
+    onClick={() => { if (!archived && !offline) actions.generate(item); }}
+    disabled={busy || archived || offline || Boolean(live) || summaryActive || Boolean(generateDisabled) || Boolean(generating)}
+    title={archived ? '已归档商机不能生成新详评' : offline ? '当前离线，联网后才能提交' : generateDisabledReason ?? undefined}
+  ><Icon name="spark" />{archived ? '已归档 · 不能生成新详评' : label}</button>;
   if (isPrivate(item)) return <div className="empty-report"><span className="er-icon"><Icon name="user" size={24} /></span><h2>共享后可生成团队详评</h2><div className="er-meta">共享入口在右栏「下一步」；联系人、电话与我的补充不会跟着共享。</div></div>;
   if (task?.status === 'hydrating') {
     if (task.phase === 'hydrating-error' || task.hydratingError) {
@@ -986,5 +1121,5 @@ function TeamReport({ item, analysis, task, busy, actions, partial, feedbackSent
     <p><span className="badge warn">{partial.badge}</span></p>
     {partial.reasons.length ? <ul data-testid="partial-reasons">{partial.reasons.map((reason) => <li key={reason} data-testid="partial-reason">{reason}</li>)}</ul> : null}
     <p className="partial-actions">{inPlaceGenerate('补齐缺失', false)}</p>
-  </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || Boolean(feedbackSent)} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
+  </div> : null}{analysis.sections.map((section) => <section className="report-section" key={section.number}><div className="section-head"><span className="section-num">{section.number}</span><h3>{section.title}</h3></div><Markdown text={section.markdown} />{section.citations.length ? <div className="citation-list">{section.citations.map((id) => { const citation = analysis.citations.find((entry) => entry.id === id); return citation ? <div className="citation" key={id}>{citation.ref ? <span className="c-type">{CITATION_REF_LABELS[citation.ref]}</span> : null}<span>{citation.title} {citation.locator}</span></div> : null; })}</div> : null}</section>)}<div className="feedback-strip"><span>{feedbackSent ? '已反馈，感谢' : '这条详评对你有用吗'}</span><button className="btn small" disabled={busy || offline || Boolean(feedbackSent)} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={() => onFeedback ? onFeedback(true) : actions.feedback(item, true)}>值得</button><button className="btn small ghost" disabled={busy || offline || Boolean(feedbackSent)} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={() => onFeedback ? onFeedback(false) : actions.feedback(item, false)}>不值得</button></div></div>;
 }

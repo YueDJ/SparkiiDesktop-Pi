@@ -28,6 +28,7 @@
  * 页面因此整体上移。
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { isComposing } from '@sparkii/ui';
 import { runWithLoading } from '../run-with-loading.js';
 
 export type FeedbackTone = 'info' | 'ok' | 'error';
@@ -405,6 +406,7 @@ export function ConfirmModal({
   confirmDisabled = false,
   onConfirm,
   onClose,
+  onCancel,
   testId = 'confirm-modal',
 }: {
   title: string;
@@ -415,13 +417,16 @@ export function ConfirmModal({
   confirmDisabled?: boolean;
   onConfirm(): void;
   onClose(): void;
+  /** Optional distinct action for the visible cancel button (X/Esc/backdrop still call onClose). */
+  onCancel?(): void;
   testId?: string;
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
+  const cancelRef = useRef(onCancel);
   const busyRef = useRef(busy);
-  useEffect(() => { closeRef.current = onClose; busyRef.current = busy; }, [onClose, busy]);
+  useEffect(() => { closeRef.current = onClose; cancelRef.current = onCancel; busyRef.current = busy; }, [onClose, onCancel, busy]);
   useEffect(() => {
     returnFocusRef.current = (document.activeElement as HTMLElement | null) ?? null;
     const body = document.body;
@@ -431,6 +436,8 @@ export function ConfirmModal({
     target?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // IME composition Escape cancels the candidate, it must not close/drop the draft.
+      if (isComposing(event) || event.keyCode === 229) return;
       event.stopPropagation();
       if (busyRef.current) return;
       closeRef.current();
@@ -486,7 +493,7 @@ export function ConfirmModal({
             data-autofocus
             data-testid={`${testId}-cancel`}
             disabled={busy}
-            onClick={() => { if (!busy) onClose(); }}
+            onClick={() => { if (!busy) (cancelRef.current ?? onClose)(); }}
           >{cancelLabel}</button>
           <button
             type="button"

@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS radar_annotation_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_radar_ann_tender ON radar_annotation_cache(account_key, tender_id, created_at DESC, id DESC);
 
+-- Annotation list completeness per tender (an empty complete list has no annotation rows).
+-- tender_revision is non-NULL only when the loaded page loop completed without truncation.
+CREATE TABLE IF NOT EXISTS radar_annotation_state (
+  account_key     TEXT NOT NULL,
+  tender_id       TEXT NOT NULL,
+  tender_revision INTEGER,
+  fetched_at      INTEGER NOT NULL,
+  PRIMARY KEY (account_key, tender_id)
+);
+
 CREATE TABLE IF NOT EXISTS radar_attachment_cache (
   account_key         TEXT NOT NULL,
   tender_id           TEXT NOT NULL,
