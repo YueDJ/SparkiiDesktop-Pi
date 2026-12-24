@@ -557,6 +557,79 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(screen.queryByTestId('contract-progress')).toBeNull();
   });
 
+  it('history A→B→A 切换：每次切到不同/回到旧会话都能重新加载对应 review', async () => {
+    const contractListReviews = vi.fn().mockResolvedValue({
+      reviews: [
+        { reviewId: REVIEW_ID, sessionId: 's-a', fileName: 'A.docx', status: 'completed', configVersion: 3, configSource: 'enterprise', checklistLabel: '辰普森标准清单 v3', updatedAt: '2026-12-23T02:28:00Z', documentPath: DOCUMENT_PATH },
+        { reviewId: REVIEW_ID_2, sessionId: 's-b', fileName: 'B.docx', status: 'completed', configVersion: 3, configSource: 'enterprise', checklistLabel: '辰普森标准清单 v3', updatedAt: '2026-12-23T02:29:00Z', documentPath: DOCUMENT_PATH },
+      ],
+    });
+    const contractGetReview = vi.fn(async (req: any) => makeReviewRecord({
+      meta: { sessionId: req.sessionId, document: { fileName: `${req.sessionId}.docx`, path: DOCUMENT_PATH, kind: 'docx' } },
+      result: { ...makeReviewRecord().result!, reviewId: req.reviewId, sessionId: req.sessionId },
+    }));
+    const ctx = renderSurface({ contractListReviews, contractGetReview }, {}, { sessionId: null });
+    await waitFor(() => expect(screen.getByTestId('config-sync-chip').textContent).toContain('企业配置 v3'));
+    await screen.findAllByTestId('recent-row');
+    const rerenderHistory = (sid: string) => ctx.rerender(
+      <ContractAgentSurface
+        agent={AGENT}
+        sessionId={sid}
+        mode="history"
+        session={makeSession()}
+        actions={ctx.actions}
+      />,
+    );
+    rerenderHistory('s-a');
+    await waitFor(() => expect(contractGetReview).toHaveBeenCalledTimes(1));
+    expect(contractGetReview.mock.calls[0][0]).toMatchObject({ sessionId: 's-a', reviewId: REVIEW_ID });
+    await screen.findByTestId('result-summary');
+    rerenderHistory('s-b');
+    await waitFor(() => expect(contractGetReview).toHaveBeenCalledTimes(2));
+    expect(contractGetReview.mock.calls[1][0]).toMatchObject({ sessionId: 's-b', reviewId: REVIEW_ID_2 });
+    rerenderHistory('s-a');
+    await waitFor(() => expect(contractGetReview).toHaveBeenCalledTimes(3));
+    expect(contractGetReview.mock.calls[2][0]).toMatchObject({ sessionId: 's-a', reviewId: REVIEW_ID });
+  });
+
+  it('focusSession 抛错时不抑制该会话后续 history 加载', async () => {
+    const record = makeReviewRecord({ meta: { sessionId: 's-old' } });
+    const contractListReviews = vi.fn().mockResolvedValue({
+      reviews: [{ reviewId: REVIEW_ID, sessionId: 's-old', fileName: DOCUMENT_NAME, status: 'completed', configVersion: 3, configSource: 'enterprise', checklistLabel: '辰普森标准清单 v3', updatedAt: '2026-12-23T02:28:00Z', documentPath: DOCUMENT_PATH }],
+    });
+    const contractGetReview = vi.fn().mockResolvedValue(record);
+    const contractStartReview = vi.fn().mockResolvedValue({ ok: true, reviewId: REVIEW_ID_2, sessionId: 's-old', resumed: false });
+    const focusSession = vi.fn(() => { throw new Error('nav failed'); });
+    const ctx = renderSurface(
+      { contractListReviews, contractGetReview, contractStartReview },
+      { focusSession },
+      { sessionId: null },
+    );
+    await screen.findAllByTestId('recent-row');
+    fireEvent.click(screen.getByTestId('open-review'));
+    await screen.findByTestId('result-summary');
+    expect(contractGetReview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('rereview'));
+    await screen.findByTestId('rereview-panel');
+    fireEvent.click(screen.getByTestId('confirm-rereview'));
+    await waitFor(() => expect(contractStartReview).toHaveBeenCalledTimes(1));
+    await screen.findByTestId('contract-progress');
+    expect(focusSession).toHaveBeenCalledWith('s-old');
+    // focusSession 抛错未真正切 history：之后切 history 仍应加载 s-old（不被误标已处理）
+    ctx.rerender(
+      <ContractAgentSurface
+        agent={AGENT}
+        sessionId="s-old"
+        mode="history"
+        session={makeSession()}
+        actions={ctx.actions}
+      />,
+    );
+    await waitFor(() => expect(contractGetReview).toHaveBeenCalledTimes(2));
+    expect(contractGetReview.mock.calls[1][0]).toMatchObject({ sessionId: 's-old', reviewId: REVIEW_ID });
+    await screen.findByTestId('result-summary');
+  });
+
   it('03/04 折叠默认值来自 configSummary/preflight，展开修改后重装审查范围，开始审核传入确认值且连点一次', async () => {
     const { api, actions } = await enterConfirm({
       contractStartReview: vi.fn().mockResolvedValue({ reviewId: REVIEW_ID }),

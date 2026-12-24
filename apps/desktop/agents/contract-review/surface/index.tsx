@@ -550,10 +550,15 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     // 只有真正要切到另一个会话（focusSession 进 history 模式）时才把目标会话标记为已处理，
     // 防止 BLOCK C 的历史恢复 effect 覆盖刚启动的进度页；同会话 live 起审不置位，避免永久跳过后续历史加载。
     if (info.sessionId && info.sessionId !== sessionId) {
-      historyHandledRef.current = info.sessionId;
       try {
-        if (typeof actions.focusSession === 'function') actions.focusSession(info.sessionId);
-        else actions.openSession(info.sessionId);
+        if (typeof actions.focusSession === 'function') {
+          // 只有真正切成 history 模式成功后才抑制该会话的历史恢复；focusSession 抛错/旧宿主
+          // 仅用 openSession 绑定时不置位，避免该会话以后首次 history 加载被误跳过。
+          actions.focusSession(info.sessionId);
+          historyHandledRef.current = info.sessionId;
+        } else {
+          actions.openSession(info.sessionId);
+        }
       } catch { /* noop */ }
     }
     // 补应用在 startReview 响应返回前已到达的进度事件（避免丢第一帧）。
