@@ -74,9 +74,59 @@ export interface PersonalStoreData {
   privacy?: PrivacyFlags;
 }
 export type SortKey = 'recommended' | 'latest' | 'deadline' | 'score' | 'budget';
-export interface Filters { q: string; category: string; region: string; band: string; status: string; urgent: boolean; hasDetail: boolean; scope: Scope; sort: SortKey }
-export const DEFAULT_FILTERS: Filters = { q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false, scope: 'all', sort: 'recommended' };
+export type ArchiveSegment = 'active' | 'archived' | 'all';
+export interface Filters {
+  q: string; category: string; region: string; band: string; status: string; urgent: boolean; hasDetail: boolean;
+  scope: Scope; sort: SortKey;
+  /** P1 server-search fields (kept optional so older filter objects keep working). */
+  buyer?: string; deadlineFrom?: string; deadlineTo?: string;
+  /** Local cache view lifecycle segment (default 活跃). */
+  archiveState?: ArchiveSegment;
+}
+export const DEFAULT_FILTERS: Filters = {
+  q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: false, hasDetail: false,
+  scope: 'all', sort: 'recommended', buyer: '', deadlineFrom: '', deadlineTo: '', archiveState: 'active',
+};
 export const isPrivate = (item: Opportunity): item is PrivateOpportunity => item.kind === 'private';
+
+/** Archive lifecycle helpers shared by list/detail/copy (design §4.3 / §9.3). */
+export const UNCLAIMED_ARCHIVED_RESULT_HINT = '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。';
+export const ARCHIVED_RESULT_ACTION_NOTE = '归档商机只能回填中标或未中标结果';
+export const ARCHIVED_READONLY_NOTE = '归档商机仅支持结果回填、批注、反馈、导出与只读查看。';
+export const ARCHIVED_BANNER_NOTE = '仍可查看详情、原文、附件与时间线；可回填中标结果、追加批注、提交反馈和导出；不能认领、推进状态或生成新详评。';
+export function archiveReasonLabel(reason?: string | null): string {
+  if (reason === 'deadline_passed') return '截止已过（自动归档）';
+  if (reason === 'manual') return '管理员归档';
+  return '平台未说明归档原因';
+}
+export function isArchivedTeam(item: Opportunity): boolean {
+  return !isPrivate(item) && item.archiveState === 'archived';
+}
+/** Contract `claimedBy` presence is inferred from platform claim/owner fields. */
+export function isClaimedTeam(item: Opportunity): boolean {
+  if (isPrivate(item)) return false;
+  return Boolean(item.claim?.userId || item.claim?.userName || item.followUp?.ownerUserId || item.followUp?.ownerName);
+}
+export function formatArchiveDateTime(value?: string | null): string {
+  if (!value) return '时间未知';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 16);
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+export function archiveBannerLine(item: Opportunity): string {
+  if (!isArchivedTeam(item)) return '';
+  const tender = item as Tender;
+  return `已归档 · ${formatArchiveDateTime(tender.archivedAt)} · ${archiveReasonLabel(tender.archiveReason)}`;
+}
+export function archiveListMeta(item: Opportunity): string | null {
+  if (!isArchivedTeam(item)) return null;
+  const tender = item as Tender;
+  if (!tender.archivedAt) return archiveReasonLabel(tender.archiveReason);
+  const date = tender.archivedAt.slice(0, 10);
+  return `归档于 ${date} · ${archiveReasonLabel(tender.archiveReason)}`;
+}
 /**
  * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
  *
@@ -97,6 +147,10 @@ export function summarizeFilters(filters: Filters): string {
   if (filters.scope === 'team') parts.push('团队');
   else if (filters.scope === 'private') parts.push('我的');
   if (filters.q.trim()) parts.push(`搜「${redactContactData(filters.q.trim())}」`);
+  if (filters.buyer?.trim()) parts.push(`采购人 ${redactContactData(filters.buyer.trim())}`);
+  if (filters.deadlineFrom?.trim()) parts.push(`截止≥${filters.deadlineFrom.trim()}`);
+  if (filters.deadlineTo?.trim()) parts.push(`截止<${filters.deadlineTo.trim()}`);
+  if (filters.archiveState && filters.archiveState !== 'active') parts.push(filters.archiveState === 'archived' ? '已归档' : '全部（含归档）');
   if (filters.category !== 'all') parts.push(`品类 ${filters.category}`);
   if (filters.region !== 'all') parts.push(`地区 ${filters.region}`);
   if (filters.band !== 'all') parts.push(bandLabel(filters.band) ?? '匹配度');
@@ -161,9 +215,16 @@ export function filterOpportunities(items: Opportunity[], filters: Filters): Opp
   const query = filters.q.trim().toLocaleLowerCase();
   // 排序只读一次“今天”，避免比较器跨午夜前后不一致。
   const now = Date.now();
+  const archive = filters.archiveState ?? 'active';
   return items.filter((item) => {
     if (filters.scope === 'team' && isPrivate(item)) return false;
     if (filters.scope === 'private' && !isPrivate(item)) return false;
+    if (isPrivate(item)) {
+      if (archive === 'archived') return false;
+    } else {
+      const state = item.archiveState ?? 'active';
+      if (archive !== 'all' && state !== archive) return false;
+    }
     if (query && !`${item.title} ${item.buyer ?? ''} ${item.region} ${item.category}`.toLocaleLowerCase().includes(query)) return false;
     if (filters.category !== 'all' && item.category !== filters.category) return false;
     if (filters.region !== 'all' && item.region !== filters.region) return false;
@@ -1191,6 +1252,9 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
         ...(actor.hint ? { hint: actor.hint } : {}),
         ...eventChange(event),
       });
+    } else if (event.kind === 'released') {
+      const actor = claimActorName(item, event.actor, event.actorName);
+      entries.push({ id: event.id, at: event.occurredAt, title: `${actor.name}取消认领`, ...(actor.hint ? { hint: actor.hint } : {}), ...eventChange(event) });
     } else if (event.kind === 'analysis') {
       entries.push(analysisEntry(event));
     } else if (event.kind === 'status') {
@@ -1198,6 +1262,33 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` });
     } else if (event.kind === 'news') {
       entries.push({ id: event.id, at: event.occurredAt, title: '相关动态', ...eventChange(event) });
+    } else if (event.kind === 'annotation') {
+      const deleted = event.payload?.deleted === true;
+      const actor = event.actorName?.trim();
+      entries.push({
+        id: event.id, at: event.occurredAt,
+        title: `团队批注${deleted ? ' · 已删除' : event.edited ? ' · 已编辑' : ''}`,
+        ...(actor ? { detail: `${actor}${event.detail?.trim() ? `：${event.detail.trim()}` : ''}` } : eventChange(event)),
+        ...(deleted ? { hint: '这条批注已软删除，事件保留' } : {}),
+      });
+    } else if (event.kind === 'feedback') {
+      const raw = typeof event.payload?.verdict === 'string' ? event.payload.verdict : '';
+      const verdict = /^(?:worthwhile|worth|yes|true)$/i.test(raw) ? '值得' : /^(?:not_worthwhile|not-worth|no|false)$/i.test(raw) ? '不值得' : '';
+      entries.push({ id: event.id, at: event.occurredAt, title: '详评反馈', ...(verdict ? { detail: `判定：${verdict}` } : eventChange(event)) });
+    } else if (event.kind === 'export') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '导出简报', ...eventChange(event) });
+    } else if (event.kind === 'attachment') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '附件更新', ...eventChange(event) });
+    } else if (event.kind === 'archived') {
+      const reason = typeof event.payload?.archiveReason === 'string' ? event.payload.archiveReason : null;
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已归档', ...eventChange(event), ...(reason ? { details: [archiveReasonLabel(reason)] } : {}) });
+    } else if (event.kind === 'restored') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已恢复', ...eventChange(event) });
+    } else if (event.kind === 'shared') {
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已共享', ...eventChange(event) });
+    } else {
+      // Unknown server kinds degrade neutrally instead of vanishing (design §4.3/#6).
+      entries.push({ id: event.id, at: event.occurredAt, title: '时间线事件', hint: event.title, ...eventChange(event) });
     }
   }
   // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。
@@ -1411,14 +1502,14 @@ export const RISK_EMPTY_NOTE = '平台没有下发硬性门槛、评分风险或
 export const LOCAL_RISK_EMPTY_NOTE = '本地规则只按品类、字段完整度与截止时间算分，没有硬门槛判据。这一块没有可核对的风险。';
 
 export type WriteIntent = 'claim' | 'release' | 'status' | 'feedback' | 'export' | 'cancel-analysis';
-export interface WriteConfirmCopy { title: string; body: string; confirmLabel: string }
+export interface WriteConfirmCopy { title: string; body: string; confirmLabel: string; hint?: string }
 
 /**
  * APP 内写操作确认的唯一文案源（原来这些句子写在主进程的原生弹框里）。
  * 硬规定：文案等于行为——新建分析就说新建分析，只改状态就说只改状态，不写
  * 「会更新团队商机记录」这种把新建说成更新的句子。
  */
-export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: string }; status?: string } = {}): WriteConfirmCopy {
+export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: string; archiveState?: string; claim?: unknown; followUp?: { ownerUserId?: string; ownerName?: string } }; status?: string } = {}): WriteConfirmCopy {
   switch (intent) {
     case 'claim':
       return {
@@ -1430,7 +1521,21 @@ export function writeConfirmCopy(intent: WriteIntent, args: { item?: { title?: s
       return { title: '取消认领', body: '取消后这条商机回到未认领，团队其他成员可以认领；商机字段不变。', confirmLabel: '确认取消' };
     case 'status': {
       const label = args.status ? STATUS_FILTER_LABELS[args.status as FilterStatus] ?? args.status : '新状态';
-      return { title: '更新跟进状态', body: `把跟进状态改为「${label}」；只改这一个字段，不新建分析、不改商机其它内容。`, confirmLabel: '确认更新' };
+      if (args.item?.archiveState === 'archived') {
+        const claimed = Boolean(args.item.claim || args.item.followUp?.ownerUserId || args.item.followUp?.ownerName);
+        const resultHint = !claimed && (args.status === 'won' || args.status === 'lost');
+        return {
+          title: '回填中标结果',
+          body: `把结果回填为「${label}」；归档商机只能回填中标或未中标结果，其它状态不可改。`,
+          confirmLabel: '确认回填',
+          ...(resultHint ? { hint: UNCLAIMED_ARCHIVED_RESULT_HINT } : {}),
+        };
+      }
+      return {
+        title: '更新跟进状态',
+        body: `把跟进状态改为「${label}」，可附一条结果说明（≤4000 字）；不新建分析、不改商机其它内容。`,
+        confirmLabel: '确认更新',
+      };
     }
     case 'feedback':
       return { title: '提交详评反馈', body: '平台只记下你对这条详评的判定（值得 / 不值得）；不改商机记录，也不生成新详评。', confirmLabel: '确认提交' };

@@ -941,3 +941,40 @@ input[type=checkbox] { accent-color:var(--accent); }
   .tender-radar .next-reason { display:none; }
   .tender-radar .next-card .quota-line { grid-column:1/-1; font-size:var(--fs-2xs); }
 }
+
+/* P1-2 read path / archive UI (shared feedback tokens only; light/dark readable). */
+.tender-radar .archived-badge { margin-left: 8px; }
+.tender-radar .archive-banner {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px; margin-bottom: 12px;
+  border: 1px solid var(--border); border-left: 3px solid var(--amber);
+  border-radius: var(--r-btn); background: var(--surface-2); color: var(--text);
+  font-size: var(--fs-sm);
+}
+.tender-radar .archive-banner b { color: var(--text); }
+.tender-radar .archive-banner span { color: var(--text-2); }
+.tender-radar .archived-result-hint {
+  margin: 6px 0; padding: 8px 10px;
+  border: 1px solid var(--amber); border-radius: var(--r-btn);
+  background: var(--amber-soft); color: var(--text); font-size: var(--fs-sm);
+}
+.tender-radar .archived-result-note,
+.tender-radar .archived-readonly-note { margin-top: 6px; font-size: var(--fs-xs); color: var(--text-3); }
+.tender-radar .radar-error-card,
+.tender-radar .removed-bar,
+.tender-radar .ui-fb.bw-decision-card { margin-bottom: 10px; }
+.tender-radar .lifecycle-note { padding: 0 14px 8px; font-size: var(--fs-xs); }
+.tender-radar .removed-row { opacity: .7; cursor: not-allowed; }
+.tender-radar .removed-view { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.tender-radar .removed-rows { display: flex; flex-direction: column; gap: 6px; }
+.tender-radar .removed-row-item {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-btn);
+  background: var(--surface-2); font-size: var(--fs-sm);
+}
+.tender-radar .team-annotations { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.tender-radar .annotation-list { display: flex; flex-direction: column; gap: 6px; }
+.tender-radar .annotation-item {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-btn);
+  background: var(--surface-2); font-size: var(--fs-sm);
+}

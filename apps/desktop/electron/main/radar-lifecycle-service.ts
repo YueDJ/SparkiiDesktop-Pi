@@ -77,6 +77,8 @@ export interface RadarCacheChangedEvent {
   revision?: number;
   detailRevision?: number | null;
   removedCount?: number;
+  /** Present on `tender-removed` events so the renderer can map deleted/excluded copy. */
+  removedReason?: string;
 }
 
 export interface RadarLifecycleServiceOptions {
@@ -405,7 +407,7 @@ export class RadarLifecycleService {
       WHERE excluded.revision >= radar_tender_removed.revision
     `).run(accountKey, entry.id, entry.reason, entry.revision, lastTitle, this.now());
     if (!info.changes) return false;
-    this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+    this.emitCacheChanged({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision, removedReason: entry.reason });
     return true;
   }
 
@@ -415,6 +417,46 @@ export class RadarLifecycleService {
              removed_at AS removedAt, acknowledged
       FROM radar_tender_removed WHERE account_key = ? AND id = ?
     `).get(accountKey, id) as ReturnType<RadarLifecycleService['getRemoved']>;
+  }
+
+  listRemoved(accountKey: string): Array<{ accountKey: string; id: string; reason: string; revision: number; lastTitle: string | null; removedAt: number; acknowledged: number }> {
+    return this.database.prepare(`
+      SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+             removed_at AS removedAt, acknowledged
+      FROM radar_tender_removed WHERE account_key = ?
+      ORDER BY removed_at DESC, id DESC
+    `).all(accountKey) as Array<ReturnType<RadarLifecycleService['getRemoved']> & Record<string, unknown>>;
+  }
+
+  acknowledgeRemoved(accountKey: string, id?: string): number {
+    const info = id
+      ? this.database.prepare('UPDATE radar_tender_removed SET acknowledged = 1 WHERE account_key = ? AND id = ?').run(accountKey, id)
+      : this.database.prepare('UPDATE radar_tender_removed SET acknowledged = 1 WHERE account_key = ?').run(accountKey);
+    if (info.changes > 0) this.emitCacheChanged({ reason: 'removed-acknowledged', ...(id ? { tenderId: id } : {}) });
+    return info.changes;
+  }
+
+  /**
+   * Detail 404 / removed handling: only ids already cached get a tombstone (unknown ids are
+   * idempotently ignored, design §3.4/#14); deleted/excluded also drop per-tender annotation
+   * cache and attachment index rows. Attachment bytes are owned by the attachment cache layer.
+   */
+  recordRemovedFromDetail(accountKey: string, id: string, reason: string): boolean {
+    const tender = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, id) as { revision: number; title: string } | undefined;
+    if (!tender) return false;
+    const accepted = this.writeRemoved(accountKey, { id, reason, revision: tender.revision, lastTitle: tender.title });
+    if (!accepted) return false;
+    if (reason === 'deleted' || reason === 'excluded') {
+      const run = this.database.transaction(() => {
+        this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, id);
+        this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, id);
+        this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, id);
+      });
+      run();
+      this.emitCacheChanged({ reason: 'tender-cleared', tenderId: id, revision: tender.revision });
+    }
+    return true;
   }
 
   // ── annotation cache ──────────────────────────────────────────────────────

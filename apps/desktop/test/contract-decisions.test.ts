@@ -86,7 +86,7 @@ describe('decisions model (B9/B16)', () => {
     let file = createDecisionsFile({ reviewId, items, now: NOW });
     const target = 'rule:pay-001#cp1';
 
-    let result = applyDecisionAction(file, items, { reviewPointId: target, action: 'accept' }, NOW);
+    const result = applyDecisionAction(file, items, { reviewPointId: target, action: 'accept' }, NOW);
     expect(result.changed).toBe(true);
     expect(result.decision.status).toBe('accepted');
     expect(result.decision.chosenTier).toBe('must_hold');

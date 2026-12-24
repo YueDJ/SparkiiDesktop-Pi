@@ -7,6 +7,7 @@ import {
   type AnalysisFeedback,
   type AnalysisFeedbackInput,
   type AnalysisProgress,
+  type AnnotationList,
   type CreateAnalysisInput,
   type CreateAnalysisResult,
   type CurrentUser,
@@ -44,7 +45,7 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
-  normalizeCurrentUser, normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTimeline, normalizeUsage,
+  normalizeAnnotationList, normalizeCurrentUser, normalizeDocument, normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTimeline, normalizeUsage,
 } from './normalize.js';
 
 export * from './types.js';
@@ -240,6 +241,19 @@ export class TenderRadarClient {
   getTenderTimeline(tenderId: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
     return this.request<unknown>(this.read(`/v1/tenders/${this.id(tenderId)}/timeline`, options))
       .then(normalizeTimeline);
+  }
+
+  /** Read team annotations (contract v1.1 §3.2 #19): no ETag, `{items, page}` envelope. */
+  listAnnotations(
+    tenderId: string,
+    query: { limit?: number; cursor?: string } = {},
+    options: TenderRadarRequestOptions = {},
+  ): Promise<AnnotationList> {
+    const wireQuery: Record<string, string | number | undefined> = {};
+    if (query.limit !== undefined) wireQuery.limit = query.limit;
+    if (query.cursor) wireQuery.cursor = query.cursor;
+    return this.request<unknown>({ ...this.read(`/v1/tenders/${this.id(tenderId)}/annotations`, options), query: wireQuery })
+      .then(normalizeAnnotationList);
   }
 
   getTenderDelta(query: TenderDeltaQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderDelta> {
