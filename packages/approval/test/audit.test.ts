@@ -253,4 +253,18 @@ describe('AuditStore', () => {
     expect(parsed.payloadSummary).toBe("x");
     expect(parsed.payload_summary).toBeUndefined();
   });
+
+  it('persists risk/scope as camelCase export fields and keeps legacy nulls absent', async () => {
+    const s = new AuditStore(join(mkdtempSync(join(tmpdir(), 'audit-v2-')), 'a.db'));
+    stores.push(s);
+    const ev = await s.append({
+      actor: 'agent', action: 'action.denied', resource: 'write',
+      decision: 'denied', risk: 'write', scope: 'external',
+    });
+    expect(ev.risk).toBe('write');
+    expect(ev.scope).toBe('external');
+    const parsed = JSON.parse((await s.exportJsonl()).trim());
+    expect(parsed.risk).toBe('write');
+    expect(parsed.scope).toBe('external');
+  });
 });

@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { ResourceScope, SecurityRisk } from './security/types.js';
 
 export interface AuditEvent {
   id: string; ts: number; actor: string; action: string;
@@ -14,6 +15,8 @@ export interface AuditEvent {
   ruleId?: string;
   capability?: string;
   payloadHash?: string;
+  risk?: SecurityRisk | string;
+  scope?: ResourceScope | string;
   platform?: string;
   sandboxVersion?: string;
   /**
@@ -31,6 +34,7 @@ interface AuditRow {
   decision: string | null; model_route: string | null; session_id: string | null;
   task_id: string | null; action_id: string | null; rule_id: string | null;
   capability: string | null; payload_hash: string | null;
+  risk: string | null; scope: string | null;
   platform: string | null; sandbox_version: string | null;
   event_count: number | null; first_ts: number | null; coalesce_key: string | null;
 }
@@ -63,6 +67,7 @@ const AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS audit (
       resource TEXT, payload_summary TEXT, decision TEXT, model_route TEXT,
       session_id TEXT, task_id TEXT, action_id TEXT, rule_id TEXT,
       capability TEXT, payload_hash TEXT, platform TEXT, sandbox_version TEXT,
+      risk TEXT, scope TEXT,
       event_count INTEGER NOT NULL DEFAULT 1, first_ts INTEGER, coalesce_key TEXT);
       CREATE TABLE IF NOT EXISTS audit_redactions (
         hash TEXT PRIMARY KEY, length INTEGER NOT NULL);
@@ -75,6 +80,17 @@ const AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS audit (
  */
 const AUDIT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS audit_ts_id ON audit(ts DESC, id DESC);
       CREATE INDEX IF NOT EXISTS audit_coalesce_key ON audit(coalesce_key)`;
+
+export const AUDIT_V2_MIGRATION = '2026-12-24-audit-v2';
+
+export function ensureAuditV2Columns(db: Database.Database): void {
+  const cols = db.prepare('PRAGMA table_info(audit)').all() as Array<{ name: string }>;
+  for (const column of ['risk', 'scope']) {
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE audit ADD COLUMN ${column} TEXT`);
+    }
+  }
+}
 
 export interface AuditArchiveResult {
   archived: number;
@@ -224,6 +240,8 @@ function mapRow(r: AuditRow): AuditEvent {
     ruleId: r.rule_id ?? undefined,
     capability: r.capability ?? undefined,
     payloadHash: r.payload_hash ?? undefined,
+    risk: r.risk ?? undefined,
+    scope: r.scope ?? undefined,
     platform: r.platform ?? undefined,
     sandboxVersion: r.sandbox_version ?? undefined,
     ...(eventCount > 1 ? { eventCount, ...(firstTs !== undefined ? { firstTs } : {}) } : {}),
@@ -275,8 +293,10 @@ export class AuditStore {
     if (!cols.some((c) => c.name === 'coalesce_key')) {
       this.db.exec('ALTER TABLE audit ADD COLUMN coalesce_key TEXT');
     }
+    ensureAuditV2Columns(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS audit_migrations (
       name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`);
+    this.applyAuditV2Migration();
     // 幂等索引迁移。审计页按 (ts DESC, id DESC) 游标取页；之前没有任何二级索引，
     // 每一页都要全表扫 + 无索引排序（84.5k 行实测 100~300 ms，且随行数线性增长）。
     // 建索引是一次性成本（84.5k 行 36 ms），之后一页 0.2 ms。
@@ -290,6 +310,30 @@ export class AuditStore {
 
   private markMigration(name: string): void {
     this.db.prepare('INSERT OR REPLACE INTO audit_migrations(name, applied_at) VALUES (?, ?)').run(name, Date.now());
+  }
+
+  private applyAuditV2Migration(): void {
+    if (this.migrationApplied(AUDIT_V2_MIGRATION)) return;
+    const run = this.db.transaction(() => {
+      const proposalRows = this.db.prepare(
+        "SELECT id, resource, payload_summary FROM audit WHERE action = 'proposal.created'",
+      ).all() as Array<{ id: string; resource: string | null; payload_summary: string | null }>;
+      const updateSummary = this.db.prepare('UPDATE audit SET payload_summary = ? WHERE id = ?');
+      for (const row of proposalRows) {
+        const summary = `legacy-proposal:${row.resource ?? 'unknown'}:${row.id.slice(0, 16)}`;
+        if (row.payload_summary !== summary) updateSummary.run(summary, row.id);
+      }
+      const ontologyRows = this.db.prepare(
+        "SELECT id, payload_summary FROM audit WHERE action = 'tool.read' AND resource = 'ontology.query' AND payload_summary IS NOT NULL",
+      ).all() as Array<{ id: string; payload_summary: string }>;
+      for (const row of ontologyRows) {
+        if (row.payload_summary.startsWith('legacy-ontology-query:')) continue;
+        updateSummary.run(`legacy-ontology-query:${fingerprint(row.payload_summary).slice(0, 16)}`, row.id);
+      }
+      this.markMigration(AUDIT_V2_MIGRATION);
+    });
+    run();
+    this.facetCache = null;
   }
   private loadRegistry(): void {
     let info;
@@ -482,11 +526,11 @@ export class AuditStore {
   private static readonly INSERT_SQL = `INSERT INTO audit (
       id, ts, actor, action, resource, payload_summary, decision, model_route,
       session_id, task_id, action_id, rule_id, capability, payload_hash,
-      platform, sandbox_version, event_count, first_ts, coalesce_key
+      platform, sandbox_version, risk, scope, event_count, first_ts, coalesce_key
     ) VALUES (
       @id, @ts, @actor, @action, @resource, @payloadSummary, @decision, @modelRoute,
       @sessionId, @taskId, @actionId, @ruleId, @capability, @payloadHash,
-      @platform, @sandboxVersion, @eventCount, @firstTs, @coalesceKey
+      @platform, @sandboxVersion, @risk, @scope, @eventCount, @firstTs, @coalesceKey
     )`;
 
   private insertParams(full: AuditEvent, coalesceKey: string | null): Record<string, unknown> {
@@ -497,6 +541,7 @@ export class AuditStore {
       taskId: full.taskId ?? null, actionId: full.actionId ?? null, ruleId: full.ruleId ?? null,
       capability: full.capability ?? null, payloadHash: full.payloadHash ?? null,
       platform: full.platform ?? null, sandboxVersion: full.sandboxVersion ?? null,
+      risk: full.risk ?? null, scope: full.scope ?? null,
       eventCount: full.eventCount ?? 1, firstTs: full.firstTs ?? full.ts, coalesceKey,
     };
   }
@@ -827,6 +872,7 @@ export class AuditStore {
               taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
               capability: row.capability, payloadHash: row.payload_hash,
               platform: row.platform, sandboxVersion: row.sandbox_version,
+              risk: row.risk ?? null, scope: row.scope ?? null,
               eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
             });
           }
@@ -891,7 +937,7 @@ export class AuditStore {
           payloadSummary: `${group.action} × ${group.n}（${group.day}，按会话与文件聚合）`,
           decision: 'allowed', modelRoute: null, sessionId: group.sessionId,
           taskId: null, actionId: null, ruleId: null, capability: null, payloadHash: null,
-          platform: null, sandboxVersion: null,
+          platform: null, sandboxVersion: null, risk: null, scope: null,
           coalesceKey: auditCoalesceKey({
             ts: group.lastTs, action: group.action, sessionId: group.sessionId ?? undefined, resource: group.resource ?? undefined,
           }),
