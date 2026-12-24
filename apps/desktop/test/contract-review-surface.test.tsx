@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within, act } from '@testing-library/react';
 import { ContractAgentSurface } from '../agents/contract-review/surface/index.js';
 import {
   DOCUMENT_NAME,
@@ -369,6 +369,20 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(contractPreflight).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's-retry' }));
   });
 
+  it('已有会话复用同一 workspaceReady promise：多次 preflight 不重复 mkdir', async () => {
+    const workspaceMkdir = vi.fn().mockResolvedValue({ ok: true, op: 'mkdir', path: 'output/contract-review' });
+    const contractPreflight = vi.fn().mockResolvedValue(makePreflight());
+    renderSurface({ workspaceMkdir, contractPreflight }, {}, { sessionId: 's-old' });
+    await waitFor(() => expect(screen.getByTestId('config-sync-chip').textContent).toContain('企业配置 v3'));
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('confirm-contract-type');
+    expect(workspaceMkdir).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('toggle-adjust'));
+    fireEvent.change(screen.getByTestId('select-contract-type'), { target: { value: 'service' } });
+    await waitFor(() => expect(contractPreflight.mock.calls.some((c: any[]) => c[0]?.draftInput?.contractType === 'service')).toBe(true));
+    expect(workspaceMkdir).toHaveBeenCalledTimes(1);
+  });
+
   it('已有会话（旧会话）每次 preflight 前也确保 workspaceMkdir ok；失败常驻报错', async () => {
     const workspaceMkdir = vi.fn().mockResolvedValue({ ok: false, code: 'IO_FAILED', reason: 'x' });
     const contractPreflight = vi.fn().mockResolvedValue(makePreflight());
@@ -438,6 +452,55 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     await waitFor(() => expect(contractSaveDecision).toHaveBeenCalledTimes(1));
     expect(contractSaveDecision.mock.calls[0][0]).toMatchObject({ sessionId: 's-old', reviewId: REVIEW_ID });
     expect(ctx.actions.openSession).not.toHaveBeenCalled();
+  });
+
+  it('BLOCK C: 草稿→旧 review→重新审核保留进度页，不被 history 恢复覆盖且 getReview 只调 1 次', async () => {
+    const record = makeReviewRecord({ meta: { sessionId: 's-old' } });
+    const contractListReviews = vi.fn().mockResolvedValue({
+      reviews: [{
+        reviewId: REVIEW_ID,
+        sessionId: 's-old',
+        fileName: DOCUMENT_NAME,
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '辰普森标准清单 v3',
+        updatedAt: '2026-12-23T02:28:00Z',
+        documentPath: DOCUMENT_PATH,
+      }],
+    });
+    const contractGetReview = vi.fn().mockResolvedValue(record);
+    const contractStartReview = vi.fn().mockResolvedValue({
+      ok: true, reviewId: REVIEW_ID_2, sessionId: 's-old', resumed: false,
+    });
+    const ctx = renderSurface({ contractListReviews, contractGetReview, contractStartReview }, {}, { sessionId: null });
+    await screen.findAllByTestId('recent-row');
+    fireEvent.click(screen.getByTestId('open-review'));
+    await screen.findByTestId('result-summary');
+    expect(contractGetReview).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('rereview'));
+    await screen.findByTestId('rereview-panel');
+    fireEvent.click(screen.getByTestId('confirm-rereview'));
+    await waitFor(() => expect(contractStartReview).toHaveBeenCalledTimes(1));
+    expect(contractStartReview.mock.calls[0][0]).toMatchObject({ sessionId: 's-old' });
+    await screen.findByTestId('contract-progress');
+    expect(ctx.actions.focusSession).toHaveBeenCalledWith('s-old');
+
+    // 模拟 App 收到 focusSession 后把当前工作面切成 s-old 的 history 模式；旧实现会触发历史恢复 effect 覆盖结果页。
+    ctx.rerender(
+      <ContractAgentSurface
+        agent={AGENT}
+        sessionId="s-old"
+        mode="history"
+        session={makeSession()}
+        actions={ctx.actions}
+      />,
+    );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+    expect(screen.getByTestId('contract-progress')).toBeTruthy();
+    expect(screen.queryByTestId('result-summary')).toBeNull();
+    expect(contractGetReview).toHaveBeenCalledTimes(1);
   });
 
   it('03/04 折叠默认值来自 configSummary/preflight，展开修改后重装审查范围，开始审核传入确认值且连点一次', async () => {

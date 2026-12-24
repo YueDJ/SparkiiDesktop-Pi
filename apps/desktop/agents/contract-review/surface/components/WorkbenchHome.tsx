@@ -180,32 +180,42 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const mountedRef = useRef(true);
   const sessionIdRef = useRef<string | null>(sessionId);
   const sessionPromiseRef = useRef<Promise<string> | null>(null);
+  const workspaceReadyRef = useRef<{ sid: string; promise: Promise<void> } | null>(null);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   useEffect(() => () => { mountedRef.current = false; }, []);
 
-  const ensureWorkspaceReady = async (sid: string): Promise<void> => {
-    const mkdir = api.workspaceMkdir;
-    if (typeof mkdir !== 'function') return;
-    let res: { ok?: boolean } | undefined;
-    try {
-      res = await mkdir({ sessionId: sid, path: 'output/contract-review' });
-    } catch {
-      throw new Error('无法准备审核工作区，请稍后重试');
-    }
-    if (!res || res.ok !== true) throw new Error('无法准备审核工作区，请稍后重试');
+  const ensureWorkspaceReady = (sid: string): Promise<void> => {
+    const cached = workspaceReadyRef.current;
+    if (cached && cached.sid === sid) return cached.promise;
+    const promise = (async (): Promise<void> => {
+      const mkdir = api.workspaceMkdir;
+      if (typeof mkdir !== 'function') return;
+      let res: { ok?: boolean } | undefined;
+      try {
+        res = await mkdir({ sessionId: sid, path: 'output/contract-review' });
+      } catch {
+        throw new Error('无法准备审核工作区，请稍后重试');
+      }
+      if (!res || res.ok !== true) throw new Error('无法准备审核工作区，请稍后重试');
+    })().catch((error) => {
+      if (workspaceReadyRef.current?.promise === promise) workspaceReadyRef.current = null;
+      throw error;
+    });
+    workspaceReadyRef.current = { sid, promise };
+    return promise;
   };
 
   // 合同审核工作面在壳层是 workflow 草稿态（sessionId 初始为 null）。preflight/startReview/导出都要求
   // 真实会话与工作区目录，所以首次上传/审核前懒创建并绑定一条空会话；并发调用共享同一 Promise，
-  // 已有会话复用同一 sessionId（并重新确保工作区目录存在，覆盖旧会话缺目录的场景）。
+  // 已有会话复用同一 sessionId + 同一 workspaceReady promise（不重复 mkdir，失败后重试会重新发起）。
   const ensureSessionId = async (): Promise<string> => {
-    const existing = sessionIdRef.current;
-    if (existing) {
-      await ensureWorkspaceReady(existing);
-      return existing;
-    }
     if (sessionPromiseRef.current) return sessionPromiseRef.current;
+    const existing = sessionIdRef.current;
     const task = (async (): Promise<string> => {
+      if (existing) {
+        await ensureWorkspaceReady(existing);
+        return existing;
+      }
       const create = api.createSession;
       if (typeof create !== 'function') throw new Error('当前版本暂不支持创建审核会话，请更新应用后重试');
       let res: { ok?: boolean; sessionId?: string } | undefined;

@@ -541,6 +541,9 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
   }, [props.mode, session, sessionId, recent, recentLoading]);
 
   const handleReviewStarted = (info: ActiveProgressInfo) => {
+    // 草稿态从最近列表打开旧 review 后点「重新审核」：下方会 focusSession 切到该会话的 history 模式；
+    // 先把 historyOpenedRef 置真，避免 history 恢复 effect 把刚启动的进度页覆盖回旧结果页。
+    historyOpenedRef.current = true;
     if (info.sessionId && info.sessionId !== sessionId) {
       try {
         if (typeof actions.focusSession === 'function') actions.focusSession(info.sessionId);
