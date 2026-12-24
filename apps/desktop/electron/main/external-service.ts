@@ -919,7 +919,8 @@ export class ExternalServiceHub {
             const retryable = result.status === 429 || result.status >= 500;
             if ((!retryable || !retryAllowed || attempt === maxRetries) && result.status < 400) break;
             const envelope = this.radarEnvelopeError(result);
-            if (result.status === 403 && request.method === 'GET' && !readForbiddenExempt) {
+            // B15 / #195: legacy/non-platform connections must not enter the platform read-403 cleanup branch.
+            if (usingPlatform && result.status === 403 && request.method === 'GET' && !readForbiddenExempt) {
               const rawCode = this.radarErrorCode(result) ?? envelope?.code ?? 'FORBIDDEN';
               const hookCode = rawCode.includes('ACCESS_DISABLED') ? 'ACCESS_DISABLED' : rawCode === 'FORBIDDEN' ? 'FORBIDDEN' : rawCode;
               if (serviceId === 'tender-radar') this.clearRadarEtagCacheFor(radarAccountKey);

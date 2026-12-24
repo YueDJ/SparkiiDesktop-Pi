@@ -78,8 +78,8 @@ export interface RadarSyncCoordinatorOptions {
   capabilities: RadarCapabilityProbe;
   resolveAccount: () => RadarAccountResolution;
   request: RadarSyncRequester;
-  /** Delete one account's attachment BYTES (and index) for read-GET 403 revocation. */
-  clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void> | void;
+  /** Delete one account's attachment BYTES (and index only on success) for read-GET 403 revocation. */
+  clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void | { ok?: boolean; failedCount?: number; failureCodes?: Record<string, number> }> | void;
   /** Manual/foreground trigger may re-probe /v1/me when capability state is still unknown. */
   reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   now?: () => number;
@@ -170,7 +170,7 @@ export class RadarSyncCoordinator {
   private readonly capabilities: RadarCapabilityProbe;
   private readonly resolveAccount: () => RadarAccountResolution;
   private readonly request: RadarSyncRequester;
-  private readonly clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void> | void;
+  private readonly clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void | { ok?: boolean; failedCount?: number; failureCodes?: Record<string, number> }> | void;
   private readonly reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   private readonly scheduler: RadarSyncScheduler;
   private readonly log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
@@ -732,14 +732,33 @@ export class RadarSyncCoordinator {
   private async enterForbidden(accountKey: string, code: string, _opts: { abortActive: boolean }): Promise<void> {
     this.clearRetryTimer(accountKey);
     this.retryStates.delete(accountKey);
+    let attachmentCleanupOk = true;
     if (this.clearAccountAttachmentBytes) {
       try {
-        await this.clearAccountAttachmentBytes(accountKey, 'permission-revoked');
+        const outcome = await this.clearAccountAttachmentBytes(accountKey, 'permission-revoked');
+        if (outcome && typeof outcome === 'object') {
+          const failedCount = typeof outcome.failedCount === 'number' ? outcome.failedCount : 0;
+          if (outcome.ok === false || failedCount > 0) {
+            attachmentCleanupOk = false;
+            const failureCode = Object.keys(outcome.failureCodes ?? {}).find((key) => key.length > 0) ?? 'ATTACHMENT_CLEANUP_FAILED';
+            this.reportForbiddenAttachmentFailure(failureCode, failedCount > 0 ? failedCount : 1);
+          }
+        }
       } catch (error) {
-        this.log?.('warn', 'radar_forbidden_attachment_cleanup_failed', { code: errorCodeFrom(error) ?? 'ATTACHMENT_CLEANUP_FAILED' });
+        attachmentCleanupOk = false;
+        this.reportForbiddenAttachmentFailure(errorCodeFrom(error) ?? 'ATTACHMENT_CLEANUP_FAILED', 1);
       }
     }
-    this.lifecycle.revokeAccountReadPermission(accountKey, code, { now: this.scheduler.now() });
+    // R5-2/B16: keep radar_attachment_cache indexed when byte cleanup failed so a later cleanup can retry.
+    this.lifecycle.revokeAccountReadPermission(accountKey, code, {
+      now: this.scheduler.now(),
+      includeAttachmentIndex: attachmentCleanupOk,
+    });
+  }
+
+  private reportForbiddenAttachmentFailure(code: string, count: number): void {
+    this.log?.('warn', 'radar_forbidden_attachment_cleanup_failed', { code });
+    this.lifecycle.reportAttachmentCleanupError(code, count);
   }
 
   /** 401: status auth_required, never auto-retry, keep cache rows/token. */

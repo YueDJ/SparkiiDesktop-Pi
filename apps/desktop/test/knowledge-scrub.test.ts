@@ -7,6 +7,7 @@ import {
   KnowledgeScrubber,
   scrubKnowledgeSessionFile,
   scrubKnowledgeSessionText,
+  scrubSessionFileBestEffort,
 } from '../electron/main/knowledge-scrub.js';
 
 const SNIPPET = '汕梅高速改扩建 TJ5 标段墩柱共 490 根';
@@ -333,5 +334,136 @@ describe('knowledge session scrub', () => {
     await mkdir(folder);
     const result = await scrubKnowledgeSessionFile(folder);
     expect(result.ok).toBe(false);
+  });
+
+  it('P2-A3/A4: migrates 31-day-old read/bash content to TTL, removes legacy approval entries, keeps unknown/corrupt lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-content-'));
+    const sessions = join(dir, 'pi-agent', 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'history.jsonl');
+    const now = 1_800_000_000_000;
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const freshTs = new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const raw = [
+      JSON.stringify({ type: 'session', version: 3, id: 's', timestamp: freshTs, cwd: dir }),
+      JSON.stringify({ type: 'message', id: 'm-write', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'WRITE_HISTORY_SECRET' } }] } }),
+      JSON.stringify({ type: 'message', id: 'm-edit', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'a.txt', edits: [{ oldText: 'EDIT_OLD_SECRET', newText: 'EDIT_NEW_SECRET' }] } }] } }),
+      JSON.stringify({ type: 'message', id: 'm-old-bash', timestamp: oldTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'echo OLD_COMMAND_SECRET' } }] } }),
+      JSON.stringify({ type: 'message', id: 'm-old-bash-out', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c3', toolName: 'bash', content: [{ type: 'text', text: 'OLD_BASH_OUTPUT_SECRET' }] } }),
+      JSON.stringify({ type: 'message', id: 'm-old-read', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c4', toolName: 'read', content: [{ type: 'text', text: 'OLD_READ_SECRET' }] } }),
+      JSON.stringify({ type: 'custom', id: 'c5', customType: 'approval_required', data: { toolName: 'write' } }),
+      JSON.stringify({ type: 'custom', id: 'c6', customType: 'approval_resolved', data: {} }),
+      JSON.stringify({ type: 'custom', id: 'c7', customType: 'workflow_state', data: { action: 'keep' } }),
+      JSON.stringify({ type: 'future_entry', id: 'e8', payload: { keep: 'UNKNOWN_ENTRY_KEEP' } }),
+      '{"type":"message","message":{"role":"assistant"',
+    ].join('\n');
+    await writeFile(file, raw, 'utf8');
+    const result = await scrubKnowledgeSessionFile(file, { now });
+    expect(result).toEqual({ ok: true, changed: true });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain('WRITE_HISTORY_SECRET');
+    expect(cleaned).not.toContain('EDIT_OLD_SECRET');
+    expect(cleaned).not.toContain('EDIT_NEW_SECRET');
+    expect(cleaned).not.toContain('OLD_COMMAND_SECRET');
+    expect(cleaned).not.toContain('OLD_BASH_OUTPUT_SECRET');
+    expect(cleaned).not.toContain('OLD_READ_SECRET');
+    expect(cleaned).not.toContain('approval_required');
+    expect(cleaned).not.toContain('approval_resolved');
+    expect(cleaned).toContain('UNKNOWN_ENTRY_KEEP');
+    expect(cleaned).toContain('"role":"assistant"');
+    expect(cleaned).toContain('ttl-expired');
+    // 写工具结果已是元数据形状，二次清扫不再改动。
+    const second = await scrubKnowledgeSessionFile(file, { now });
+    expect(second).toEqual({ ok: true, changed: false });
+  });
+
+  it('P2-A4/B13: malformed write/edit arguments persist only serialize-error marker and report policy errors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-serialize-error-'));
+    const file = join(dir, 'bad.jsonl');
+    const now = 1_800_000_000_000;
+    const freshTs = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(file, [
+      { type: 'message', id: 'm-bad-write', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: { secret: 'BAD_WRITE_RAW' } } }] } },
+      { type: 'message', id: 'm-bad-edit', timestamp: freshTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'a.txt', edits: 'not-an-array' } }] } },
+      { type: 'message', id: 'm-bad-result', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: JSON.stringify({ ok: true, path: 'a.txt', bytes: 31, content: 'RAW_RESULT_BODY' }) }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    const policyErrors: Array<{ code: string; message: string }> = [];
+    const result = await scrubKnowledgeSessionFile(file, { now, onPolicyError: (error) => policyErrors.push(error) });
+    expect(result).toEqual({ ok: true, changed: true });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain('BAD_WRITE_RAW');
+    expect(cleaned).not.toContain('not-an-array');
+    expect(cleaned).not.toContain('RAW_RESULT_BODY');
+    expect(cleaned).toContain('"redacted":"serialize-error"');
+    expect(policyErrors).toEqual([
+      expect.objectContaining({ code: 'serialize-error' }),
+      expect.objectContaining({ code: 'serialize-error' }),
+    ]);
+    expect(await scrubKnowledgeSessionFile(file, { now })).toEqual({ ok: true, changed: false });
+  });
+
+  it('KnowledgeScrubber.sweep records serialize-error policy errors in error-store with source session-content-policy', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-policy-errorstore-'));
+    const sessions = join(dir, 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'bad.jsonl');
+    const now = 1_800_000_000_000;
+    await writeFile(file, JSON.stringify({
+      type: 'message', id: 'm1', timestamp: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 42 } }] },
+    }) + '\n', 'utf8');
+    const registerError = vi.fn();
+    const scrubber = new KnowledgeScrubber({ dirs: [sessions], now: () => now, registerError });
+    const result = await scrubber.sweep();
+    expect(result).toMatchObject({ scanned: 1, scrubbed: 1, failed: [] });
+    expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'session-content-policy' }));
+    expect(await readFile(file, 'utf8')).not.toContain('42');
+  });
+
+  it('P2-A3: keeps content within 30 days unchanged while TTLing older entries', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-ttl-edge-'));
+    const file = join(dir, 'edge.jsonl');
+    const now = 1_800_000_000_000;
+    const freshTs = new Date(now - 29 * 24 * 60 * 60 * 1000).toISOString();
+    const oldTs = new Date(now - 30 * 24 * 60 * 60 * 1000 - 1000).toISOString();
+    await writeFile(file, [
+      { type: 'message', id: 'fresh', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'FRESH_KEEP' }] } },
+      { type: 'message', id: 'old', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: 'OLD_TTL' }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n'), 'utf8');
+    const result = await scrubKnowledgeSessionFile(file, { now });
+    expect(result).toEqual({ ok: true, changed: true });
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).toContain('FRESH_KEEP');
+    expect(cleaned).not.toContain('OLD_TTL');
+    expect(cleaned).toContain('ttl-expired');
+  });
+
+  it('P2-A4: scrubSessionFileBestEffort never throws and records error-store for open path', async () => {
+    const registerError = vi.fn();
+    const log = vi.fn();
+    await expect(scrubSessionFileBestEffort('C:/locked.jsonl', {
+      scrubFile: async () => ({ ok: false, changed: false, error: 'file locked' }),
+      log, registerError,
+    })).resolves.toBeUndefined();
+    expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'knowledge-scrub.open' }));
+    expect(log).toHaveBeenCalledWith('warn', 'session content scrub failed before read', expect.objectContaining({ error: 'file locked' }));
+  });
+
+  it('P2-A4: concurrent scrub of the same file is serialized by path lock and preserves appended lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-lock-'));
+    const file = join(dir, 'lock.jsonl');
+    const now = 1_800_000_000_000;
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(file, [
+      { type: 'message', id: 'm1', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'OLD_BODY' }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    const [a, b] = await Promise.all([
+      scrubKnowledgeSessionFile(file, { now }),
+      scrubKnowledgeSessionFile(file, { now }),
+    ]);
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(a.changed || b.changed).toBe(true);
+    expect(await readFile(file, 'utf8')).not.toContain('OLD_BODY');
   });
 });

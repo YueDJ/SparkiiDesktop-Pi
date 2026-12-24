@@ -7,6 +7,7 @@ import { ExternalServiceHub, type ExternalServiceDefinition } from './external-s
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
 import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
+import { handleTenderRadarAnnotationAction } from './tender-radar-annotations.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
 import { sanitizeFileName } from '../../shared/safe-filename.js';
@@ -377,6 +378,10 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
 }
 
 export const WRITE_ACTION_LABELS: Record<string, string> = {
+  'annotation.create': '发布团队批注',
+  'annotation.update': '编辑团队批注',
+  'annotation.delete': '删除团队批注',
+  'annotation.import': '导入本机批注到团队',
   'analysis.create': '生成团队详评',
   'analysis.cancel': '取消团队详评',
   'analysis.export': '导出团队简报',
@@ -395,6 +400,10 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
   const exactKeys = (value: Record<string, unknown>, allowed: string[]): boolean => Object.keys(value).every((key) => allowed.includes(key));
   return async ({ action, request, transport, validateTarget }) => {
     const fail = (code: string, message: string) => denied(code, message);
+    if (action.startsWith('annotation.')) {
+      const annotationResult = await handleTenderRadarAnnotationAction({ rt, action, request, transport });
+      if (annotationResult) return annotationResult;
+    }
     const account = rt ? radarAccountOf(rt) : undefined;
     const lifecycle = rt?.radarLifecycle;
     const capSnapshot = rt?.radarCapabilities && account?.confirmed ? rt.radarCapabilities.snapshot(account.accountKey) : undefined;
@@ -723,10 +732,10 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     targetArgument: 'targetTenderId',
     contextFiles: tenderRadarContextFiles(),
     mockTransport: (request) => {
-      if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
         return Promise.resolve({ status: 405, headers: {}, data: { code: 'VALIDATION_ERROR', message: 'unsupported method' } });
       }
-      return mock.request({ ...request, method: request.method as 'GET' | 'POST' | 'PUT' | 'DELETE' });
+      return mock.request({ ...request, method: request.method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' });
     },
     mockSubscribe: (request) => mock.subscribe({ method: 'GET', ...request }),
     subscriptionComplete: (_request, event) => {

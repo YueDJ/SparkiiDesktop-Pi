@@ -3,6 +3,7 @@ import type { ToolDef, ExternalToolDefinition } from "@sparkii/connectors";
 import { jsonSchemaToTypeBox } from "./bridge/typebox.js";
 import type { ConnectorReadRequest, ConnectorReadResult, ProposalDecision } from "./pi-runtime-transport.js";
 import { connectorWriteProposal } from "./write-tool-presentation.js";
+import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from "./tool-annotations.js";
 
 export type PiToolContentBlock =
   | { type: 'text'; text: string }
@@ -13,6 +14,7 @@ export interface PiToolDefinition {
   label: string;
   description: string;
   parameters: unknown;
+  annotations?: ToolAnnotations;
   execute: (
     toolCallId: string,
     params: Record<string, unknown>,
@@ -95,7 +97,7 @@ export function buildPiRuntimeTools(opts: {
     // Model APIs restrict function names to [a-zA-Z0-9_-]; keep the original
     // name for proposals while exposing a sanitized name to the agent SDK.
     const sdkName = def.name.replace(/[^a-zA-Z0-9_-]+/g, "_");
-    return {
+    const definition = {
       name: sdkName,
       label: sdkName,
       description: def.description,
@@ -160,5 +162,9 @@ export function buildPiRuntimeTools(opts: {
         return toolExecutionResult(decision);
       },
     };
+    return withToolAnnotations(
+      definition,
+      def.sideEffect === 'read' ? TOOL_ANNOTATIONS.readOnly : TOOL_ANNOTATIONS.destructiveOpenWorld,
+    );
   });
 }

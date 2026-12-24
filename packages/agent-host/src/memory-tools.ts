@@ -4,6 +4,7 @@ import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from './runtime-actions.js';
+import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from './tool-annotations.js';
 
 export interface MemoryToolContext {
   requestAction(request: RuntimeActionRequest): Promise<ActionExecutionResult>;
@@ -15,8 +16,9 @@ function definition(
   description: string,
   parameters: Record<string, unknown>,
   ctx: MemoryToolContext,
+  annotations: ToolAnnotations,
 ): ToolDefinition<any, any, any> {
-  return {
+  return withToolAnnotations({
     name,
     label,
     description,
@@ -37,7 +39,7 @@ function definition(
         details: result.result ?? {},
       };
     },
-  } as ToolDefinition<any, any, any>;
+  } as ToolDefinition<any, any, any>, annotations);
 }
 
 /**
@@ -61,6 +63,7 @@ export function createMemoryToolDefinitions(ctx: MemoryToolContext): ToolDefinit
         additionalProperties: false,
       },
       ctx,
+      TOOL_ANNOTATIONS.remember,
     ),
     definition(
       'memory_forget',
@@ -75,6 +78,7 @@ export function createMemoryToolDefinitions(ctx: MemoryToolContext): ToolDefinit
         additionalProperties: false,
       },
       ctx,
+      TOOL_ANNOTATIONS.destructive,
     ),
     definition(
       'memory_search',
@@ -91,6 +95,7 @@ export function createMemoryToolDefinitions(ctx: MemoryToolContext): ToolDefinit
         additionalProperties: false,
       },
       ctx,
+      TOOL_ANNOTATIONS.readOnly,
     ),
   ];
 }

@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SideEffect } from '@sparkii/connectors';
+import type { ConnectorAuditMode } from './security/connector-contract.js';
 import type { HighRiskReason } from './security/types.js';
 
-export const DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
+export { DEFAULT_APPROVAL_TIMEOUT_MS } from './constants.js';
 
 export type ProposalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'executed' | 'failed';
 export type ApprovalPreviewKind = 'diff' | 'text';
@@ -12,6 +13,7 @@ export interface ProposalRequest {
   preview?: ApprovalPreview; payload: unknown; risk: SideEffect;
   /** `caller` means the initiating platform router executes after approval. */
   executionMode?: 'proposal' | 'caller';
+  auditMode?: ConnectorAuditMode;
   timeoutMs?: number;
   capability?: string;
   resourceKind?: string;
@@ -28,6 +30,7 @@ export interface Proposal {
   preview?: ApprovalPreview;
   payloadHash: string; payload: unknown; risk: SideEffect;
   executionMode: 'proposal' | 'caller';
+  auditMode?: ConnectorAuditMode;
   status: ProposalStatus; createdAt: number;
   decidedAt?: number; decisionBy?: string; decisionNote?: string;
   execution?: { ok: boolean; result?: unknown; error?: string };
@@ -88,6 +91,7 @@ export function createProposal(req: ProposalSubmission, meta: { profileId: strin
     id: randomUUID(), requestId: req.requestId, ...meta, toolName: req.toolName, targetSystem: req.targetSystem,
     summary: req.summary, payloadHash: hashPayload(req.payload), payload: req.payload,
     risk: req.risk, executionMode: req.executionMode ?? 'proposal',
+    ...(req.auditMode !== undefined ? { auditMode: req.auditMode } : {}),
     status: 'pending', createdAt: Date.now(),
     ...(req.preview !== undefined ? { preview: req.preview } : {}),
     ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
@@ -109,4 +113,12 @@ const allowed: Record<ProposalStatus, ProposalStatus[]> = {
 export function transition(p: Proposal, to: Exclude<ProposalStatus, 'pending'>): Proposal {
   if (!allowed[p.status].includes(to)) throw new Error(`illegal proposal transition ${p.status} -> ${to}`);
   return { ...p, status: to, decidedAt: to === 'denied' || to === 'expired' || to === 'executed' || to === 'failed' ? Date.now() : p.decidedAt };
+}
+
+export function isBusinessAuditedProposal(
+  proposal: Pick<Proposal, 'executionMode' | 'auditMode'>,
+): boolean {
+  if (proposal.auditMode === 'engine-action') return false;
+  if (proposal.auditMode === 'business-proposal') return true;
+  return proposal.executionMode !== 'caller';
 }

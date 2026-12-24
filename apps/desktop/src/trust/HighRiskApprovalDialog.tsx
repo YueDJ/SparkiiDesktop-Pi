@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { DEFAULT_APPROVAL_TIMEOUT_MS, type Proposal } from '@sparkii/approval';
+import type { Proposal } from '@sparkii/approval';
+import { DEFAULT_APPROVAL_TIMEOUT_MS } from '@sparkii/approval/src/constants.js';
 import { Button, Countdown, Modal, RiskBadge, TextArea } from '@sparkii/ui';
 import { payloadSummary } from './types.js';
 import { present } from './present.js';
