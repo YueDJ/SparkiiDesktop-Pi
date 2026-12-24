@@ -2718,7 +2718,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     && annotationCapabilities.state === 'ready'
     && annotationCapabilities.enabled.annotations === true;
   const manualTenderIds = storeRef.current.snapshot().manual.map((entry) => entry.id);
-  const annotationPanel = selected && !isPrivate(selected) && annotationsReady ? <RadarAnnotations
+  const annotationPanelScope = selected && !isPrivate(selected) && annotationsReady
+    ? { accountGen: storeRef.current.accountGeneration(), selectionEpoch: selectionEpochRef.current, tenderId: selected.id }
+    : null;
+  const annotationPanel = selected && annotationPanelScope ? <RadarAnnotations
     key={selected.id}
     item={selected as Tender}
     notes={selectedNotes}
@@ -2738,12 +2741,21 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     onNotesChange={setNotes}
     onTenderPatch={patchTender}
     onWriteConflict={(reason, context) => {
+      // Drop stale callbacks from an old account/selection: never archive or conflict-card the new account.
+      if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
+        || annotationPanelScope.selectionEpoch !== selectionEpochRef.current
+        || selectedRef.current?.id !== annotationPanelScope.tenderId) return;
       handleWriteFailure(reason, {
         action: context.action,
         item: selectedRef.current ?? undefined,
       });
     }}
-    onReadForbidden={(code) => applyForbiddenUiState(code)}
+    onReadForbidden={(code) => {
+      // A stale old-account 403 must not trigger forbidden cleanup on the current account.
+      if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
+        || annotationPanelScope.selectionEpoch !== selectionEpochRef.current) return;
+      applyForbiddenUiState(code);
+    }}
     conflictRefreshNonce={conflictRefreshNonce}
   /> : undefined;
   const chatDisabledReason = !loading && modeLabel === null

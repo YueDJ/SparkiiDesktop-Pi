@@ -2223,7 +2223,9 @@ describe('P1-7 closeout — account/deleted flags, archived revision backfill, p
       if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
       return { ok: true, data: { revision: 1 } };
     });
+    const localActionCalls: string[] = [];
     sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string) => {
+      localActionCalls.push(action);
       if (action === 'radar.capabilities.get') {
         return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true } } };
       }
@@ -2251,15 +2253,113 @@ describe('P1-7 closeout — account/deleted flags, archived revision backfill, p
     fireEvent.click(screen.getByTestId('annotation-publish'));
     fireEvent.click(within(await screen.findByTestId('annotation-publish-modal')).getByTestId('annotation-publish-modal-confirm'));
     await waitFor(() => expect(resolveCreate).toBeTruthy());
-    // New account reload happens while the old annotation write is still in flight.
+    // New account reload happens while the old annotation write is still in flight, and B opens the same tender id.
     act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
     await screen.findByTestId('tender-row-T-1');
+    fireEvent.click(screen.getByTestId('tender-row-T-1'));
+    await screen.findByTestId('claim-toggle');
     act(() => {
       resolveCreate(json({ error: { code: 'TENDER_ARCHIVED', message: '商机已归档' } }, 409));
     });
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(screen.getByTestId('tender-row-T-1').getAttribute('data-archived')).toBeNull();
-    expect(screen.getByTestId('tender-row-T-1').getAttribute('data-removed')).toBeNull();
+    // Stale old-account conflict must not archive/conflict-card the new account detail or call forbidden on B.
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    expect(screen.queryByTestId('archive-banner')).toBeNull();
+    expect(screen.queryByTestId('detail-archived-badge')).toBeNull();
+    expect((screen.getByTestId('claim-toggle') as HTMLButtonElement).disabled).toBe(false);
+    expect(localActionCalls).not.toContain('radar.lifecycle.forbidden');
+  });
+
+  it('account-changed drops stale old-account annotations GET 403: no forbidden cleanup, no forbidden card on the new account', async () => {
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') return { ok: true, data: personalData([]) };
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    const localActionCalls: string[] = [];
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string) => {
+      localActionCalls.push(action);
+      if (action === 'radar.capabilities.get') {
+        return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true } } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    let resolveOldGet!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let annotationGets = 0;
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-1/annotations' && request.method === 'GET') {
+        annotationGets += 1;
+        if (annotationGets === 1) return await new Promise((resolve) => { resolveOldGet = resolve; });
+        return json({ items: [], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem()], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...teamItem(), attachments: [], versions: [] });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    fireEvent.click(await screen.findByText('测试商机'));
+    fireEvent.click(await screen.findByRole('tab', { name: /批注（我的补充）/ }));
+    await waitFor(() => expect(resolveOldGet).toBeTruthy());
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await screen.findByTestId('tender-row-T-1');
+    act(() => {
+      resolveOldGet(json({ error: { code: 'ACCESS_DISABLED', message: '旧账号 403' } }, 403));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.queryByTestId('radar-forbidden-card')).toBeNull();
+    expect(screen.getByTestId('tender-row-T-1')).toBeTruthy();
+    expect(localActionCalls).not.toContain('radar.lifecycle.forbidden');
+    // New account can still open the same tender normally.
+    fireEvent.click(screen.getByTestId('tender-row-T-1'));
+    await screen.findByTestId('claim-toggle');
+    expect(screen.queryByText('当前账号无权查看团队商机')).toBeNull();
+  });
+
+  it('account-changed drops stale old-account annotations GET success: no annotation cache write on the new account', async () => {
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') return { ok: true, data: personalData([]) };
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    const localActionCalls: string[] = [];
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string) => {
+      localActionCalls.push(action);
+      if (action === 'radar.capabilities.get') {
+        return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: false, annotations: true, writeIdempotency: true } } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    let resolveOldGet!: (value: TenderRadarTransportResponse<unknown>) => void;
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-1/annotations' && request.method === 'GET') {
+        return await new Promise((resolve) => { resolveOldGet = resolve; });
+      }
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem()], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...teamItem(), attachments: [], versions: [] });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    fireEvent.click(await screen.findByText('测试商机'));
+    fireEvent.click(await screen.findByRole('tab', { name: /批注（我的补充）/ }));
+    await waitFor(() => expect(resolveOldGet).toBeTruthy());
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await screen.findByTestId('tender-row-T-1');
+    const cacheWritesBefore = localActionCalls.filter((action) => action === 'radar.annotation.cache.replace').length;
+    act(() => {
+      resolveOldGet(json({ items: [{ id: 'A-old', tenderId: 'T-1', authorId: 'u', authorName: '旧', body: '旧账号批注', visibility: 'team', createdAt: '2026-12-25T00:00:00+08:00', updatedAt: '2026-12-25T00:00:00+08:00', editedAt: null, source: 'platform', canEdit: false }], page: { hasMore: false } }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(localActionCalls.filter((action) => action === 'radar.annotation.cache.replace').length).toBe(cacheWritesBefore);
+    expect(screen.getByTestId('tender-row-T-1')).toBeTruthy();
+    expect(screen.queryByText('旧账号批注')).toBeNull();
   });
 
 });

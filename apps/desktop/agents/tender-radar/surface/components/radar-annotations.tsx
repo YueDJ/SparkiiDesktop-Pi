@@ -272,6 +272,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     try {
       for (;;) {
         const page = await client.listAnnotations(tenderId, { limit: ANNOTATION_PAGE_LIMIT, ...(cursor ? { cursor } : {}) });
+        if (!mountedRef.current || itemIdRef.current !== tenderId) return;
         pages += 1;
         for (const entry of page.items) seen.set(entry.id, entry);
         lastReturnedCursor = page.page.cursor ?? null;
@@ -280,7 +281,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         if (!lastReturnedCursor) { complete = false; lastReturnedCursor = null; break; }
         cursor = lastReturnedCursor;
       }
-      if (itemIdRef.current !== tenderId) return;
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       if (itemRevisionRef.current !== revision) {
         complete = false;
         // While we were fetching rev N, the parent moved on: one follow-up fetch for the current revision.
@@ -299,7 +300,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       if (truncated || !complete) setListError('批注列表未完整加载，显示已加载部分');
       await saveCache(tenderId, list, state.complete, state.complete ? state.tenderRevision : null);
     } catch (reason) {
-      if (itemIdRef.current !== tenderId) return;
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       const error = reason as { code?: string; status?: number };
       if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
         if (onReadForbidden) { onReadForbidden(error?.code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN'); return; }
@@ -333,9 +334,9 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       }
     } finally {
       if (inflightKeyRef.current === key) inflightKeyRef.current = null;
-      if (itemIdRef.current === tenderId) setListLoading(false);
+      if (mountedRef.current && itemIdRef.current === tenderId) setListLoading(false);
       const queued = queuedRevisionRef.current;
-      if (!accessDeniedHit && queued !== undefined && itemIdRef.current === tenderId && queued !== revision) {
+      if (!accessDeniedHit && mountedRef.current && queued !== undefined && itemIdRef.current === tenderId && queued !== revision) {
         queuedRevisionRef.current = undefined;
         const queuedKey = `${tenderId}:${queued ?? 'none'}`;
         if (attemptedKeyRef.current !== queuedKey) void fetchAnnotations(queued);
@@ -358,7 +359,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     void (async () => {
       const cached = await cacheCall('radar.annotation.cache.get', { tenderId }) as
         | { items?: Annotation[]; state?: AnnotationListState } | undefined;
-      if (!alive || itemIdRef.current !== tenderId) return;
+      if (!alive || !mountedRef.current || itemIdRef.current !== tenderId) return;
       if (cached?.state?.complete && cached.state.tenderRevision === revision && Array.isArray(cached.items)) {
         attemptedKeyRef.current = key;
         setAnnotations(cached.items);
@@ -386,7 +387,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     setListError(null);
     try {
       const page = await client.listAnnotations(tenderId, { limit: ANNOTATION_PAGE_LIMIT, cursor });
-      if (itemIdRef.current !== tenderId) return;
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       const existing = latestAnnotationsRef.current;
       const seen = new Set(existing.map((entry) => entry.id));
       const merged = [...existing, ...page.items.filter((entry) => { if (seen.has(entry.id)) return false; seen.add(entry.id); return true; })];
@@ -400,7 +401,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       await saveCache(tenderId, merged, nextState.complete, nextState.complete ? nextState.tenderRevision : null);
       if (!complete) setListError('批注列表未完整加载，显示已加载部分');
     } catch (reason) {
-      if (itemIdRef.current !== tenderId) return;
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       const error = reason as { code?: string; status?: number };
       if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
         if (onReadForbidden) { onReadForbidden(error?.code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN'); return; }
@@ -412,7 +413,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setListError(null);
       } else setListError('批注刷新失败');
     } finally {
-      if (itemIdRef.current === tenderId) setLoadingMore(false);
+      if (mountedRef.current && itemIdRef.current === tenderId) setLoadingMore(false);
     }
   };
 
@@ -431,8 +432,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
 
   const resolveExpectedRevision = async (): Promise<number | undefined> => {
     if (typeof item.revision === 'number' && Number.isSafeInteger(item.revision)) return item.revision;
+    const tenderId = item.id;
     try {
-      const fresh = await client.getTender(item.id);
+      const fresh = await client.getTender(tenderId);
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return undefined;
       if (typeof fresh.revision === 'number' && Number.isSafeInteger(fresh.revision)) return fresh.revision;
     } catch { /* leave undefined so the server decides 428 */ }
     return undefined;
@@ -447,6 +450,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         if (!nextBody.trim()) {
           try {
             await store.deleteAnnotationDraft(item.id);
+            if (!mountedRef.current || itemIdRef.current !== item.id) return;
             onDraftChange(item.id, undefined);
             setDraftInfo(null);
             setDraftError(null);
@@ -465,10 +469,12 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         };
         try {
           await store.saveAnnotationDraft(item.id, nextDraft);
+          if (!mountedRef.current || itemIdRef.current !== item.id) return;
           onDraftChange(item.id, nextDraft);
           setDraftInfo({ updatedAt: nextDraft.updatedAt });
           setDraftError(null);
         } catch (reason) {
+          if (!mountedRef.current || itemIdRef.current !== item.id) return;
           const message = reason instanceof Error ? reason.message : String(reason);
           setDraftError(message.includes('联系') ? '批注不能包含联系人或电话' : message);
         }
@@ -494,9 +500,10 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     try {
       await store.deleteAnnotationDraft(item.id);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       onDraftChange(item.id, undefined);
     } catch { /* draft cleanup best effort */ }
-    setDraftInfo(null);
+    if (mountedRef.current && itemIdRef.current === item.id) setDraftInfo(null);
   };
 
   const handlePublishClick = async () => {
@@ -512,10 +519,12 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     }
     if (!writeEnabled) return;
     const expectedRevision = await resolveExpectedRevision();
+    if (!mountedRef.current || itemIdRef.current !== item.id) return;
     setPendingPublish({ body: checked.value, expectedRevision, key: newKey() });
   };
 
   const delegateWriteConflict = (reason: unknown, action: 'annotation.create' | 'annotation.update' | 'annotation.delete'): boolean => {
+    if (!mountedRef.current || itemIdRef.current !== item.id) return true;
     const code = (reason as { code?: string } | null)?.code ?? '';
     if (code !== 'REVISION_CONFLICT' && code !== 'PRECONDITION_REQUIRED' && code !== 'TENDER_ARCHIVED' && code !== 'TENDER_DELETED') return false;
     // Converge on the shared Index conflict state machine: one global conflict card only.
@@ -545,7 +554,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setCard(null);
       notify('批注已发布');
     } catch (reason) {
-      if (itemIdRef.current !== item.id) return;
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       if (delegateWriteConflict(reason, 'annotation.create')) return;
       const copy = annotationErrorCard(reason, 'create');
       setCard(copy);
@@ -575,6 +584,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     if (!annotation.canEdit || !writeEnabled) return;
     setCard(null);
     const expectedRevision = await resolveExpectedRevision();
+    if (!mountedRef.current || itemIdRef.current !== item.id) return;
     setEditingId(annotation.id);
     setEditBody(annotation.body);
     setEditContext({ annotationId: annotation.id, expectedRevision });
@@ -600,7 +610,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setCard(null);
       notify('批注已更新');
     } catch (reason) {
-      if (itemIdRef.current !== item.id) return;
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       if (delegateWriteConflict(reason, 'annotation.update')) return;
       const copy = annotationErrorCard(reason, 'update');
       setCard(copy);
@@ -633,6 +643,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     if (!annotation.canEdit || !writeEnabled) return;
     setCard(null);
     const expectedRevision = await resolveExpectedRevision();
+    if (!mountedRef.current || itemIdRef.current !== item.id) return;
     setPendingDelete({ annotationId: annotation.id, expectedRevision, key: newKey() });
   };
 
@@ -653,7 +664,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setCard(null);
       notify('批注已删除');
     } catch (reason) {
-      if (itemIdRef.current !== item.id) return;
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       if (delegateWriteConflict(reason, 'annotation.delete')) return;
       const copy = annotationErrorCard(reason, 'delete');
       setCard(copy);
@@ -805,7 +816,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       if (localInvalid.length > 0) {
         workingNotes = applyAnnotationImportToNotes(workingNotes, { importedItems: [], skipped: localInvalid }, new Date().toISOString()).overlays;
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       const changedIds = [...new Set([...Object.keys(currentNotes), ...Object.keys(workingNotes)])]
         .filter((tenderId) => JSON.stringify(currentNotes[tenderId] ?? []) !== JSON.stringify(workingNotes[tenderId] ?? []));
       onNotesChange(workingNotes);
@@ -834,7 +845,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setImportConfirmOpen(false);
       setFailed(null);
     } catch (reason) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       const copy = annotationErrorCard(reason, 'import');
       setCard(copy);
       const code = (reason as { code?: string })?.code ?? '';
@@ -853,7 +864,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       setImportConfirmOpen(false);
     } finally {
       gateRef.current.release(gateKey);
-      if (mountedRef.current) setImportRunning(false);
+      if (mountedRef.current && itemIdRef.current === item.id) setImportRunning(false);
     }
   };
 
@@ -863,6 +874,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     changedTenderIds: string[],
   ) => {
     for (const tenderId of changedTenderIds) {
+      if (!mountedRef.current) return;
       const previous = before[tenderId] ?? [];
       const next = after[tenderId] ?? [];
       if (JSON.stringify(previous) === JSON.stringify(next)) continue;
@@ -870,7 +882,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         await store.setNotes(tenderId, next);
       } catch {
         // Main-side note validation rejected this tender's mutation; keep the previous value only for this tender.
-        onNotesChange({ ...after, [tenderId]: previous });
+        if (mountedRef.current) onNotesChange({ ...after, [tenderId]: previous });
       }
     }
   };
@@ -903,25 +915,31 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     const next = localEditing
       ? current.map((note) => note.id === localEditing ? { ...note, text: localDraft.trim(), anchor: localAnchor.trim() || undefined } : note)
       : [...current, { id: `note-${newKey()}`, tenderId: item.id, text: localDraft.trim(), ...(localAnchor.trim() ? { anchor: localAnchor.trim() } : {}), createdAt: now, basedOn: item.analysisSummary?.version ?? 0 }];
+    const tenderId = item.id;
     try {
-      await store.setNotes(item.id, next);
-      onNotesChange({ ...allNotes, [item.id]: next });
+      await store.setNotes(tenderId, next);
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
+      onNotesChange({ ...allNotes, [tenderId]: next });
       setLocalDraft('');
       setLocalAnchor('');
       setLocalEditing(null);
       notify('批注已保存到本机');
     } catch (reason) {
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       setCard({ title: '保存失败', detail: reason instanceof Error ? reason.message : String(reason), closeLabel: '关闭' });
     }
   };
 
   const deleteLocalNote = async (noteId: string) => {
-    const next = (allNotes[item.id] ?? []).filter((note) => note.id !== noteId);
+    const tenderId = item.id;
+    const next = (allNotes[tenderId] ?? []).filter((note) => note.id !== noteId);
     try {
-      await store.setNotes(item.id, next);
-      onNotesChange({ ...allNotes, [item.id]: next });
+      await store.setNotes(tenderId, next);
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
+      onNotesChange({ ...allNotes, [tenderId]: next });
       notify('批注已删除');
     } catch (reason) {
+      if (!mountedRef.current || itemIdRef.current !== tenderId) return;
       setCard({ title: '删除失败', detail: reason instanceof Error ? reason.message : String(reason), closeLabel: '关闭' });
     }
   };

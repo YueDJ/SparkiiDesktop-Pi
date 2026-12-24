@@ -163,28 +163,57 @@ try {
   const searchKeyset = await readJson(admin, '/v1/tenders?archiveState=archived&limit=2');
   attach('keyset cursor not offset o:N', searchKeyset.status === 200 && !isOffsetCursor(searchKeyset.body?.page?.cursor), { status: searchKeyset.status, hasCursor: Boolean(searchKeyset.body?.page?.cursor), decodedCursor: decodedCursor(searchKeyset.body?.page?.cursor) });
 
-  // Delta first full pagination (read-only).
-  let deltaCursor = null;
+  // Delta first full pagination (read-only). Pagination token is passed as `since` (contract §6.1).
+  // Every failure path (non-200, missing nextCursor, >12 pages, exception) records a failed check.
   let deltaPages = 0;
-  let deltaItems = [];
+  let deltaSince = null;
+  const deltaItems = [];
   let deltaRemoved = 0;
   let deltaFirstHasToken = false;
-  while (deltaPages < 12) {
-    const query = new URLSearchParams({ limit: '100', archiveState: 'active', includeReject: '0' });
-    if (deltaCursor) query.set('cursor', deltaCursor);
-    const page = await readJson(admin, '/v1/tenders/delta?' + query.toString());
-    if (page.status !== 200) break;
-    deltaPages += 1;
-    if (deltaPages === 1) deltaFirstHasToken = typeof page.body?.syncToken === 'string' && page.body.syncToken.length > 0;
-    deltaItems.push(...(page.body?.items ?? []));
-    deltaRemoved += page.body?.removed?.length ?? 0;
-    if (page.body?.hasMore !== true) {
-      attach('delta first full multi-page + token only at end', deltaPages >= 1 && !deltaFirstHasToken && typeof page.body?.syncToken === 'string' && deltaRemoved === 0, { pages: deltaPages, items: deltaItems.length, unique: new Set(deltaItems.map((item) => item.id)).size, removed: deltaRemoved });
-      break;
+  let deltaLastHasToken = false;
+  let deltaDone = false;
+  let deltaFailure = null;
+  try {
+    while (!deltaDone && !deltaFailure && deltaPages < 12) {
+      const query = new URLSearchParams({ limit: '100', archiveState: 'active', includeReject: '0' });
+      if (deltaSince) query.set('since', deltaSince);
+      const page = await readJson(admin, '/v1/tenders/delta?' + query.toString());
+      if (page.status !== 200) {
+        deltaFailure = { status: page.status, code: errCode(page) };
+        break;
+      }
+      deltaPages += 1;
+      if (deltaPages === 1) deltaFirstHasToken = typeof page.body?.syncToken === 'string' && page.body.syncToken.length > 0;
+      deltaItems.push(...(page.body?.items ?? []));
+      deltaRemoved += page.body?.removed?.length ?? 0;
+      if (page.body?.hasMore === true) {
+        const nextCursor = page.body?.nextCursor;
+        if (typeof nextCursor !== 'string' || !nextCursor) {
+          deltaFailure = { reason: 'hasMore=true without nextCursor', pages: deltaPages };
+          break;
+        }
+        deltaSince = nextCursor;
+        continue;
+      }
+      deltaLastHasToken = typeof page.body?.syncToken === 'string' && page.body.syncToken.length > 0;
+      deltaDone = true;
     }
-    deltaCursor = page.body?.nextCursor ?? null;
-    if (!deltaCursor) break;
+    if (!deltaDone && !deltaFailure) deltaFailure = { reason: 'delta exceeded 12 pages', pages: deltaPages };
+  } catch (error) {
+    deltaFailure = { reason: 'exception', message: error instanceof Error ? error.message : String(error) };
   }
+  const deltaUnique = new Set(deltaItems.map((item) => item.id)).size;
+  const activeTotal = typeof activeList.body?.page?.total === 'number' ? activeList.body.page.total : null;
+  attach('delta first full multi-page + token only at end', deltaDone && !deltaFailure
+    && deltaPages >= 2
+    && deltaItems.length > 0 && deltaUnique === deltaItems.length
+    && deltaRemoved === 0
+    && !deltaFirstHasToken && deltaLastHasToken
+    && activeTotal !== null && deltaUnique === activeTotal, {
+    pages: deltaPages, items: deltaItems.length, unique: deltaUnique, removed: deltaRemoved,
+    firstHasToken: deltaFirstHasToken, lastHasToken: deltaLastHasToken, activeTotal,
+    ...(deltaFailure ? { failure: deltaFailure } : {}),
+  });
 
   const newsLegacy = await readJson(admin, '/v1/news');
   const newsPage = await readJson(admin, '/v1/news?limit=5');
@@ -194,12 +223,14 @@ try {
   const ts = Date.now();
   let preDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
   const initialSample = { revision: preDetail.body?.revision, archiveState: preDetail.body?.archiveState };
-  if (preDetail.body?.archiveState !== 'archived') {
-    const preArchive = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${preDetail.body?.revision}"`, idempotencyKey: `p1-7-pre-archive-${ts}` });
-    const preData = preArchive.body?.data ?? {};
-    attach('admin archive creates archived sample state (+6 lifecycle fields)', platformCode(preArchive) === 0 && preData.archiveState === 'archived' && preData.archiveOverride === false && hasLifecycle6(preData, 'archived'), { http: preArchive.status, code: platformCode(preArchive), beforeRevision: preDetail.body?.revision, afterRevision: preData.revision });
-    const preArchiveMutation = { id: SAMPLE_ARCHIVED, action: 'pre-archive', beforeRevision: preDetail.body?.revision ?? null, afterRevision: preData.revision ?? null, auditId: null };
-    mutations.archive.push(preArchiveMutation);
+  // Always execute the admin archive call (no conditional attach): if the sample is already
+  // archived/manual/override=false the endpoint is an idempotent no-op that still returns the 6 fields.
+  const preArchive = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${preDetail.body?.revision}"`, idempotencyKey: `p1-7-pre-archive-${ts}` });
+  const preData = preArchive.body?.data ?? {};
+  const preArchiveMutation = { id: SAMPLE_ARCHIVED, action: 'pre-archive', beforeRevision: preDetail.body?.revision ?? null, afterRevision: preData.revision ?? null, auditId: null };
+  if (typeof preData.revision === 'number' && preData.revision !== preDetail.body?.revision) mutations.archive.push(preArchiveMutation);
+  attach('admin archive creates/keeps archived sample state (+6 lifecycle fields)', platformCode(preArchive) === 0 && preData.archiveState === 'archived' && preData.archiveReason === 'manual' && preData.archiveOverride === false && hasLifecycle6(preData, 'archived'), { http: preArchive.status, code: platformCode(preArchive), beforeRevision: preDetail.body?.revision, afterRevision: preData.revision, wasAlreadyArchived: initialSample.archiveState === 'archived' });
+  if (initialSample.archiveState !== 'archived') {
     preDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
     const preArchiveTimeline = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}/timeline`);
     const preArchiveAudit = (preArchiveTimeline.body ?? []).find((event) => event.kind === 'archived' && typeof event.id === 'string' && event.id.startsWith('audit-'));
@@ -257,15 +288,17 @@ try {
   const importReplay = await writeJson(admin, 'POST', '/v1/annotations/import', { body: importBody, idempotencyKey: importKey });
   attach('import same key replay keeps same id + 6 lifecycle fields', importReplay.status === 200 && importReplay.body?.importedItems?.[0]?.id === importedItem?.id && hasLifecycle6(importReplay.body, 'archived'), { status: importReplay.status, replayed: importReplay.headers.get('idempotent-replayed') === 'true' });
   const importDup = await writeJson(admin, 'POST', '/v1/annotations/import', { body: importBody, idempotencyKey: `p1-7-import-dup-${ts}` });
-  attach('import duplicate sourceLocalId -> skipped duplicate(existingId)', importDup.status === 200 && importDup.body?.imported === 0 && importDup.body?.skipped?.[0]?.reason === 'duplicate' && importDup.body?.skipped?.[0]?.existingId === importedItem?.id, { status: importDup.status, skipped: importDup.body?.skipped?.[0]?.reason });
-  if (typeof importedItem?.id === 'string') {
-    const curDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
-    const curRev = curDetail.body?.revision ?? rev;
-    const importedDelete = await writeJson(admin, 'DELETE', `/v1/annotations/${importedItem.id}`, { ifMatch: `W/"${curRev}"`, idempotencyKey: `p1-7-import-delete-${ts}` });
-    attach('imported annotation delete 200 + 6 lifecycle fields', importedDelete.status === 200 && typeof importedDelete.body?.revision === 'number' && hasLifecycle6(importedDelete.body, 'archived'), { status: importedDelete.status, revision: importedDelete.body?.revision });
-    if (typeof importedDelete.body?.revision === 'number') rev = importedDelete.body.revision;
-    importMutation.deleteRevision = importedDelete.body?.revision ?? null;
-  }
+  // Duplicate import is a skipped-only response on the platform (no full write lifecycle echo);
+  // 6-field assertions apply to successful write responses, not this no-op duplicate branch.
+  attach('import duplicate sourceLocalId -> skipped duplicate(existingId)', importDup.status === 200 && importDup.body?.imported === 0 && importDup.body?.skipped?.[0]?.reason === 'duplicate' && importDup.body?.skipped?.[0]?.existingId === importedItem?.id, { status: importDup.status, skipped: importDup.body?.skipped?.[0]?.reason, keys: Object.keys(importDup.body ?? {}) });
+  const curDetailBeforeDelete = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
+  const curRevBeforeDelete = curDetailBeforeDelete.body?.revision ?? rev;
+  const importedDelete = typeof importedItem?.id === 'string'
+    ? await writeJson(admin, 'DELETE', `/v1/annotations/${importedItem.id}`, { ifMatch: `W/"${curRevBeforeDelete}"`, idempotencyKey: `p1-7-import-delete-${ts}` })
+    : null;
+  attach('imported annotation delete 200 + 6 lifecycle fields', typeof importedItem?.id === 'string' && importedDelete !== null && importedDelete.status === 200 && typeof importedDelete.body?.revision === 'number' && hasLifecycle6(importedDelete.body, 'archived'), { status: importedDelete?.status ?? null, revision: importedDelete?.body?.revision ?? null });
+  if (typeof importedDelete?.body?.revision === 'number') rev = importedDelete.body.revision;
+  importMutation.deleteRevision = importedDelete?.body?.revision ?? null;
 
   // ── Archived status backfill (must run while still archived) -> unarchive -> restore status ──
   const beforeStatus = preDetail.body?.followUp?.status ?? 'new';
@@ -310,18 +343,19 @@ try {
   const withDetail = await readJson(admin, '/v1/tenders?hasDetail=true&limit=1&archiveState=all');
   const feedbackTender = withDetail.body?.items?.[0];
   const analysisId = feedbackTender?.analysisSummary?.analysisId;
+  let fRev = null;
+  let feedback = null;
+  let feedbackEvent = null;
   if (feedbackTender && analysisId) {
     const fDetail = await readJson(admin, `/v1/tenders/${feedbackTender.id}`);
-    const fRev = fDetail.body?.revision;
-    const feedback = await writeJson(admin, 'POST', `/v1/analyses/${analysisId}/feedback`, { body: { verdict: 'worthwhile', reason: '值得' }, ifMatch: `W/"${fRev}"`, idempotencyKey: `p1-7-feedback-${ts}` });
+    fRev = fDetail.body?.revision ?? null;
+    feedback = await writeJson(admin, 'POST', `/v1/analyses/${analysisId}/feedback`, { body: { verdict: 'worthwhile', reason: '值得' }, ifMatch: `W/"${fRev}"`, idempotencyKey: `p1-7-feedback-${ts}` });
     const timeline = await readJson(admin, `/v1/tenders/${feedbackTender.id}/timeline`);
-    const feedbackEvent = (timeline.body ?? []).find((event) => event.kind === 'feedback'
-      && (event.id === `feedback-${feedback.body?.feedbackId}` || event.payload?.feedbackId === feedback.body?.feedbackId));
-    attach('feedback write 200 + feedbackId/revision/timeline event + 6 lifecycle fields', feedback.status === 200 && typeof feedback.body?.feedbackId === 'string' && feedback.body.feedbackId.length > 0 && Boolean(feedbackEvent) && typeof feedback.body?.revision === 'number' && feedback.body.revision > fRev && hasLifecycle6(feedback.body, 'active'), { status: feedback.status, revision: feedback.body?.revision, feedbackId: feedback.body?.feedbackId ?? null, timelineEvent: feedbackEvent?.id ?? null, keys: Object.keys(feedback.body ?? {}) });
+    feedbackEvent = (timeline.body ?? []).find((event) => event.kind === 'feedback'
+      && (event.id === `feedback-${feedback.body?.feedbackId}` || event.payload?.feedbackId === feedback.body?.feedbackId)) ?? null;
     mutations.feedback = { tenderId: feedbackTender.id, analysisId, feedbackId: feedback.body?.feedbackId ?? null, revisionBefore: fRev, revisionAfter: feedback.body?.revision ?? null, timelineEventId: feedbackEvent?.id ?? null };
-  } else {
-    attach('feedback write (no analysis sample found)', false, 'no tender with analysisSummary.analysisId');
   }
+  attach('feedback write 200 + feedbackId/revision/timeline event + 6 lifecycle fields', Boolean(feedbackTender && analysisId && feedback) && feedback.status === 200 && typeof feedback.body?.feedbackId === 'string' && feedback.body.feedbackId.length > 0 && Boolean(feedbackEvent) && typeof feedback.body?.revision === 'number' && typeof fRev === 'number' && feedback.body.revision > fRev && hasLifecycle6(feedback.body, 'active'), { status: feedback?.status ?? null, revision: feedback?.body?.revision ?? null, feedbackId: feedback?.body?.feedbackId ?? null, timelineEvent: feedbackEvent?.id ?? null, sampleFound: Boolean(feedbackTender && analysisId), keys: Object.keys(feedback?.body ?? {}) });
 
   // Leave the sample active after unarchive (archiveOverride=true is the contract semantics of
   // unarchive; do NOT archive it again — that was a P1-7 acceptance-script mistake corrected after
