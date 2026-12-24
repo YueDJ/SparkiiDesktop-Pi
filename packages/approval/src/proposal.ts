@@ -3,7 +3,7 @@ import type { SideEffect } from '@sparkii/connectors';
 import type { ConnectorAuditMode } from './security/connector-contract.js';
 import type { HighRiskReason } from './security/types.js';
 
-export const DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
+export { DEFAULT_APPROVAL_TIMEOUT_MS } from './constants.js';
 
 export type ProposalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'executed' | 'failed';
 export type ApprovalPreviewKind = 'diff' | 'text';

@@ -540,10 +540,10 @@ export class ContractExportService {
     try {
       rootInfo = await stat(currentWorkspace);
     } catch {
-      return errorResult('WORKSPACE_MISSING', '当前会话工作区不存在，请重新选择工作区后重试', true, kind);
+      return errorResult('WORKSPACE_MISSING', '当前会话工作区不存在，请重新发起审核后重试', true, kind);
     }
     if (!rootInfo.isDirectory()) {
-      return errorResult('WORKSPACE_MISSING', '当前会话工作区不可用，请重新选择工作区后重试', true, kind);
+      return errorResult('WORKSPACE_MISSING', '当前会话工作区不可用，请重新发起审核后重试', true, kind);
     }
     const admitted = await this.deps.fence.admit(currentWorkspace, session.profileId);
     if (!admitted.ok) {

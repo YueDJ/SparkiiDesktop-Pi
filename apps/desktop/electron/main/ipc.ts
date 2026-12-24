@@ -1,7 +1,7 @@
 import { ipcMain, dialog, app, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
@@ -2958,6 +2958,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (!resp?.success) throw new Error(resp?.error ?? 'append_workflow_entry failed');
   }
 
+  /**
+   * 合同审核会话的工作区目录创建必须过安全围栏：不许对 renderer 传入/存储的路径裸 mkdir。
+   * 走与工作区文件服务同一套 admitWorkspace + verifyTarget（protectedRoots / 重解析点 / 相对路径
+   * 全部 fail-closed）；非 Windows 宿主没有 security 层时也 fail-closed，不退回裸 mkdir。
+   */
+  const ensureContractWorkspaceDir = async (sessionId: string): Promise<{ created: boolean }> => {
+    const rec = rt.chatSessions.get(sessionId);
+    const target = typeof rec?.workspacePath === 'string' ? rec.workspacePath.trim() : '';
+    if (!target || !isAbsolutePath(target)) throw new Error('合同审核工作区路径无效');
+    if (!rt.security) throw new Error('合同审核工作区安全围栏不可用');
+    // 先记录工作区目录是否早已存在：只有原本不存在的目录才算本次创建，失败回滚时也只清理由本次
+    // 创建的空目录（避免随机 key 碰撞/旧残留时把已有目录与内容一起删掉）。
+    const before = await rt.security.pathProbe.inspect(target).catch(() => null);
+    if (!before) throw new Error('合同审核工作区不可用');
+    const preexisted = before.exists === true;
+    // 通过统一 workspaceFiles 服务执行 mkdir：同一套 admitWorkspace + verifyTarget 围栏 + workspaceProjectPolicy，
+    // 并且写入 workspace-file.mkdir 审计事件（allowed/failed）。
+    const result = await workspaceFiles.execute('mkdir', { sessionId, path: '.' }, workspaceProjectPolicy);
+    if (!result.ok) throw new Error('合同审核工作区不可用');
+    return { created: !preexisted };
+  };
+
   async function openOrCreateSession(
     sessionId: string | null,
     context: DraftPromptContext,
@@ -2971,6 +2993,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       bindRuntimeActions(open.slot, sessionId);
       bindConnectorRead(open.slot, open.profileId);
       const rec = rt.chatSessions.get(sessionId);
+      // 合同审核的导出/工作区文件操作都要求会话工作区目录真实存在；旧会话（或上一版未建目录的会话）
+      // 重新打开时补齐目录，避免后续报 WORKSPACE_MISSING/保存位置不可用。
+      if (rec?.profileId === 'contract-review' && typeof rec.workspacePath === 'string' && rec.workspacePath.trim()) {
+        await ensureContractWorkspaceDir(sessionId);
+      }
       const settings = await loadSettings(rt.dataDir);
       assertOpenBinding(sessionId, open);
       const target = rec?.model
@@ -2997,6 +3024,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const requestedPath = context.workspacePath?.trim();
     const workspacePath = requestedPath
       || allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
+    const autoAllocated = !requestedPath;
     const workspaceKind = requestedPath
       ? (context.workspaceKind === 'user' ? 'user' : 'auto')
       : 'auto';
@@ -3028,6 +3056,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     let tempLease: number | undefined;
     let entry: OpenSession | undefined;
     let createdRecord = false;
+    let contractWorkspaceOwnedByThisCall = false;
     try {
       tempLease = rt.pool.getBinding(tempKey)?.lease;
       if (tempLease === undefined) throw new Error(`unknown session ${tempKey}`);
@@ -3067,6 +3096,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         permissionMode: 'ask',
       });
       createdRecord = true;
+      // 合同审核会话自动分配/指定的工作区必须落盘为真实目录（createSession 其它 agent 仍保持
+      // 不自动建目录的既有约定，避免影响 bid-writing 的零残留/骨架测试）。
+      if (profileId === 'contract-review') {
+        const ensured = await ensureContractWorkspaceDir(createdSessionId);
+        contractWorkspaceOwnedByThisCall = ensured.created;
+      }
       rt.memory?.ensureProject(workspacePath, workspaceKind);
       if (target) {
         const apiKey = await rt.keyFor(target.provider);
@@ -3088,18 +3123,24 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
       return { open: entry, sessionId: createdSessionId, workspacePath };
     } catch (e) {
+      let ownsCreatedBinding = false;
       if (createdSessionId && createdLease !== undefined) {
         const current = rt.pool.getBinding(createdSessionId);
-        const ownsCreated = current?.client === slot.client && current.lease === createdLease
+        ownsCreatedBinding = current?.client === slot.client && current.lease === createdLease
           && slot.getSessionId() === createdSessionId;
         if (entry && openSessions.get(createdSessionId) === entry) openSessions.delete(createdSessionId);
-        if (ownsCreated) {
+        if (ownsCreatedBinding) {
           if (createdRecord) rt.chatSessions.delete(createdSessionId);
           if (createdRecord) rt.security?.approvalMemory.clearSession(createdSessionId);
           await rt.pool.release(createdSessionId, createdLease);
         }
       } else {
         await rt.pool.release(tempKey, tempLease);
+      }
+      // 仅当同时满足：绑定仍归本次创建、工作区是自动分配、且目录确实是本次新建（原本不存在）时，
+      // 才清理空目录；用非递归 rmdir 失败即保留（目录非空/有哨兵文件时绝不误删）。
+      if (createdRecord && ownsCreatedBinding && contractWorkspaceOwnedByThisCall && autoAllocated && workspacePath) {
+        await rmdir(workspacePath).catch(() => undefined);
       }
       throw e;
     }

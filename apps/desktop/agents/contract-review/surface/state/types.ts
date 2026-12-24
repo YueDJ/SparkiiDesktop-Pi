@@ -14,7 +14,6 @@ import type {
   ReviewDecision,
   ReviewItem,
   ReviewResultPackage,
-  TemplateCheckSummary,
 } from '../../../../shared/contract-review/domain.js';
 import type {
   ConfigSummaryTemplate,
@@ -64,6 +63,8 @@ export interface ContractReviewWindowApi {
   contractCancelReview?(req: { sessionId?: string; reviewId: string } | string): Promise<unknown>;
   contractGetReview?(req: { sessionId?: string; reviewId: string } | string, sessionId?: string): Promise<unknown>;
   contractListReviews?(req?: { sessionId?: string; scope?: string }): Promise<unknown>;
+  createSession?(context?: { profileId?: string }): Promise<{ ok?: boolean; sessionId?: string; workspacePath?: string; error?: unknown }>;
+  workspaceMkdir?(req: { sessionId: string; path: string }): Promise<{ ok?: boolean; op?: string; path?: string; error?: unknown; reason?: string }>;
   contractSaveDecision?(req: SaveDecisionRequest): Promise<unknown>;
   contractExport?(req: ContractExportRequest): Promise<ContractExportResult>;
   parseDocumentPreview?(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<unknown>;
@@ -197,6 +198,8 @@ export interface ReviewListItem {
 
 export interface LoadedReview {
   reviewId: string;
+  /** 该审核记录所属会话（从最近列表/结果 meta 带入；草稿态打开旧审核时用于读写/导出定位）。 */
+  sessionId?: string;
   meta: Record<string, any> | null;
   result: ReviewResultPackage | null;
   progress: ContractProgress | null;
@@ -456,19 +459,4 @@ export function findingTitle(item: ReviewItem): string {
   const firstLine = (item.rationale ?? '').split(/[\n。]/).map((s) => s.trim()).find(Boolean);
   if (firstLine) return firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
   return item.ruleId ? `${item.ruleId} 审查发现` : item.reviewPointId;
-}
-
-export function templateCheckText(check: TemplateCheckSummary | null | undefined): string {
-  if (!check) return '未配置模板';
-  if (check.status === 'unavailable' || check.templateAccess === 'forbidden' || check.templateAccess === 'missing') {
-    return check.templateAccess === 'missing' || check.reason === 'template_missing'
-      ? '模板不可用（模板缺失）'
-      : '模板不可用（无权访问）';
-  }
-  if (check.reason === 'comparison_disabled' || check.comparisonEnabled === false) return '模板检查未启用';
-  if (check.reason === 'no_template' || check.templateAccess === 'none') return '未配置模板（模板检查已跳过）';
-  if (check.reason === 'template_invalid') return '模板配置异常（模板检查已跳过）';
-  if (check.reason === 'clauses_invalid') return '模板条款异常（模板检查已跳过）';
-  if (check.reason === 'rule_missing') return '模板检查规则缺失（已跳过）';
-  return '模板检查已执行';
 }

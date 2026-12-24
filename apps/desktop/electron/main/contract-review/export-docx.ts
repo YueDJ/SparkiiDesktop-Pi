@@ -247,6 +247,10 @@ export function templateConclusionLines(check: TemplateCheckSummary): string[] {
     if ((fillable.unresolved ?? 0) > 0) lines.push(`可填字段待人工确认 ${fillable.unresolved} 项`);
     return lines;
   }
+  if (check.reason === 'no_template' || check.templateAccess === 'none'
+    || (check.status === 'skipped' && typeof check.reason === 'string' && check.reason !== 'comparison_disabled')) {
+    return [TEMPLATE_SKIPPED_TEXT];
+  }
   if (check.comparisonEnabled === false || check.reason === 'comparison_disabled') {
     return [TEMPLATE_DISABLED_TEXT];
   }
