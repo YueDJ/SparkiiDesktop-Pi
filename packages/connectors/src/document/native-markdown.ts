@@ -139,10 +139,28 @@ export async function docxToMarkdown(buf: Buffer): Promise<string> {
   return htmlToMarkdown(html);
 }
 
+export interface PdfTextItem {
+  str: string;
+  transform: number[];
+  width: number;
+  height: number;
+  hasEOL?: boolean;
+  itemIndex: number;
+}
+
+export interface PdfPageText {
+  page: number;
+  width: number;
+  height: number;
+  items: PdfTextItem[];
+}
+
 export async function probePdf(path: string): Promise<{
   textLayer: string;
   pageCount: number;
   pages: string[];
+  /** 每页文本 item 的坐标/顺序（W2：供 structure 映射；无文本层时省略，避免伪造坐标）。 */
+  pageItems?: PdfPageText[];
 }> {
   try {
     const buf = await readFile(path);
@@ -153,13 +171,50 @@ export async function probePdf(path: string): Promise<{
       useSystemFonts: true,
     }).promise;
     const pages: string[] = [];
+    const pageItems: PdfPageText[] = [];
+    let hasAnyItem = false;
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
-      pages.push(content.items.map((it) => 'str' in it ? String(it.str ?? '') : '').join(' '));
+      const items = Array.isArray(content.items) ? content.items : [];
+      pages.push(items.map((it: any) => 'str' in it ? String(it.str ?? '') : '').join(' '));
+      const textItems: PdfTextItem[] = [];
+      items.forEach((it: any, index: number) => {
+        if (!it || typeof it !== 'object' || !('str' in it)) return;
+        const str = String(it.str ?? '');
+        if (str.length === 0) return;
+        hasAnyItem = true;
+        const rawTransform = Array.isArray(it.transform) ? it.transform.map(Number) : [];
+        const transform = rawTransform.length === 6 && rawTransform.every(Number.isFinite)
+          ? rawTransform
+          : [1, 0, 0, 1, 0, 0];
+        const width = Number.isFinite(Number(it.width)) ? Number(it.width) : 0;
+        const height = Number.isFinite(Number(it.height)) ? Number(it.height) : 0;
+        textItems.push({
+          str,
+          transform,
+          width,
+          height,
+          ...(it.hasEOL === true ? { hasEOL: true } : {}),
+          itemIndex: index,
+        });
+      });
+      let width = 0;
+      let height = 0;
+      if (typeof page.getViewport === 'function') {
+        const viewport = page.getViewport({ scale: 1 });
+        width = Number(viewport?.width) || 0;
+        height = Number(viewport?.height) || 0;
+      }
+      pageItems.push({ page: i, width, height, items: textItems });
     }
     const textLayer = pages.every((p) => p === '') ? '' : pages.join('\n');
-    return { textLayer, pageCount: doc.numPages, pages };
+    return {
+      textLayer,
+      pageCount: doc.numPages,
+      pages,
+      ...(hasAnyItem ? { pageItems } : {}),
+    };
   } catch (err) {
     if (err instanceof ConnectorError) throw err;
     const record = err && typeof err === 'object' ? err as { name?: unknown; message?: unknown } : {};

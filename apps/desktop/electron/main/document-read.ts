@@ -1,16 +1,22 @@
 import { constants as fsConstants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { access, readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import {
   averageQuality,
+  buildOcrStructure,
+  buildPdfStructure,
+  buildTextStructure,
   parseDocument,
+  parseDocxWithStructure,
   pdfPagesToMarkdown,
   probePdf as probePdfDefault,
   shouldUseStructure,
   xlsxToMarkdown,
   ConnectorError,
   type DocumentKind,
+  type DocumentStructure,
   type ParsedDocument,
+  type PdfPageText,
   type ToolImage,
   type ToolResult,
 } from '@sparkii/connectors';
@@ -37,6 +43,8 @@ export type ProbePdfResult = {
   textLayer: string;
   pageCount: number;
   pages: string[];
+  /** W2：每页文本 item 的坐标/顺序；无文本层时省缺。 */
+  pageItems?: PdfPageText[];
 };
 
 export type DocumentReadImageLimits = {
@@ -241,22 +249,66 @@ async function preflightFile(path: string): Promise<ToolResult | null> {
   }
 }
 
-async function nativeDocument(path: string, ext: string, probed: ProbePdfResult | null): Promise<ParsedDocument> {
+function attachStructure(
+  data: ParsedDocument,
+  structure: DocumentStructure,
+  warnings: string[] = [],
+): ParsedDocument {
+  const merged = [...(data.meta.warnings ?? []), ...warnings].filter(
+    (item, index, list) => list.indexOf(item) === index,
+  );
+  return {
+    ...data,
+    structure,
+    ...(merged.length > 0 ? { meta: { ...data.meta, warnings: merged } } : {}),
+  };
+}
+
+function attachOcrStructure(result: ToolResult, includeStructure: boolean): ToolResult {
+  if (!includeStructure || !result.ok) return result;
+  const data = result.data as ParsedDocument | undefined;
+  if (!data || typeof data.text !== 'string') return result;
+  const built = buildOcrStructure(data.text);
+  return { ...result, data: attachStructure(data, built.structure, built.warnings) };
+}
+
+async function nativeDocument(
+  path: string,
+  ext: string,
+  probed: ProbePdfResult | null,
+  includeStructure: boolean,
+): Promise<ParsedDocument> {
   const fileName = basename(path);
   if (ext === '.xlsx') {
     const text = await xlsxToMarkdown(path);
-    return { text, kind: 'xlsx', engine: 'native', meta: { fileName } };
+    const doc: ParsedDocument = { text, kind: 'xlsx', engine: 'native', meta: { fileName } };
+    if (!includeStructure) return doc;
+    const built = buildTextStructure(text, 'text');
+    return attachStructure(doc, built.structure, built.warnings);
   }
   if (ext === '.pdf') {
     const pages = probed?.pages ?? [];
-    return {
-      text: pdfPagesToMarkdown(pages),
+    const text = pdfPagesToMarkdown(pages);
+    const doc: ParsedDocument = {
+      text,
       kind: 'pdf',
       engine: 'native',
       meta: { fileName, pageCount: probed?.pageCount || pages.length },
     };
+    if (!includeStructure) return doc;
+    const built = buildPdfStructure({ text, pages, pageItems: probed?.pageItems });
+    return attachStructure(doc, built.structure, built.warnings);
   }
-  return parseDocument(path);
+  if (ext === '.docx' && includeStructure) {
+    const buf = await readFile(path);
+    const parsed = await parseDocxWithStructure(buf);
+    const doc: ParsedDocument = { text: parsed.text, kind: 'docx', engine: 'native', meta: { fileName } };
+    return attachStructure(doc, parsed.structure, parsed.warnings);
+  }
+  const doc = await parseDocument(path);
+  if (!includeStructure) return doc;
+  const built = buildTextStructure(doc.text, 'text');
+  return attachStructure(doc, built.structure, built.warnings);
 }
 
 type OcrOutcome =
@@ -438,6 +490,10 @@ async function runVision(
         documents,
       ),
     };
+    if (args.includeStructure === true) {
+      const built = buildOcrStructure(text);
+      return { ok: true, data: attachStructure(data, built.structure, built.warnings), images };
+    }
     return { ok: true, data, images };
   } catch (err) {
     const mapped = connectorFail(err);
@@ -458,6 +514,7 @@ export async function executeDocumentRead(
   const path = String(documents[0] ?? '');
   if (!path) return fail('CONNECTOR_IO', 'no document provided');
 
+  const includeStructure = args.includeStructure === true;
   const ext = extname(path).toLowerCase();
   const kind = kindOf(ext);
   if (!kind) return fail('CONNECTOR_UNSUPPORTED', `unsupported extension: ${ext || '(none)'}`);
@@ -520,17 +577,17 @@ export async function executeDocumentRead(
             });
             if (vision.ok) return vision;
             const data = ocr.result.data as ParsedDocument;
-            return {
+            return attachOcrStructure({
               ...ocr.result,
               data: {
                 ...data,
                 meta: { ...data.meta, warnings: ['本地文字识别置信度较低，且未能生成页图；请核对原文。'] },
               },
-            };
+            }, includeStructure);
           }
           // 无 vision：保留 OCR 文本不丢弃，但必须给模型/用户明确低质量警告。
           const data = ocr.result.data as ParsedDocument;
-          return {
+          return attachOcrStructure({
             ...ocr.result,
             data: {
               ...data,
@@ -539,9 +596,9 @@ export async function executeDocumentRead(
                 warnings: [...(data.meta.warnings ?? []), '本地文字识别置信度较低，请核对原文并谨慎引用。'],
               },
             },
-          };
+          }, includeStructure);
         }
-        return ocr.result;
+        return attachOcrStructure(ocr.result, includeStructure);
       }
       if (ocr.kind === 'empty') {
         if (supportsVision) {
@@ -557,7 +614,7 @@ export async function executeDocumentRead(
       return ocr.result;
     }
 
-    const doc = await nativeDocument(path, ext, probed);
+    const doc = await nativeDocument(path, ext, probed, includeStructure);
     return {
       ok: true,
       data: {

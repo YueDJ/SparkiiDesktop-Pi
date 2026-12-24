@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
-import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient } from '@sparkii/connectors';
+import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
@@ -4640,7 +4640,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 文档预览解析（`sparkii:parseDocumentPreview` 与导入命令共用）：导入时把附件
    * 解析出的正文写成 `.md`，所以主进程需要一个可直接调用的版本，不必绕 IPC。
    */
-  async function parseDocumentPreviewFor(path: string, sessionId?: string | null) {
+  async function parseDocumentPreviewFor(path: string, sessionId?: string | null, includeStructure = false) {
     const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
     const access = {
       inputs: parseSessionInputs(rec?.inputs),
@@ -4649,7 +4649,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const granted = await readGrantedDocumentBytes(String(path ?? ''), access);
     if ('error' in granted) return granted;
     const result = await executeDocumentRead(
-      { documents: [String(path ?? '')] },
+      {
+        documents: [String(path ?? '')],
+        ...(includeStructure ? { includeStructure: true } : {}),
+      },
       {
         profileId: rec?.profileId ?? 'system',
         sessionId: sessionId ?? '',
@@ -4674,17 +4677,26 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
       return { ok: false as const, error: message, code };
     }
-    const data = result.data as { text?: string; engine?: string; meta?: Record<string, unknown> };
+    const data = result.data as {
+      text?: string;
+      engine?: string;
+      meta?: Record<string, unknown>;
+      structure?: DocumentStructure;
+    };
     // parseDocumentPreview 只用于导入/预览，永不携带页图 images。
     return {
       ok: true as const,
       text: typeof data?.text === 'string' ? data.text : '',
       engine: typeof data?.engine === 'string' ? data.engine : undefined,
       meta: data?.meta ?? {},
+      ...(includeStructure && data?.structure ? { structure: data.structure } : {}),
     };
   }
-  ipcMain.handle('sparkii:parseDocumentPreview', (_e, path: string, sessionId?: string | null) =>
-    parseDocumentPreviewFor(path, sessionId));
+  ipcMain.handle(
+    'sparkii:parseDocumentPreview',
+    (_e, path: string, sessionId?: string | null, includeStructure?: boolean) =>
+      parseDocumentPreviewFor(path, sessionId, includeStructure === true),
+  );
   ipcMain.handle('sparkii:listPendingApprovals', () => rt.gate.listPending());
   ipcMain.handle('sparkii:getPermissionModeState', (_e, agentId: string, sessionId?: string | null) => {
     const policy = rt.security?.profilePolicies.get(agentId);

@@ -1,7 +1,7 @@
 # PROVENANCE — golden-software-01
 
 - **Case ID**：`golden-software-01`
-- **合同类型**：`software_development`（软件委托开发合同）
+- **合同类型**：`software`（软件委托开发合同；内部 `ContractType` 闭集值，seed 旧标签 `software_development` 按 W0 冻结映射）
 - **我方立场（myRole）**：`party_b`（受托开发方）
 - **合同文件**：`contract.txt`（合成中文合同，约 2479 个汉字，含第1条–第15条及签署页）
 - **依据**：P0 spec §6.1/§6.2/§4.3/§4.11；seed `general-rules.json`（2026.12.0）；客户核对清单《合同注意事项》第三、四、五、七类。
@@ -38,13 +38,15 @@
 - 条款：`clauses` 3 条（第1、6、15条），其中第6条 `locked:true, fillable:true, fillable_fields:["acceptance_days"]`；`locked_clauses` 3 条；`fillable_fields` 1 条（`required:true`）。
 - 期望：第6条锁定条款占位符按 `placeholder_mode: segments` 对齐（未改锁条），但 `acceptance_days` 仍为空白占位 → `template.fillable-missing` fail，绑定规则 `gen-001`；第1、15条不误报；声明模板名/版本与配置一致，不触发 `template.mismatch`。
 
-## 法务审签状态
+## 法务审签状态与 legalBasis 回填
 
 - **待审签**：合同文本、检查点与陷阱设计均未经过法务审签，仅作 P0 引擎/金标测试数据。
-- **W7 回填项**：各 `requiredFindings` 标记 `legalBasisPending: true`，未填写 `legalBasis`；待法规库快照产出后由 W7 按 `entryId`+`checksum`+`lawName`+`articleNo`+`version` 回填并校验，禁止编造。
+- **已回填 legalBasis（1 项，取自 `law/library.json` version `2026.12`）**：
+  - `gen-001` → `civil-496`（《中华人民共和国民法典》第四百九十六条，checksum `ddcd5526aa927bfc82b1fa7ec9a043575ab369f302e756009ff3b16dccba706e`；seed 另引第四百九十七条 `civil-497`，golden 按首个命中回填）。
+- **仍待签注/无库内引用（5 项）**：`pay-001`、`software-001`、`software-002`、`delivery-002`、`ip-002` 在 seed 中没有 `legal_basis_refs`，保持 `legalBasisPending: true` 且不写 `legalBasis`（不编造）；全部 seed 引用仍待法务审签与运行期法规库校验。
 
 ## 文件与 SHA-256
 
 - `contract.txt`: `8c81536c32d9afd12da2114a706725de29a60ac2d95d823a1d9d31055a9bd5b6`
-- `expected.json`: `a7ffa9903129fae626300c5297f6a8b10d81a6b4a61544f1529489bba60ccc75`
+- `expected.json`: `9da8b275920fcb1b881c8edf54149aca46a9c4215e93de08089dc7ef0a273721`
 - `template-snapshot.json`: `ad6e04dfc8252d9013d17e44d4deb591d805ef9f70025aebcd01c5b5093f7e32`

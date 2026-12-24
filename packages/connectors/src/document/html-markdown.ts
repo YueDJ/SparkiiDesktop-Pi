@@ -10,18 +10,18 @@
  * 其余单元格不位移（不重复文字、不丢字）。
  */
 
-interface HtmlElement {
+export interface HtmlElement {
   tag: string;
   attrs: Record<string, string>;
   children: HtmlNode[];
 }
 
-interface HtmlText {
+export interface HtmlText {
   tag: '#text';
   text: string;
 }
 
-type HtmlNode = HtmlElement | HtmlText;
+export type HtmlNode = HtmlElement | HtmlText;
 
 function isText(node: HtmlNode): node is HtmlText {
   return node.tag === '#text';
@@ -64,7 +64,7 @@ function parseAttrs(raw: string): Record<string, string> {
   return attrs;
 }
 
-function parseHtml(html: string): HtmlElement {
+export function parseHtml(html: string): HtmlElement {
   const root: HtmlElement = { tag: '#root', attrs: {}, children: [] };
   const stack: HtmlElement[] = [root];
   const pushText = (raw: string) => {
@@ -297,9 +297,37 @@ function renderBlocks(nodes: HtmlNode[], inCell: boolean): string[] {
   return blocks;
 }
 
+export interface HtmlMarkdownChunk {
+  rendered: string;
+  /** 顶层块对应的 HTML 节点（纯行内文本聚合块没有对应节点）。 */
+  node?: HtmlElement;
+}
+
+/** 与 htmlToMarkdown 同一管线，额外返回每个顶层块对应的 HTML 节点（供 structure 构建同源映射）。 */
+export function htmlToMarkdownChunks(html: string): HtmlMarkdownChunk[] {
+  const root = parseHtml(html);
+  const chunks: HtmlMarkdownChunk[] = [];
+  let inline = '';
+  const flush = () => {
+    const text = normalizeInline(inline).trim();
+    if (text) chunks.push({ rendered: text });
+    inline = '';
+  };
+  for (const node of root.children) {
+    if (!isBlock(node)) {
+      inline += renderInline([node], false);
+      continue;
+    }
+    flush();
+    const rendered = renderBlock(node, false);
+    if (rendered) chunks.push({ rendered, node });
+  }
+  flush();
+  return chunks;
+}
+
 /** 把 mammoth 的 HTML 转成 Markdown；块之间空一行，表头为原表首行。 */
 export function htmlToMarkdown(html: string): string {
-  const root = parseHtml(html);
-  const blocks = renderBlocks(root.children, false);
+  const blocks = htmlToMarkdownChunks(html).map((chunk) => chunk.rendered);
   return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
