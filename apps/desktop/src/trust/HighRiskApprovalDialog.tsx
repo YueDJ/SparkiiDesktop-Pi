@@ -1,15 +1,12 @@
 import { useState } from 'react';
+import { DEFAULT_APPROVAL_TIMEOUT_MS } from '@sparkii/approval';
 import { Button, Countdown, Modal, RiskBadge, TextArea } from '@sparkii/ui';
 import { payloadSummary } from './types.js';
 import { present } from './present.js';
 import { ApprovalPreviewBlock } from './ApprovalPreviewBlock.js';
 import { useApprovalInbox } from './ApprovalInbox.js';
 
-export interface HighRiskApprovalDialogProps {
-  timeoutMs?: number;
-}
-
-export function HighRiskApprovalDialog({ timeoutMs = 120000 }: HighRiskApprovalDialogProps) {
+export function HighRiskApprovalDialog() {
   const { proposals, decide } = useApprovalInbox();
   const proposal = [...proposals.values()].find((p) => p.risk === 'high-risk');
   const [note, setNote] = useState('');
@@ -19,15 +16,16 @@ export function HighRiskApprovalDialog({ timeoutMs = 120000 }: HighRiskApprovalD
   if (!proposal) return null;
 
   const vm = present(proposal);
+  const timeoutMs = proposal.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
   const approve = () => {
     if (!armed) { setArmed(true); return; }
-    void decide(proposal.id, true, note);
+    void decide(proposal.id, true, note, 'once');
   };
 
   return (
     <Modal open title={vm.title} onClose={() => {}}>
       <div className="ui-kv">
-        {vm.subtitle && <div>{vm.subtitle}</div>}
+        {vm.subtitle && <div role="alert">{vm.subtitle}</div>}
         {vm.chrome.showRisk && <RiskBadge risk={proposal.risk} />}
         {vm.chrome.showCountdown && (
           <> · 剩余 <Countdown until={proposal.createdAt + timeoutMs} className="ui-countdown" /></>

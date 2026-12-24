@@ -27,7 +27,7 @@ describe('present', () => {
   it('sends high-risk to a modal with risk, countdown and note', () => {
     const vm = present({ summary: '永久删除 reports/', risk: 'high-risk', preview: { kind: 'text', lines: ['$ rm -rf reports'] } });
     expect(vm.chrome).toEqual({ mode: 'modal', showRisk: true, showCountdown: true, showNote: true });
-    expect(vm.subtitle).toBe('可能无法恢复');
+    expect(vm.subtitle).toBe('高风险操作，可能影响应用数据/系统/凭据，每次都会再次询问');
     expect(vm.preview.kind).toBe('text');
   });
 
@@ -39,7 +39,26 @@ describe('present', () => {
 
   it('uses reject / allow / confirm-allow labels', () => {
     const vm = present({ summary: 'x', risk: 'write' });
-    expect(vm.actions).toEqual({ reject: '拒绝', allow: '允许', confirmAllow: '再次确认允许' });
+    expect(vm.actions).toMatchObject({
+      reject: '拒绝', allow: '允许', confirmAllow: '再次确认允许',
+      allowOnce: '允许', session: null, trustDir: null,
+    });
+  });
+
+  it('offers session memory only for ordinary shell and trust-dir only for external path writes', () => {
+    const base = { summary: 'x', risk: 'write', preview: { kind: 'text', lines: [] } };
+    const shell = present({ ...base, targetSystem: 'platform:process.exec', capability: 'process.exec', memoryEligible: 'session-shell', risk: 'write' });
+    expect(shell.actions.session).toBe('本会话允许普通 Shell');
+    expect(shell.actions.trustDir).toBeNull();
+    const external = present({ ...base, capability: 'fs.write', resourceKind: 'path', memoryEligible: null, risk: 'write' });
+    expect(external.actions.trustDir).toBe('信任此目录');
+    expect(external.actions.allowOnce).toBe('仅本次');
+    expect(external.actions.session).toBeNull();
+    const high = present({ ...base, risk: 'high-risk', highRiskCategory: 'app-data' });
+    expect(high.subtitle).toContain('高风险操作，可能影响应用数据/系统/凭据，每次都会再次询问');
+    expect(high.highRiskCategory).toBe('app-data');
+    expect(high.actions.session).toBeNull();
+    expect(high.actions.trustDir).toBeNull();
   });
 
   it('partitions pending proposals by chrome mode', () => {
