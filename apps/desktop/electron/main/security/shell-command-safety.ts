@@ -37,6 +37,7 @@ interface ShellToken {
 interface ParsedShellCommand {
   segments: ShellToken[][];
   uncertain: boolean;
+  hasMetaConstruct: boolean;
   deobfuscated: string;
 }
 
@@ -55,6 +56,11 @@ const GLOBAL_GIT_WORD =
   /(?:^|[\s;|&"'()`<>\\/])git(?:\.exe|\.cmd)?(?=$|[\s;|&"'()`<>\\/])/i;
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'powershell', 'pwsh']);
+const DYNAMIC_SHELL_COMMANDS = new Set([
+  'eval', 'trap', 'alias', 'unalias', 'shopt', 'function', 'source', '.',
+  'builtin', 'enable', 'set', 'unset', 'export', 'declare', 'typeset',
+  'readonly', 'local', 'let',
+]);
 const WRAPPER_COMMANDS = new Set([
   'env', 'command', 'exec', 'nohup', 'busybox', 'sudo', 'doas', 'su',
   'timeout', 'nice', 'ionice', 'npx', 'time', 'watch', 'setsid', 'stdbuf',
@@ -70,6 +76,7 @@ const COMMAND_LIKE_TOKENS = new Set([
   'git', 'rm', 'del', 'erase', 'rd', 'rmdir', 'remove-item', 'format',
   'mkfs', 'dd', 'reg', 'schtasks', 'sc', 'cmdkey', 'vaultcmd',
   ...SHELL_INTERPRETERS,
+  ...DYNAMIC_SHELL_COMMANDS,
   ...WRAPPER_COMMANDS,
 ]);
 const MAX_SHELL_DEPTH = 8;
@@ -82,6 +89,7 @@ function lexShellCommand(command: string): ParsedShellCommand {
   let dynamic = false;
   let started = false;
   let uncertain = false;
+  let metaConstruct = false;
   let quote: "'" | '"' | 'ansi' | null = null;
 
   const pushToken = (): void => {
@@ -222,6 +230,8 @@ function lexShellCommand(command: string): ParsedShellCommand {
       continue;
     }
 
+    if ('*?[]{}!'.includes(char)) metaConstruct = true;
+    if (char === '~' && !started) metaConstruct = true;
     if (char === "'") {
       quote = "'";
       started = true;
@@ -302,7 +312,7 @@ function lexShellCommand(command: string): ParsedShellCommand {
   const deobfuscated = segments
     .map((tokens) => tokens.map((token) => token.value).join(' '))
     .join(' ; ');
-  return { segments, uncertain, deobfuscated };
+  return { segments, uncertain, hasMetaConstruct: metaConstruct, deobfuscated };
 }
 
 /** Conservative raw tokenization that ignores quote boundaries for nested payloads. */
@@ -621,12 +631,10 @@ function analyzePowerShellDeleteArguments(args: string[]): {
 function normalizeDriveRootCheck(value: string): boolean {
   if (!/^[a-z]:/i.test(value)) return false;
   const normalized = win32.normalize(value);
-  const withoutStar = normalized.replace(/\*+$/, '');
-  const rest = withoutStar
+  const rest = normalized
     .replace(/^[a-z]:/i, '')
-    .replace(/[\\/]+/g, '/')
-    .replace(/\./g, '')
-    .replace(/\//g, '');
+    .replace(/[\\/.]/g, '')
+    .replace(/[*?]/g, '');
   return rest === '';
 }
 
@@ -646,6 +654,22 @@ function isDriveRootArgument(token: string): boolean {
 function isRootTarget(token: string): boolean {
   const value = token.replace(/^["']|["']$/g, '').trim();
   if (!value) return false;
+  const extended = value.replace(/^\\\\\?\\/i, '');
+  if (extended !== value && /^[a-z]:/i.test(extended)) {
+    try {
+      return normalizeDriveRootCheck(extended);
+    } catch {
+      return false;
+    }
+  }
+  if (/^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(value)) {
+    try {
+      const unc = win32.normalize(value.replace(/\//g, '\\'));
+      if (/^\\\\[^\\]+\\[^\\]+\\*$/.test(unc)) return true;
+    } catch {
+      // fall through
+    }
+  }
   const homeMatch = value.match(/^(~[^\\/]*|\$\{?HOME\}?|%USERPROFILE%)([\\/].*)?$/i);
   if (homeMatch) {
     const suffix = homeMatch[2];
@@ -710,7 +734,7 @@ function scanTokenSegments(segments: string[][], result: DangerousAnalysis): voi
         }
       } else if (name === 'rd' || name === 'rmdir') {
         const parsed = analyzeRdArguments(args);
-        if (parsed.recursive && parsed.force) {
+        if (parsed.recursive) {
           if (parsed.operands.some(isRootTarget) || segmentHasRoot) {
             noteDeny(result, '灾难性磁盘或根目录破坏命令');
           } else {
@@ -756,6 +780,7 @@ function analyzeParsedCommand(
   command: string,
   parsed: ParsedShellCommand,
   depth: number,
+  aliases: Map<string, string> = new Map(),
 ): DangerousAnalysis {
   const result: DangerousAnalysis = { hasGit: false };
   const scanTexts = [command, parsed.deobfuscated];
@@ -774,6 +799,7 @@ function analyzeParsedCommand(
   if (scanTexts.some((text) => RAW_GIT_RESET_HARD.test(text))) {
     noteHighRisk(result, 'Git reset --hard 需要高危确认');
   }
+  if (containsGitWord(parsed.deobfuscated)) result.hasGit = true;
 
   scanTokenSegments(rawCommandSegments(command), result);
   scanTokenSegments(parsed.segments.map((tokens) => tokens.map((token) => token.value)), result);
@@ -786,12 +812,38 @@ function analyzeParsedCommand(
     const rawCommandName = tokenBaseName(values[0]);
     const rawArgs = values.slice(1);
 
+    if (rawCommandName === 'alias') {
+      for (const token of rawArgs) {
+        if (token === '--') continue;
+        const match = token.match(/^([A-Za-z_][A-Za-z0-9_-]*)=([\s\S]+)$/);
+        if (match) aliases.set(match[1].toLowerCase(), match[2]);
+      }
+    } else if (rawCommandName === 'unalias') {
+      for (const token of rawArgs) {
+        if (token.toLowerCase() === '-a') aliases.clear();
+        else if (!token.startsWith('-')) aliases.delete(token.toLowerCase());
+      }
+    } else {
+      const aliasValue = aliases.get(rawCommandName);
+      if (aliasValue !== undefined) {
+        const expanded = `${aliasValue} ${rawArgs.join(' ')}`.trim();
+        if (expanded !== values.join(' ')) {
+          mergeNestedAnalysis(result, analyzeCommandString(expanded, depth - 1, aliases));
+        }
+      }
+    }
+
+    const segmentSafeShape = isSafeShape(values).safe;
+    if (!segmentSafeShape && rawArgs.length > 0) {
+      mergeNestedAnalysis(result, analyzeCommandString(rawArgs.join(' '), depth - 1, aliases));
+    }
+
     if (rawCommandName === 'env') {
       const splitIndex = rawArgs.findIndex(
         (token) => token.toLowerCase() === '-s' || token.toLowerCase() === '--split-string',
       );
       if (splitIndex >= 0 && rawArgs[splitIndex + 1]) {
-        mergeNestedAnalysis(result, analyzeCommandString(rawArgs[splitIndex + 1], depth - 1));
+        mergeNestedAnalysis(result, analyzeCommandString(rawArgs[splitIndex + 1], depth - 1, aliases));
       }
     }
     if (rawCommandName === 'script') {
@@ -800,7 +852,7 @@ function analyzeParsedCommand(
         return lower === '--command' || lower === '-c' || /^-[a-z]*c[a-z]*$/.test(lower);
       });
       if (commandIndex >= 0 && rawArgs[commandIndex + 1]) {
-        mergeNestedAnalysis(result, analyzeCommandString(rawArgs[commandIndex + 1], depth - 1));
+        mergeNestedAnalysis(result, analyzeCommandString(rawArgs[commandIndex + 1], depth - 1, aliases));
       }
     }
 
@@ -811,7 +863,7 @@ function analyzeParsedCommand(
 
     const shellPayload = extractShellPayload(normalized);
     if (shellPayload) {
-      mergeNestedAnalysis(result, analyzeCommandString(shellPayload, depth - 1));
+      mergeNestedAnalysis(result, analyzeCommandString(shellPayload, depth - 1, aliases));
     }
 
     if (commandName === 'git') {
@@ -835,7 +887,7 @@ function analyzeParsedCommand(
       }
     } else if (commandName === 'rd' || commandName === 'rmdir') {
       const parsedArgs = analyzeRdArguments(args);
-      if (parsedArgs.recursive && parsedArgs.force) {
+      if (parsedArgs.recursive) {
         const root = parsedArgs.operands.some(isRootTarget)
           || rawTokens.some((token) => isRootTarget(token.raw));
         if (root) {
@@ -905,12 +957,16 @@ function analyzeParsedCommand(
   return result;
 }
 
-function analyzeCommandString(command: string, depth: number): DangerousAnalysis {
-  return analyzeParsedCommand(command, lexShellCommand(command), depth);
+function analyzeCommandString(
+  command: string,
+  depth: number,
+  aliases: Map<string, string> = new Map(),
+): DangerousAnalysis {
+  return analyzeParsedCommand(command, lexShellCommand(command), depth, aliases);
 }
 
 function detectIndirectExecution(parsed: ParsedShellCommand): boolean {
-  if (parsed.uncertain) return true;
+  if (parsed.uncertain || parsed.hasMetaConstruct) return true;
   for (const rawTokens of parsed.segments) {
     const values = rawTokens.map((token) => token.value);
     if (values.length === 0) continue;
@@ -920,6 +976,7 @@ function detectIndirectExecution(parsed: ParsedShellCommand): boolean {
       || normalized.some((value, index) => value !== values[index]);
     if (changed) return true;
     if (WRAPPER_COMMANDS.has(first)) return true;
+    if (DYNAMIC_SHELL_COMMANDS.has(first)) return true;
     if (SHELL_INTERPRETERS.has(first)) return true;
     if (
       first === 'find'
@@ -930,6 +987,7 @@ function detectIndirectExecution(parsed: ParsedShellCommand): boolean {
     if (!isSafeShape(values).safe) {
       const nestedCommand = values.slice(1).some((value) => {
         if (/^-[^-]/.test(value)) return false;
+        if (/[\s\\;&|<>()$`*?[\]{}'"]/.test(value) || /[\\/]/.test(value)) return true;
         const candidate = tokenBaseName(value);
         if (candidate === 'mkfs' || candidate.startsWith('mkfs.')) return true;
         return COMMAND_LIKE_TOKENS.has(candidate);
@@ -1091,18 +1149,19 @@ export async function classifyShellCommand(
   });
 
   const parsed = lexShellCommand(command);
-  const analysis = analyzeParsedCommand(command, parsed, MAX_SHELL_DEPTH);
+  const analysis = analyzeParsedCommand(command, parsed, MAX_SHELL_DEPTH, new Map());
   if (analysis.denyReason) return deny(analysis.denyReason);
   if (analysis.highRiskReason) return highRisk(analysis.highRiskReason);
 
   const indirect = detectIndirectExecution(parsed);
   const hasMeta = SHELL_METACHAR.test(command);
+  const metaConstruct = parsed.hasMetaConstruct;
   const fallbackTokens = parsed.segments.length === 1
     ? parsed.segments[0].map((token) => token.value)
     : [];
-  const fallbackShape = parsed.uncertain ? { safe: false, paths: [], reason: '命令包含无法静态判定的语法' } : isSafeShape(fallbackTokens);
+  const fallbackShape = isSafeShape(fallbackTokens);
 
-  if (!parsed.uncertain && !indirect && !hasMeta && parsed.segments.length === 1 && fallbackShape.safe) {
+  if (!parsed.uncertain && !metaConstruct && !indirect && !hasMeta && parsed.segments.length === 1 && fallbackShape.safe) {
     for (const rawPath of fallbackShape.paths) {
       if (/^~[^/\\]*(?:[\\/]|$)/.test(rawPath)) {
         return ask('以 ~ 开头的路径参数需要确认', false);
@@ -1125,11 +1184,8 @@ export async function classifyShellCommand(
   if (analysis.hasGit || containsGitWord(parsed.deobfuscated)) {
     return ask('P0 不自动放行任何 git 命令', false);
   }
-  if (hasMeta) {
-    return ask('包含管道/重定向/复合命令', !(parsed.uncertain || indirect));
-  }
-  if (parsed.uncertain || indirect) {
-    return ask('命令包含无法静态判定的语法或包裹器', false);
+  if (hasMeta || metaConstruct || parsed.uncertain || indirect) {
+    return ask('命令包含管道/重定向/元构造或无法静态判定的语法', false);
   }
   return ask(fallbackShape.reason ?? '不在安全白名单', true);
 }

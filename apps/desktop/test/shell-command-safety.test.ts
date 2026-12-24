@@ -488,6 +488,118 @@ describe('classifyShellCommand allow list', () => {
     }
   });
 
+  it('recursively analyzes re-parsed payloads for eval, trap, watch, su and unknown wrappers', async () => {
+    for (const command of [
+      "eval 'r\\m -rf /'",
+      "eval 'r\\m -r -f /'",
+      "eval 'mkf\\s /dev/sda'",
+      "eval 'f\\ormat C:'",
+      "trap 'r\\m -rf /' EXIT",
+      "watch 'r\\m -rf /'",
+      "su root -c 'r\\m -rf /'",
+      "unknownwrap 'r\\m -rf /'",
+      "unknownwrap 'r\\m' '-rf' '/'",
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    for (const command of [
+      "eval 'g\\it push origin main'",
+      "trap 'g\\it push' EXIT",
+      "watch 'g\\it push'",
+      "su root -c 'g\\it push'",
+      "watch 'g\\it reset HEAD --hard'",
+      "unknownwrap 'g\\it push'",
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+    for (const command of [
+      "eval 'g\\it status'",
+      "trap 'g\\it status' EXIT",
+      "watch 'g\\it status'",
+      "su root -c 'g\\it status'",
+      "unknownwrap 'g\\it status'",
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).toBe('ask');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('expands and quarantines alias definitions and invocations', async () => {
+    for (const command of [
+      'alias x=rm; x -rf /',
+      'alias x=rm; x -r -f /',
+      'shopt -s expand_aliases\nalias x=rm\nx -rf /',
+      "alias x='r\\m'; x -rf /",
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    expect(await classifyShellCommand('alias x=git; x push origin main', opts)).toMatchObject({
+      tier: 'high-risk',
+      sessionEligible: false,
+    });
+    for (const command of [
+      'alias x=git; x status',
+      'alias x=ls; x',
+      'unalias x',
+      'alias x=rm; unalias x; x -rf /',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).not.toBe('allow');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('quarantines pipeline, redirection, glob, function, subshell and dynamic constructs', async () => {
+    for (const command of [
+      'echo hi | cat',
+      'echo hi > out.txt',
+      'ls *',
+      'ls ?',
+      'echo {a,b}',
+      'f() { ls; }; f',
+      'function f { ls; }',
+      "eval 'ls -l'",
+      "trap 'ls' EXIT",
+      'alias x=ls; x',
+      '(ls)',
+      'ls $(pwd)',
+      'ls $HOME',
+      'ls `pwd`',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).not.toBe('allow');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+  });
+
+  it('hard-denies Windows delete traversal and drive wildcard variants', async () => {
+    for (const command of [
+      'rd /s C:\\',
+      'rmdir /s C:\\',
+      'echo y | rd /s C:\\',
+      'del /s /q C:\\*.*',
+      'Remove-Item -Recurse -Force C:\\*.*',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+  });
+
   it('never allows or session-remembers commands with dynamic or uncertain syntax', async () => {
     for (const command of [
       'CMD=rm; $CMD -rf /',
