@@ -995,6 +995,10 @@ describe('P1-4 review blockers — UI refresh, retry keys, IME, migration and re
     expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
     expect(screen.queryByTestId('annotation-edit-A1')).toBeNull();
     expect(screen.queryByTestId('annotation-publish')).toBeNull();
+    // Local user notes stay available (not team cache); import/composer remain hidden.
+    expect(screen.getByTestId('annotation-local-zone')).toBeTruthy();
+    expect(screen.queryByTestId('annotation-import-open')).toBeNull();
+    expect(screen.queryByTestId('annotation-composer')).toBeNull();
     // B14: the 403 branch must not call cache.replace with an empty incomplete state row.
     expect(fixture.cacheReplaceCalls).toHaveLength(replacesBefore403);
     expect(fixture.cacheReplaceCalls.every((call) => call.count !== 0)).toBe(true);
@@ -1857,5 +1861,92 @@ describe('P1-4 R2 review — B12 migration retry-skipped edited body', () => {
     expect((posts[2]!.json as { items: Array<{ sourceLocalId: string; body: string }> }).items).toEqual([
       { tenderId: 'T1', sourceLocalId: 'mig-1', body: '迁移跳过改后正文', createdAt: '2026-12-24T10:00:00Z' },
     ]);
+  });
+});
+
+describe('P1-7 closeout — read-403 keeps local notes, closable shared feedback, publisher name', () => {
+  function props(fixture: ReturnType<typeof createUiFixture>, extra: Partial<RadarAnnotationsProps> = {}): RadarAnnotationsProps {
+    return {
+      item: { ...TENDER, revision: 5 }, notes: [], allNotes: {}, manualTenderIds: [], draft: undefined,
+      capabilities: readyCapabilities(),
+      client: new RadarApi({}, fixture.transport as TenderRadarTransport).client,
+      store: fixture.store,
+      onDraftChange: vi.fn(), onNotesChange: vi.fn(), onTenderPatch: vi.fn(),
+      ...extra,
+    };
+  }
+
+  it('read GET 403 hides team annotations/composer/import but keeps local notes usable even after closing the forbidden card', async () => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 403, headers: {}, data: { error: { code: 'FORBIDDEN', message: '无权读取' } } }
+      : undefined;
+    const note = { id: 'n-local', tenderId: 'T1', text: '本机可用批注', createdAt: '2026-12-24T00:00:00Z', basedOn: 0 };
+    render(<RadarAnnotations {...props(fixture, { notes: [note], allNotes: { T1: [note] } })} />);
+    await screen.findByTestId('annotation-forbidden');
+    expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
+    expect(screen.queryByTestId('annotation-composer')).toBeNull();
+    expect(screen.queryByTestId('annotation-import-open')).toBeNull();
+    const local = screen.getByTestId('annotation-local-zone');
+    expect(local.textContent).toContain('本机可用批注');
+    fireEvent.click(screen.getByTestId('annotation-forbidden-close'));
+    await waitFor(() => expect(screen.queryByTestId('annotation-forbidden')).toBeNull());
+    expect(screen.getByTestId('annotation-local-zone').textContent).toContain('本机可用批注');
+  });
+
+  it('list failure and draft validation use closable shared DecisionCard (not inline state-banner/error-text)', async () => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: '平台服务出错' } } }
+      : undefined;
+    render(<RadarAnnotations {...props(fixture)} />);
+    const listError = await screen.findByTestId('annotation-list-error');
+    expect(listError.className).toContain('bw-decision-card');
+    expect(within(listError).getByTestId('annotation-list-retry')).toBeTruthy();
+    fireEvent.click(within(listError).getByTestId('annotation-list-error-close'));
+    await waitFor(() => expect(screen.queryByTestId('annotation-list-error')).toBeNull());
+    cleanup();
+
+    const draftFixture = createUiFixture();
+    draftFixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } }
+      : undefined;
+    render(<RadarAnnotations {...props(draftFixture)} />);
+    const composer = await screen.findByLabelText('团队批注');
+    fireEvent.change(composer, { target: { value: '联系人电话 13800138000' } });
+    const draftError = await screen.findByTestId('annotation-draft-error', {}, { timeout: 2000 });
+    expect(draftError.className).toContain('bw-decision-card');
+    expect(draftError.textContent).toContain('联系人');
+    fireEvent.click(within(draftError).getByTestId('annotation-draft-error-close'));
+    await waitFor(() => expect(screen.queryByTestId('annotation-draft-error')).toBeNull());
+  }, 15_000);
+
+  it('publish confirmation shows the current platform display name instead of a hardcoded label', async () => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } }
+      : undefined;
+    render(<RadarAnnotations {...props(fixture, { currentUserName: '李工' })} />);
+    const composer = await screen.findByLabelText('团队批注');
+    fireEvent.change(composer, { target: { value: '发布一条批注' } });
+    fireEvent.click(screen.getByTestId('annotation-publish'));
+    const modal = await screen.findByTestId('annotation-publish-modal');
+    expect(modal.textContent).toContain('李工');
+    expect(modal.textContent).not.toContain('当前登录账号');
+  });
+});
+
+describe('P1-7 CAPABILITY_UNKNOWN mapping', () => {
+  it('maps CAPABILITY_UNKNOWN to a readable Chinese capability-confirming error instead of INTERNAL_ERROR/English code', async () => {
+    const { ConnectorTransport } = await import('../agents/tender-radar/surface/api-client.js');
+    const transport = new ConnectorTransport({
+      connectorRequest: vi.fn(async () => ({ ok: false as const, status: 400, error: { code: 'CAPABILITY_UNKNOWN', message: 'CAPABILITY_UNKNOWN' } })),
+    } as never);
+    let caught: unknown;
+    try {
+      await transport.request({ method: 'POST', path: '/v1/tenders/T1/annotations', json: { body: 'x', visibility: 'team' } });
+    } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: '正在确认平台能力，请稍后重试' });
+    expect((caught as { message: string }).message).not.toBe('CAPABILITY_UNKNOWN');
   });
 });

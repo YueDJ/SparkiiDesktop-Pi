@@ -237,7 +237,9 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
       if (radarAccountOf(rt).confirmed === false && (rt as unknown as { platform?: { resolveAccount?: () => { state: string } } }).platform?.resolveAccount?.().state === 'unconfirmed') {
         return failure('IDENTITY_UNCONFIRMED', '当前账号尚未确认，请联网后重试');
       }
-      if (rt.radarCapabilities && account.confirmed) {
+      if (account.confirmed) {
+        // Missing probe is unknown, never a silent legacy downgrade (production always injects the probe).
+        if (!rt.radarCapabilities) return failure('CAPABILITY_UNKNOWN', '正在确认平台能力，请稍后重试');
         const snapshot = rt.radarCapabilities.snapshot(account.accountKey);
         if (!snapshot.confirmed) return failure('CAPABILITY_UNKNOWN', '正在确认平台能力，请稍后重试');
       }

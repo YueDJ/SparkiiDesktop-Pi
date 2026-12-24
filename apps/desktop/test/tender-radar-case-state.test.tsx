@@ -157,7 +157,10 @@ describe('同类中标 · 四种「少」互不冒充', () => {
       throw Object.assign(new Error('没有雷达读权限'), { code: 'FORBIDDEN', status: 403 });
     });
 
-    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    // Read 403 or failure stays in the independent sub-resource error card (never onError/empty states).
+    const card = await within(panel).findByTestId('cases-error-card');
+    expect(card.textContent).toContain('没有雷达读权限');
+    expect(onError).not.toHaveBeenCalled();
     expect(within(panel).queryByTestId('cases-empty')).toBeNull();
     expect(within(panel).queryByTestId('cases-empty-page')).toBeNull();
     expect(within(panel).queryByTestId('cases-unavailable')).toBeNull();
@@ -169,7 +172,10 @@ describe('同类中标 · 四种「少」互不冒充', () => {
       throw new Error('无法连接招标雷达服务');
     });
 
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('无法连接招标雷达服务'));
+    const card = await within(panel).findByTestId('cases-error-card');
+    expect(card.textContent).toContain('无法连接招标雷达服务');
+    expect(within(panel).getByTestId('cases-retry')).toBeTruthy();
+    expect(onError).not.toHaveBeenCalled();
     expect(within(panel).queryByTestId('cases-empty')).toBeNull();
     expect(within(panel).queryByTestId('cases-empty-page')).toBeNull();
     expect(panel.textContent ?? '').not.toContain('没有找到同类中标记录');

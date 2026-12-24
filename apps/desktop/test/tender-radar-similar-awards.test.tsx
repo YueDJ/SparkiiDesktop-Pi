@@ -319,8 +319,10 @@ describe('three kinds of "nothing" stay apart', () => {
       throw new Error('无法连接招标雷达服务');
     });
 
-    // 走既有错误文案（由上层渲染），这里既不是「未上线」也不是「没有记录」。
-    await waitFor(() => expect(onError).toHaveBeenCalledWith('无法连接招标雷达服务'));
+    // 走独立的子资源失败行（带重试），这里既不是「未上线」也不是「没有记录」。
+    const card = await within(panel).findByTestId('cases-error-card');
+    expect(card.textContent).toContain('无法连接招标雷达服务');
+    expect(onError).not.toHaveBeenCalled();
     expect(within(panel).queryByTestId('cases-unavailable')).toBeNull();
     expect(within(panel).queryByTestId('cases-empty')).toBeNull();
     expect(panel.textContent ?? '').not.toContain('平台还未开放同类中标数据');

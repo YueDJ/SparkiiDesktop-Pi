@@ -965,6 +965,13 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .radar-error-card,
 .tender-radar .removed-bar,
 .tender-radar .ui-fb.bw-decision-card { margin-bottom: 10px; }
+/* Fixed-height reserved alert slot (design §4.4/§9.2): list alerts replace text inside a
+   constant-height container so showing/dismissing them never pushes the list down. */
+.tender-radar .radar-alert-slot { min-height: 54px; flex: 0 0 auto; }
+.tender-radar .archive-slot { min-height: 64px; flex: 0 0 auto; }
+.tender-radar .radar-alert-slot[data-empty="true"],
+.tender-radar .archive-slot[data-empty="true"] { min-height: 54px; }
+.tender-radar .archive-slot[data-empty="true"] { min-height: 64px; }
 .tender-radar .lifecycle-note { padding: 0 14px 8px; font-size: var(--fs-xs); }
 .tender-radar .removed-row { opacity: .7; cursor: not-allowed; }
 .tender-radar .removed-view { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }

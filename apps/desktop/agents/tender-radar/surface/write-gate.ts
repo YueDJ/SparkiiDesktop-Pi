@@ -19,6 +19,11 @@ export class WriteGate {
     this.active.delete(key);
   }
 
+  /** Account switch / permission revoke: drop every in-flight key from the previous scope. */
+  clear(): void {
+    this.active.clear();
+  }
+
   isActive(key: string): boolean {
     return this.active.has(key);
   }

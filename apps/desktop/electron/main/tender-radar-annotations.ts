@@ -58,6 +58,8 @@ function accountKeyOf(rt: Runtime | undefined): { ok: true; accountKey: string }
 }
 
 function annotationCapabilityBlock(rt: Runtime | undefined, accountKey: string, write: boolean): { code: string; message: string } | undefined {
+  // Missing probe (never in production runtime) must not silently downgrade to legacy.
+  if (rt && !rt.radarCapabilities) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };
   if (!rt?.radarCapabilities) return undefined;
   const snapshot = rt.radarCapabilities.snapshot(accountKey);
   if (!snapshot.confirmed) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };

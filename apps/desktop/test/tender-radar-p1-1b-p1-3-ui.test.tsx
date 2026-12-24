@@ -1968,3 +1968,125 @@ describe('R5 RR2-M UI 写/刷新/分享代际守卫 + 附件 sync 守卫', () =>
     await expect(deleteB).resolves.toBeUndefined();
   });
 });
+
+describe('P1-7 closeout — account/deleted flags, archived revision backfill, privacy single channel, ticker forbidden', () => {
+  it('account-changed clears deletedTenderIdsRef/lastTeamTenderIdRef: a later normal conflict is not misread as TENDER_DELETED', async () => {
+    await openTeamTender();
+    act(() => {
+      emitWindow('radar-cache-changed', {
+        reason: 'conflict-current', code: 'TENDER_DELETED', tenderId: 'T-1',
+        current: { ...CURRENT, revision: 7, deletedAt: '2026-12-25T00:00:00Z', archiveState: 'active' },
+      });
+    });
+    await screen.findByTestId('radar-conflict-card');
+    fireEvent.click(screen.getByTestId('conflict-close'));
+    expect(screen.queryByText('测试商机')).toBeNull();
+    // Switch account; the next account reloads the same tender id.
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    await screen.findByText('测试商机');
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-1/status' && request.method === 'POST') {
+        return json({ error: { code: 'REVISION_CONFLICT', message: '商机已被更新', current: { ...CURRENT, revision: 9, deletedAt: null } } }, 409);
+      }
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...teamItem({ revision: 9 }), attachments: [], versions: [] });
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem({ revision: 9 })], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    fireEvent.click(await screen.findByText('测试商机'));
+    await screen.findByTestId('claim-toggle');
+    fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'following' } });
+    await screen.findByRole('dialog', { name: '更新跟进状态' });
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    const card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('这条商机已被其他人更新');
+    expect(card.textContent).not.toContain('内容已下线');
+  });
+
+  it('tender recovery (tender-upserted) clears the deleted marker so a later conflict is REVISION_CONFLICT', async () => {
+    await openTeamTender();
+    act(() => {
+      emitWindow('radar-cache-changed', {
+        reason: 'conflict-current', code: 'TENDER_DELETED', tenderId: 'T-1',
+        current: { ...CURRENT, revision: 7, deletedAt: '2026-12-25T00:00:00Z', archiveState: 'active' },
+      });
+    });
+    await screen.findByTestId('radar-conflict-card');
+    fireEvent.click(screen.getByTestId('conflict-close'));
+    act(() => { emitWindow('radar-cache-changed', { reason: 'tender-upserted', tenderId: 'T-1', revision: 9 }); });
+    // Recovery arrives as a delta/list upsert; a refresh re-renders the restored row.
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
+    await screen.findByText('测试商机');
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-1/status' && request.method === 'POST') {
+        return json({ error: { code: 'REVISION_CONFLICT', message: '商机已被更新', current: { ...CURRENT, revision: 10, deletedAt: null } } }, 409);
+      }
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...teamItem({ revision: 10 }), attachments: [], versions: [] });
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem({ revision: 10 })], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    fireEvent.click(await screen.findByText('测试商机'));
+    await screen.findByTestId('claim-toggle');
+    fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'following' } });
+    await screen.findByRole('dialog', { name: '更新跟进状态' });
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    const card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('这条商机已被其他人更新');
+    expect(card.textContent).not.toContain('内容已下线');
+  });
+
+  it('TENDER_ARCHIVED without current merges the main detail-cached revision into the selected row for the next If-Match', async () => {
+    await openTeamTender();
+    let archivedAttempt = true;
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/T-1/status' && request.method === 'POST') {
+        if (archivedAttempt) {
+          archivedAttempt = false;
+          return json({ error: { code: 'TENDER_ARCHIVED', message: '商机已归档' } }, 409);
+        }
+        return json({ status: 'won', updatedAt: '2026-12-25T00:00:00+08:00', revision: 10, contentVersion: 2, attachmentsVersion: 3, archiveState: 'archived', archivedAt: '2026-12-25T00:00:00+08:00', archiveReason: 'manual' });
+      }
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...teamItem(), attachments: [], versions: [] });
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem()], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'following' } });
+    await screen.findByRole('dialog', { name: '更新跟进状态' });
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    const card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('这条商机已归档');
+    expect(transport.posts('/status')).toHaveLength(1);
+    // Main auto-refreshed the detail and broadcasts the cached revision (no error.current).
+    act(() => { emitWindow('radar-cache-changed', { reason: 'detail-cached', tenderId: 'T-1', revision: 9 }); });
+    fireEvent.click(screen.getByTestId('conflict-close'));
+    // Archived row can still backfill won/lost; the next write must use the refreshed revision W/"9".
+    fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'won' } });
+    await screen.findByRole('dialog', { name: '回填中标结果' });
+    fireEvent.click(screen.getByRole('button', { name: '确认回填' }));
+    await waitFor(() => expect(transport.posts('/status')).toHaveLength(2));
+    expect(transport.posts('/status')[1]?.headers['If-Match']).toBe('W/"9"');
+  });
+
+  it('privacy preparation failure shows one shared operation error card only (no duplicate detail error channel)', async () => {
+    store = memoryStore(async (_service, action) => {
+      if (action === 'personal.load') return { ok: true, data: personalData([]) };
+      if (action === 'personal.privacy.recover') return { ok: true, data: { recovered: false } };
+      if (action === 'personal.privacy.prepare') return { ok: false, error: '磁盘只读' };
+      return { ok: true, data: { revision: 1 } };
+    });
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    const toggle = await screen.findByRole('button', { name: '我的商机' });
+    fireEvent.click(toggle);
+    const card = await screen.findByTestId('operation-error-card');
+    expect(card.textContent).toContain('磁盘只读');
+    expect(screen.queryByTestId('detail-error-card')).toBeNull();
+    expect(screen.getAllByText('磁盘只读')).toHaveLength(1);
+  });
+});

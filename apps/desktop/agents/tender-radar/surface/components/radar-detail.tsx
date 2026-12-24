@@ -468,6 +468,11 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [document, setDocument] = useState<TenderDocument | null>(null);
   const [timeline, setTimeline] = useState<TenderTimelineItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [timelineAttempt, setTimelineAttempt] = useState(0);
+  const [documentError, setDocumentError] = useState<string | null>(null);
+  const [casesError, setCasesError] = useState<string | null>(null);
+  const [casesAttempt, setCasesAttempt] = useState(0);
   const [cases, setCases] = useState<SimilarCase[]>([]);
   /** 平台给的 `page.total`（按相似度序的全部历史条数）；`undefined` = 老服务端没给。 */
   const [casesTotal, setCasesTotal] = useState<number | undefined>(undefined);
@@ -544,7 +549,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
+    setTab('team'); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
   }, [item.id, onError]);
   /*
    * Team annotations are counted ONLY after the user opens the annotation tab
@@ -609,20 +614,21 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     return () => { alive = false; };
   }, [item.id, localContactAvailable]);
   useEffect(() => {
-    if (privateItem) { setTimeline([]); setTimelineLoading(false); return; }
+    if (privateItem) { setTimeline([]); setTimelineLoading(false); setTimelineError(null); return; }
     let alive = true;
     setTimelineLoading(true);
+    setTimelineError(null);
     actions.loadTimeline(item)
       .then((value) => { if (alive) setTimeline(value); })
       .catch((reason: unknown) => {
         if (!alive) return;
         const forbiddenCode = forbiddenReadCode(reason);
         if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
-        else onError(reason instanceof Error ? reason.message : String(reason));
+        else setTimelineError(reason instanceof Error ? reason.message : String(reason));
       })
       .finally(() => { if (alive) setTimelineLoading(false); });
     return () => { alive = false; };
-  }, [item.id, privateItem]);
+  }, [item.id, privateItem, timelineAttempt]);
   /*
    * 同类中标一页：进详情就取（首屏「同类中标条数」与依据 2 都读它，不能等到点开二屏 tab）。
    * 只发一次：tab 切换不再重发（重读会多打一次请求，也可能把已展示的条数刷掉）。
@@ -632,6 +638,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     if (privateItem) return;
     let alive = true;
     setCasesLoad('loading');
+    setCasesError(null);
     setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null);
     actions.loadCases(item)
       // 分页追加也不重排：服务端顺序就是展示顺序（similar.go 已按 similarity 排好）。
@@ -650,10 +657,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         // 「平台还没有这个接口」是平台的回答，不是空结果；其余失败走既有错误文案。
         if (similarEndpointMissing(reason)) { setCases([]); setCasesTotal(undefined); setCasesLoad('unavailable'); return; }
         setCasesLoad('failed');
-        onError(reason instanceof Error ? reason.message : String(reason));
+        setCasesError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => { alive = false; };
-  }, [item.id, privateItem]);
+  }, [item.id, privateItem, casesAttempt]);
   /** 相似案例按平台 cursor 增量追加：去重、保留已有卡片；失败只提示不清空。 */
   const loadMoreCases = async () => {
     if (casesLoadingMore || !casesHasMore || !casesCursor) return;
@@ -689,13 +696,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   };
   const loadDocument = async () => {
     if (privateItem) return;
-    setLoading(true); onError(null);
+    setLoading(true); setDocumentError(null);
     try { setDocument(await actions.loadOriginal(item)); }
     catch (reason) {
       setDocument(null);
       const forbiddenCode = forbiddenReadCode(reason);
       if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
-      else onError(reason instanceof Error ? reason.message : String(reason));
+      else setDocumentError(reason instanceof Error ? reason.message : String(reason));
     } finally { setLoading(false); }
   };
   const save = async () => {
@@ -827,10 +834,12 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
         <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
       </header>
-      {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
-        <b>{archiveBannerLine(item)}</b>
-        <span>{ARCHIVED_BANNER_NOTE}</span>
-      </div> : null}
+      <div className="archive-slot" data-testid="archive-slot" data-empty={archived ? 'false' : 'true'}>
+        {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
+          <b>{archiveBannerLine(item)}</b>
+          <span>{ARCHIVED_BANNER_NOTE}</span>
+        </div> : null}
+      </div>
       <StatusSlot testId="detail-offline-slot" tone="error" text={offline ? '离线 · 正在显示本地缓存内容；可查看但不能提交写操作。' : ''} />
       {error ? <Failure error={error} retry={onRefreshDetail} onDismiss={onDismissError} /> : null}
       <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
@@ -918,9 +927,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           <div className="section-head"><h3>平台评分理由</h3><span className="muted">平台写的长句，未改写</span></div>
           <ul>{(item.score?.reasons ?? []).filter((entry) => entry.trim()).map((entry) => <li key={entry}>{entry}</li>)}</ul>
         </section> : null}<TeamReport item={item} analysis={analysis} task={taskView} busy={busy} actions={actions} partial={partial} feedbackSent={feedbackSent} onFeedback={(worthwhile) => { setFeedbackSent(worthwhile ? 'yes' : 'no'); actions.feedback(item, worthwhile); }} lastFailure={lastAnalysisFailure} generateDisabled={quotaBlocked || archived} generateDisabledReason={archived ? '已归档商机不能生成新详评' : quotaBlockedReason} generating={generating} onRetryHydrate={onRetryHydrate} archived={archived} offline={offline} />
-        {privateItem ? null : timelineLoading || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
+        {privateItem ? null : timelineLoading || timelineError || changeFeed.length ? <details className="tl-fold" data-testid="team-timeline-fold">
           <summary><span>变更与行动</span><small className="muted">{timelineLoading ? '读取中…' : `${changeFeed.length} 条`}</small></summary>
-          {timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
+          {timelineError ? <DecisionCard
+            title="时间线读取失败"
+            detail={timelineError}
+            tone="error"
+            testId="timeline-error-card"
+            actions={<><button type="button" className="btn small" data-testid="timeline-retry" onClick={() => setTimelineAttempt((value) => value + 1)}>重试</button><button type="button" className="btn small ghost" data-testid="timeline-error-close" onClick={() => setTimelineError(null)}>关闭</button></>}
+          /> : timelineLoading ? <p className="muted">正在读取平台的变更记录…</p> : <ChangeFeed entries={changeFeed} />}
         </details> : null}
       </div> : null}
       {tab === 'personal' ? <div role="tabpanel" id="radar-panel-personal" aria-labelledby="radar-tab-personal">{annotationPanel ?? <section className="personal-wrap">{!privateItem && actions.loadAnnotations ? <section className="team-annotations" data-testid="team-annotations" aria-label="团队批注">
@@ -937,7 +952,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       </section> : null}{staleNotes.length ? <div className="state-banner offline" role="status">部分批注基于旧版详评，未自动合并。</div> : null}<div className="personal-editor"><h3>我的补充 / 修改</h3><textarea aria-label="我的补充" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="记录判断、需要确认的点…" /><input aria-label="批注定位" value={anchor} onChange={(event) => setAnchor(event.target.value)} placeholder="批注定位（选填）" /><div className="pe-actions"><span>{notes.length} 条批注 · 仅保存在本机</span><button className="btn primary small" disabled={!draft.trim() || busy} onClick={() => void save()}>{editing ? '更新' : '保存'}</button>{editing ? <button className="btn small" onClick={() => { setEditing(null); setDraft(''); }}>取消</button> : null}</div></div><div><div className="section-head"><h3>我的批注</h3><span className="local-tag"><Icon name="lock" size={10} /></span></div>{notes.length ? <div className="note-list">{notes.map((note) => <div className="note-card" key={note.id}><div className="nc-head">{parseDocumentAnchor(note.anchor) ? <button className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => { setFocusAnchor(note.anchor ?? null); setTab('original'); if (!document) void loadDocument(); }}>{note.anchor}</button> : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}<span className="local-tag"><Icon name="lock" size={10} /></span><button className="icon-btn" aria-label="编辑" onClick={() => { setEditing(note.id); setDraft(note.text); setAnchor(note.anchor ?? ''); }}><Icon name="edit" size={13} /></button><button className="icon-btn" aria-label="删除" disabled={busy} onClick={() => setConfirming({ title: '删除批注', body: '批注只保存在本机，删除后无法恢复。', confirmLabel: '删除', run: () => actions.deleteNote(item, note.id) })}><Icon name="trash" size={13} /></button></div><div className="nc-text">{note.text}</div><div className="nc-meta">{formatWhen(note.createdAt)} · 基于团队详评版本 v{note.basedOn}</div></div>)}</div> : <div className="empty-state"><span className="empty-icon"><Icon name="edit" /></span><h3>还没有批注</h3></div>}</div></section>}</div> : null}
       {/* 原文版本由服务端保证：/document 只返回当前版本（tender.CurrentVersion）的 chunk，客户端不做任何版本过滤。 */}
       {tab === 'original' ? <div role="tabpanel" id="radar-panel-original" aria-labelledby="radar-tab-original">{privateItem ? null : loading ? <Loading label="正在读取招标原文…" /> : !document
-        ? <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
+        ? documentError ? <DecisionCard
+          title="原文读取失败"
+          detail={documentError}
+          tone="error"
+          testId="document-error-card"
+          actions={<><button type="button" className="btn small" data-testid="document-retry" onClick={() => void loadDocument()}>重试</button><button type="button" className="btn small ghost" data-testid="document-error-close" onClick={() => setDocumentError(null)}>关闭</button></>}
+        /> : <div className="empty-state" data-testid="original-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>原文暂不可用</h3><p className="muted">这次没有读到原文；若上方有错误提示，可按提示重试。</p></div>
         : document.pages.length === 0
           ? <OriginalEmpty document={document} onRefresh={() => void loadDocument()} />
           : <DocumentBody document={document} attachments={attachments} focusAnchor={focusAnchor} onShowAttachment={(attachmentId) => { setHighlightAttachment(attachmentId); setFocusAnchor(null); setTab('attachments'); }} />}</div> : null}
@@ -1002,7 +1023,13 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       {tab === 'timeline' ? <div role="tabpanel" id="radar-panel-timeline" aria-labelledby="radar-tab-timeline"><section>{privateItem ? item.timeline.length ? <Timeline items={item.timeline} /> : <div className="empty-state"><h3>还没有本地时间线</h3></div> : null}</section></div> : null}
       {tab === 'cases' ? <div role="tabpanel" id="radar-panel-cases" aria-labelledby="radar-tab-cases">{casesLoad === 'loading' ? <Loading /> : casesLoad === 'unavailable'
         ? <div className="empty-state" data-testid="cases-unavailable"><span className="empty-icon"><Icon name="doc" /></span><h3>平台还未开放同类中标数据</h3><p className="muted">不是检索失败：平台的同类中标接口还没有上线。</p></div>
-        : casesLoad === 'failed' ? null
+        : casesLoad === 'failed' ? <DecisionCard
+          title="同类中标读取失败"
+          detail={casesError ?? '请稍后重试。'}
+          tone="error"
+          testId="cases-error-card"
+          actions={<><button type="button" className="btn small" data-testid="cases-retry" onClick={() => setCasesAttempt((value) => value + 1)}>重试</button><button type="button" className="btn small ghost" data-testid="cases-error-close" onClick={() => { setCasesError(null); setCasesLoad('idle'); }}>关闭</button></>}
+        />
           : casesLoad === 'ready' ? <>
             {/* 头两句只说平台事实：条数是 `page.total`（按相似度序的全部历史，不是一页的条数），
                 第一行是平台排在最前的那一家（不自己排序）。*/}

@@ -29,6 +29,8 @@ export interface RadarAnnotationsProps {
   onWriteConflict?(reason: unknown, context: { action: 'annotation.create' | 'annotation.update' | 'annotation.delete' }): void;
   /** Read GET 403 enters the unified whole-account permission revocation when wired by surface. */
   onReadForbidden?(code?: 'FORBIDDEN' | 'ACCESS_DISABLED'): void;
+  /** Current platform display name for the publish confirmation copy (contract §6.3). */
+  currentUserName?: string;
   conflictRefreshNonce?: number;
   onFocusOriginal?(anchor: string): void;
 }
@@ -130,7 +132,7 @@ function annotationErrorCard(reason: unknown, action: 'create' | 'update' | 'del
 export function RadarAnnotations(props: RadarAnnotationsProps) {
   const {
     item, notes, allNotes, manualTenderIds, draft, capabilities, offline, client, store,
-    onDraftChange, onNotesChange, onTenderPatch, onWriteConflict, onReadForbidden, conflictRefreshNonce, onFocusOriginal,
+    onDraftChange, onNotesChange, onTenderPatch, onWriteConflict, onReadForbidden, conflictRefreshNonce, onFocusOriginal, currentUserName,
   } = props;
   const annotationsEnabled = capabilities.confirmed && capabilities.state === 'ready' && capabilities.enabled.annotations === true;
   const writeEnabled = annotationsEnabled && capabilities.enabled.writeIdempotency === true;
@@ -197,6 +199,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   }, [conflictRefreshNonce]);
 
   useEffect(() => {
+    if (draftTimerRef.current) { clearTimeout(draftTimerRef.current); draftTimerRef.current = null; }
     draftRestoredRef.current = null;
     attemptedKeyRef.current = null;
     queuedRevisionRef.current = undefined;
@@ -925,15 +928,65 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
 
   if (!annotationsEnabled) return null;
 
+  const localZone = (allowImport: boolean) => <div className="annotation-local-zone" data-testid="annotation-local-zone">
+    <div className="section-head"><h3>本机批注（{notes.length}）</h3><span className="local-tag">仅保存在本机</span></div>
+    {allowImport && writeEnabled ? <button type="button" className="btn small" data-testid="annotation-import-open" disabled={importRunning} onClick={() => {
+      const prep = prepareAnnotationImport(allNotes, new Set(manualTenderIds));
+      if (prep.noteCount === 0) { setCard({ title: '没有可导入的本机批注', detail: '已导入或已跳过的条目不会自动重发。', closeLabel: '关闭' }); return; }
+      setImportConfirmOpen(true);
+    }}>导入本机批注到团队…</button> : null}
+    <div className="personal-editor">
+      <h3>我的补充 / 修改</h3>
+      <textarea aria-label="我的补充" value={localDraft} onChange={(event) => setLocalDraft(event.target.value)} placeholder="记录判断、需要确认的点…" />
+      <input aria-label="批注定位" value={localAnchor} onChange={(event) => setLocalAnchor(event.target.value)} placeholder="批注定位（选填）" />
+      <div className="pe-actions">
+        <span>{notes.length} 条批注 · 仅保存在本机</span>
+        <button type="button" className="btn primary small" disabled={!localDraft.trim() || importRunning} onClick={() => void saveLocal()}>{localEditing ? '更新' : '保存'}</button>
+        {localEditing ? <button type="button" className="btn small" onClick={() => { setLocalEditing(null); setLocalDraft(''); setLocalAnchor(''); }}>取消</button> : null}
+      </div>
+    </div>
+    {notes.length ? <div className="note-list" data-testid="local-note-list">{notes.map((note) => {
+      const skipCopy = note.syncState === 'skipped' ? skippedReasonCopy(note.skipReason ?? 'unknown') : null;
+      return <div className="note-card" key={note.id} data-testid="local-note-item" data-local-note-id={note.id}>
+        <div className="nc-head">
+          {parseDocumentAnchor(note.anchor) && onFocusOriginal
+            ? <button type="button" className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => onFocusOriginal(note.anchor ?? '')}>{note.anchor}</button>
+            : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}
+          <span className="local-tag">仅保存在本机</span>
+          {note.syncState === 'imported' ? <span className="badge outline" data-testid="local-note-imported-badge">已导入</span> : null}
+          {note.syncState === 'skipped' ? <span className="badge warn" data-testid="local-note-skipped-badge">未导入 · 跳过：{skipCopy}</span> : null}
+          {note.syncState !== 'imported' ? <>
+            <button type="button" className="icon-btn" aria-label="编辑本机批注" onClick={() => { setLocalEditing(note.id); setLocalDraft(note.text); setLocalAnchor(note.anchor ?? ''); }}>编辑</button>
+            <button type="button" className="icon-btn" aria-label="删除本机批注" onClick={() => setConfirmingLocalDelete({ id: note.id, text: note.text })}>删除</button>
+          </> : null}
+        </div>
+        <div className="nc-text">{note.text}</div>
+        <div className="nc-meta">{formatWhen(note.createdAt)}{note.importedAt ? ` · 导入于 ${formatWhen(note.importedAt)}` : ''}</div>
+      </div>;
+    })}</div> : <div className="empty-state"><h3>还没有本机批注</h3></div>}
+  </div>;
+
+  const localDeleteModal = confirmingLocalDelete ? <ConfirmModal
+    title="删除批注"
+    confirmLabel="删除"
+    onClose={() => setConfirmingLocalDelete(null)}
+    onConfirm={() => { const pending = confirmingLocalDelete; setConfirmingLocalDelete(null); void deleteLocalNote(pending.id); }}
+    testId="local-note-delete-modal"
+  >
+    <p>批注只保存在本机，删除后无法恢复。</p>
+  </ConfirmModal> : null;
+
   if (accessDenied) {
     return <section className="annotation-sections" data-testid="annotation-sections">
       {!forbiddenDismissed ? <DecisionCard
         title="当前账号无权查看团队批注"
-        detail="当前账号没有团队商机的读取权限，或权限已被收回。"
+        detail="当前账号没有团队商机的读取权限，或权限已被收回。本机批注仍可使用。"
         tone="error"
         testId="annotation-forbidden"
         actions={<button type="button" className="btn small" data-testid="annotation-forbidden-close" onClick={() => setForbiddenDismissed(true)}>关闭</button>}
       /> : null}
+      {localZone(false)}
+      {localDeleteModal}
     </section>;
   }
 
@@ -961,10 +1014,16 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
 
     <div className="annotation-team-zone" data-testid="annotation-team-zone">
       <div className="section-head"><h3 data-testid="team-annotations-heading">{teamTitle}</h3><span className="badge outline">团队成员可见</span></div>
-      {listError ? <div className="state-banner offline" role="status" data-testid="annotation-list-error">
-        {listError}
-        <button type="button" className="btn small" data-testid="annotation-list-retry" onClick={() => { attemptedKeyRef.current = null; void fetchAnnotations(item.revision, { force: true }); }}>重试</button>
-      </div> : null}
+      {listError ? <DecisionCard
+        title="团队批注读取失败"
+        detail={listError}
+        tone="error"
+        testId="annotation-list-error"
+        actions={<>
+          <button type="button" className="btn small" data-testid="annotation-list-retry" onClick={() => { attemptedKeyRef.current = null; void fetchAnnotations(item.revision, { force: true }); }}>重试</button>
+          <button type="button" className="btn small ghost" data-testid="annotation-list-error-close" onClick={() => setListError(null)}>关闭</button>
+        </>}
+      /> : null}
       {annotations.length === 0 && !listLoading ? <div className="empty-state" data-testid="annotation-team-empty"><h3>还没有团队批注</h3></div> : null}
       {annotations.length > 0 ? <div className="note-list" data-testid="annotation-team-list">{annotations.map((annotation) => {
         const points = Array.from(annotation.body);
@@ -1005,7 +1064,13 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
           onChange={(event) => { setBody(event.target.value); setDraftError(null); scheduleDraftSave(event.target.value); }}
           placeholder="写下团队可见的批注…"
         />
-        {draftError ? <div className="error-text" role="alert" data-testid="annotation-draft-error">{draftError}</div> : null}
+        {draftError ? <DecisionCard
+          title="批注草稿未保存"
+          detail={draftError}
+          tone="error"
+          testId="annotation-draft-error"
+          actions={<button type="button" className="btn small ghost" data-testid="annotation-draft-error-close" onClick={() => setDraftError(null)}>关闭</button>}
+        /> : null}
         <div className="pe-actions">
           <span data-testid="annotation-counter">{bodyCount}/20000</span>
           <button type="button" className="btn primary small" data-testid="annotation-publish" disabled={publishDisabled} title={publishTitle} onClick={() => void handlePublishClick()}>发布给团队</button>
@@ -1013,43 +1078,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       </div> : null}
     </div>
 
-    <div className="annotation-local-zone" data-testid="annotation-local-zone">
-      <div className="section-head"><h3>本机批注（{notes.length}）</h3><span className="local-tag">仅保存在本机</span></div>
-      {writeEnabled ? <button type="button" className="btn small" data-testid="annotation-import-open" disabled={importRunning} onClick={() => {
-        const prep = prepareAnnotationImport(allNotes, new Set(manualTenderIds));
-        if (prep.noteCount === 0) { setCard({ title: '没有可导入的本机批注', detail: '已导入或已跳过的条目不会自动重发。', closeLabel: '关闭' }); return; }
-        setImportConfirmOpen(true);
-      }}>导入本机批注到团队…</button> : null}
-      <div className="personal-editor">
-        <h3>我的补充 / 修改</h3>
-        <textarea aria-label="我的补充" value={localDraft} onChange={(event) => setLocalDraft(event.target.value)} placeholder="记录判断、需要确认的点…" />
-        <input aria-label="批注定位" value={localAnchor} onChange={(event) => setLocalAnchor(event.target.value)} placeholder="批注定位（选填）" />
-        <div className="pe-actions">
-          <span>{notes.length} 条批注 · 仅保存在本机</span>
-          <button type="button" className="btn primary small" disabled={!localDraft.trim() || importRunning} onClick={() => void saveLocal()}>{localEditing ? '更新' : '保存'}</button>
-          {localEditing ? <button type="button" className="btn small" onClick={() => { setLocalEditing(null); setLocalDraft(''); setLocalAnchor(''); }}>取消</button> : null}
-        </div>
-      </div>
-      {notes.length ? <div className="note-list" data-testid="local-note-list">{notes.map((note) => {
-        const skipCopy = note.syncState === 'skipped' ? skippedReasonCopy(note.skipReason ?? 'unknown') : null;
-        return <div className="note-card" key={note.id} data-testid="local-note-item" data-local-note-id={note.id}>
-          <div className="nc-head">
-            {parseDocumentAnchor(note.anchor) && onFocusOriginal
-              ? <button type="button" className="nc-anchor nc-jump" title="在招标原文里定位" onClick={() => onFocusOriginal(note.anchor ?? '')}>{note.anchor}</button>
-              : <span className="nc-anchor">{note.anchor || '全文补充'}</span>}
-            <span className="local-tag">仅保存在本机</span>
-            {note.syncState === 'imported' ? <span className="badge outline" data-testid="local-note-imported-badge">已导入</span> : null}
-            {note.syncState === 'skipped' ? <span className="badge warn" data-testid="local-note-skipped-badge">未导入 · 跳过：{skipCopy}</span> : null}
-            {note.syncState !== 'imported' ? <>
-              <button type="button" className="icon-btn" aria-label="编辑本机批注" onClick={() => { setLocalEditing(note.id); setLocalDraft(note.text); setLocalAnchor(note.anchor ?? ''); }}>编辑</button>
-              <button type="button" className="icon-btn" aria-label="删除本机批注" onClick={() => setConfirmingLocalDelete({ id: note.id, text: note.text })}>删除</button>
-            </> : null}
-          </div>
-          <div className="nc-text">{note.text}</div>
-          <div className="nc-meta">{formatWhen(note.createdAt)}{note.importedAt ? ` · 导入于 ${formatWhen(note.importedAt)}` : ''}</div>
-        </div>;
-      })}</div> : <div className="empty-state"><h3>还没有本机批注</h3></div>}
-    </div>
+    {localZone(true)}
 
     {importSummary && importOutcome ? <div data-testid="annotation-import-result">
       <DecisionCard
@@ -1079,7 +1108,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       onConfirm={confirmPublish}
       testId="annotation-publish-modal"
     >
-      <p>发布后，所有有雷达读权限的团队成员都能看到这条批注，作者显示为「当前登录账号」。</p>
+      <p>发布后，所有有雷达读权限的团队成员都能看到这条批注，作者显示为「{currentUserName?.trim() || '当前登录账号'}」。</p>
       <p className="form-hint">取消不会发起请求。</p>
     </ConfirmModal> : null}
 
@@ -1105,14 +1134,6 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       <p>{`本机有 ${importPreparation.noteCount} 条可导入批注，分布在 ${importPreparation.tenderIds.length} 条商机上。导入后归属当前账号，所有团队成员可见；已导入的不会重复创建。锚点与基于版本只保留在本机。`}</p>
     </ConfirmModal> : null}
 
-    {confirmingLocalDelete ? <ConfirmModal
-      title="删除批注"
-      confirmLabel="删除"
-      onClose={() => setConfirmingLocalDelete(null)}
-      onConfirm={() => { const pending = confirmingLocalDelete; setConfirmingLocalDelete(null); void deleteLocalNote(pending.id); }}
-      testId="local-note-delete-modal"
-    >
-      <p>批注只保存在本机，删除后无法恢复。</p>
-    </ConfirmModal> : null}
+    {localDeleteModal}
   </section>;
 }

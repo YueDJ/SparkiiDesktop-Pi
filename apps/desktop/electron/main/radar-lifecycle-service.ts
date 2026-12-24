@@ -276,7 +276,7 @@ export class RadarLifecycleService {
   private readonly onAttachmentCleanupError?: (event: { reason: string; code: string; count: number }) => void;
   private attachmentCleanupHook?: (
     accountKey: string,
-    tenderId: string,
+    tenderId: string | undefined,
     reason: string,
   ) => void | Promise<void | RadarAttachmentCleanupOutcome>;
   private readonly pendingAttachmentCleanups = new Set<Promise<void>>();
@@ -331,7 +331,7 @@ export class RadarLifecycleService {
   setAttachmentCleanupHook(
     hook: (
       accountKey: string,
-      tenderId: string,
+      tenderId: string | undefined,
       reason: string,
     ) => void | Promise<void | RadarAttachmentCleanupOutcome>,
   ): void {
@@ -718,7 +718,7 @@ export class RadarLifecycleService {
   private async performAttachmentCleanup(accountKey: string, tenderId?: string, reason = 'tender-removed'): Promise<RadarAttachmentCleanupOutcome> {
     const hook = this.attachmentCleanupHook;
     const cleaner = this.attachmentCleaner;
-    if (tenderId === undefined || !hook) {
+    if (!hook) {
       if (!cleaner) {
         // No cleanup provider configured (isolated service/test): retain prior metadata behavior.
         if (tenderId !== undefined) this.deleteTenderAttachmentIndex(accountKey, tenderId);

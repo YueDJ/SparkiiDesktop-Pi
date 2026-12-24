@@ -81,6 +81,9 @@ const GATE_COPY: Record<string, { code: TenderRadarErrorCode; copy: string }> = 
   ANALYSIS_DENIED: { code: 'CONFLICT', copy: '这份团队详评和当前商机对不上（可能已被重新生成），请刷新后重试。' },
   INVALID_ARGS: { code: 'VALIDATION_ERROR', copy: '提交的内容不符合要求，请刷新页面后重试。' },
   PRIVACY_DENIED: { code: 'VALIDATION_ERROR', copy: '内容里含不能被共享的私人联系方式，请去掉后再提交。' },
+  // P1 capability probe not confirmed yet: never collapse to legacy; say we are still checking.
+  CAPABILITY_UNKNOWN: { code: 'SERVICE_UNAVAILABLE', copy: '正在确认平台能力，请稍后重试' },
+  IDENTITY_UNCONFIRMED: { code: 'AUTHENTICATION_REQUIRED', copy: '当前账号尚未确认，请联网后重试' },
 };
 /** 服务端确实回了响应、但信封里没有可识别的雷达码：按状态码说话，不冒充传输失败。 */
 function statusCode(status: number): TenderRadarErrorCode {

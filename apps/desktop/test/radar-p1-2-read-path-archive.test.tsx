@@ -9,10 +9,10 @@ import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
-import { RadarList, type RemovedRow } from '../agents/tender-radar/surface/components/radar-list.js';
+import { RadarList, removedBarTitle, type RemovedRow } from '../agents/tender-radar/surface/components/radar-list.js';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import {
-  DEFAULT_FILTERS, UNCLAIMED_ARCHIVED_RESULT_HINT, filterOpportunities, formatArchiveDate, writeConfirmCopy, type Opportunity,
+  DEFAULT_FILTERS, UNCLAIMED_ARCHIVED_RESULT_HINT, archiveListMeta, filterOpportunities, formatArchiveDate, writeConfirmCopy, type Opportunity,
 } from '../agents/tender-radar/surface/model.js';
 import { radarCapabilityGates } from '../agents/tender-radar/surface/capability-gates.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
@@ -1098,7 +1098,8 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(screen.queryByText('内容已下线')).toBeNull();
     expect(screen.getByRole('heading', { name: '降档商机' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
-    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机因匹配度已移出默认列表'));
+    expect(screen.getByTestId('removed-bar').textContent).not.toContain('已删除或不可见');
     expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).toBe('已移出默认列表（匹配度） · 不可再操作');
     expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).not.toContain('已删除');
     expect(screen.getByTestId('row-removed-status-T-ACTIVE').textContent).toBe('已移出列表');
@@ -1518,4 +1519,135 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(await screen.findByTestId('radar-forbidden-card')).toBeTruthy();
     expect(screen.getByText('本机手动商机')).toBeTruthy();
   }, 25_000);
+});
+
+describe('P1-7 closeout — fixed slots, forbidden empty state, search status chip, removed copy, subresource retry', () => {
+  it('reserves fixed alert/archive slots even when empty; showing alerts never replaces the slot node', () => {
+    const active = teamTender({ id: 'A1', title: '活跃商机' });
+    const { container, rerender } = render(<RadarList
+      items={[active]} filters={DEFAULT_FILTERS} setFilters={vi.fn()}
+      loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
+    />);
+    const slot = screen.getByTestId('radar-alert-slot');
+    expect(slot.getAttribute('data-empty')).toBe('true');
+    expect(slot.getAttribute('class')).toContain('radar-alert-slot');
+    rerender(<RadarList
+      items={[active]} filters={DEFAULT_FILTERS} setFilters={vi.fn()}
+      loading={false} error="同步失败" offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
+    />);
+    expect(container.querySelectorAll('.radar-alert-slot')).toHaveLength(1);
+    expect(screen.getByTestId('radar-alert-slot').getAttribute('data-empty')).toBe('false');
+    expect(screen.getByTestId('radar-error-card')).toBeTruthy();
+    cleanup();
+
+    const actions = detailActions();
+    const rendered = render(<RadarDetail
+      item={active} items={[active]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+    />);
+    const archiveSlot = screen.getByTestId('archive-slot');
+    expect(archiveSlot.getAttribute('data-empty')).toBe('true');
+    expect(screen.queryByTestId('archive-banner')).toBeNull();
+    const archived = archivedTender();
+    rendered.rerender(<RadarDetail
+      item={archived} items={[archived]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+    />);
+    expect(screen.getByTestId('archive-slot').getAttribute('data-empty')).toBe('false');
+    expect(screen.getByTestId('archive-banner')).toBeTruthy();
+  });
+
+  it('forbidden with no manual rows hides the generic empty state; manual rows stay visible', () => {
+    const { rerender } = render(<RadarList
+      items={[]} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false}
+      onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} forbidden
+    />);
+    expect(screen.getByTestId('radar-forbidden-card')).toBeTruthy();
+    expect(screen.queryByText('还没有商机')).toBeNull();
+    rerender(<RadarList
+      items={[privateItem()]} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false}
+      onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} forbidden
+    />);
+    expect(screen.getByText('本机手动商机')).toBeTruthy();
+  });
+
+  it('search mode hides local-only status chips (viewed/ignored) but keeps server status chips', () => {
+    const active = teamTender({ id: 'A1', title: '活跃商机' });
+    const { rerender } = render(<RadarList
+      items={[active]} filters={{ ...DEFAULT_FILTERS, q: '活跃', status: 'viewed' }} setFilters={vi.fn()}
+      loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
+      searchMode
+    />);
+    expect(screen.queryByTestId('radar-filter-chips')).toBeNull();
+    rerender(<RadarList
+      items={[active]} filters={{ ...DEFAULT_FILTERS, q: '活跃', status: 'following' }} setFilters={vi.fn()}
+      loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
+      searchMode
+    />);
+    expect(screen.getByTestId('radar-filter-chips').textContent).toContain('跟进中');
+  });
+
+  it('removed bar copy is reason-aware and archive list meta uses local calendar date', () => {
+    expect(removedBarTitle([{ id: 'a', reason: 'deleted' }])).toBe('有 1 条商机已删除或不可见');
+    expect(removedBarTitle([{ id: 'b', reason: 'band_reject' }])).toBe('有 1 条商机因匹配度已移出默认列表');
+    expect(removedBarTitle([{ id: 'c', reason: 'archived' }])).toBe('有 1 条商机已移入已归档');
+    expect(removedBarTitle([{ id: 'd', reason: 'deleted' }, { id: 'e', reason: 'band_reject' }])).toBe('有 2 条商机已删除或不可见');
+    const archived = archivedTender({ archivedAt: '2026-12-25T23:30:00-08:00' });
+    const meta = archiveListMeta(archived)!;
+    const local = new Date('2026-12-25T23:30:00-08:00');
+    const expected = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+    expect(meta).toContain(`归档于 ${expected}`);
+    expect(meta).not.toContain('归档于 2026-12-25');
+  });
+
+  it('timeline, cases and document failures each render an independent retry row that re-requests that sub-resource', async () => {
+    const item = teamTender({ id: 'T-SUB', title: '子资源重试' });
+    let timelineCalls = 0;
+    let casesCalls = 0;
+    let documentCalls = 0;
+    const actions = detailActions({
+      loadTimeline: vi.fn(async () => {
+        timelineCalls += 1;
+        if (timelineCalls === 1) throw new Error('时间线网络失败');
+        return [{ id: 'version-1', kind: 'published', occurredAt: '2026-12-24T00:00:00+08:00', title: '版本 v1' }];
+      }),
+      loadCases: vi.fn(async () => {
+        casesCalls += 1;
+        if (casesCalls === 1) throw new Error('同类案例网络失败');
+        return { items: [], total: 0 };
+      }),
+      loadOriginal: vi.fn(async () => {
+        documentCalls += 1;
+        if (documentCalls === 1) throw new Error('原文网络失败');
+        return { tenderId: item.id, pages: [] };
+      }),
+    });
+    const onError = vi.fn();
+    render(<RadarDetail
+      item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={onError} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+    />);
+    const timelineError = await screen.findByTestId('timeline-error-card');
+    expect(timelineError.textContent).toContain('时间线网络失败');
+    expect(onError).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('timeline-retry'));
+    await waitFor(() => expect(timelineCalls).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId('timeline-error-card')).toBeNull());
+
+    fireEvent.click(screen.getByRole('tab', { name: /相似案例/ }));
+    const casesError = await screen.findByTestId('cases-error-card');
+    expect(casesError.textContent).toContain('同类案例网络失败');
+    expect(onError).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('cases-retry'));
+    await waitFor(() => expect(casesCalls).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId('cases-error-card')).toBeNull());
+
+    fireEvent.click(screen.getByRole('tab', { name: /招标原文/ }));
+    const documentError = await screen.findByTestId('document-error-card');
+    expect(documentError.textContent).toContain('原文网络失败');
+    expect(onError).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('document-retry'));
+    await waitFor(() => expect(documentCalls).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId('document-error-card')).toBeNull());
+  });
 });
