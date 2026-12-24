@@ -311,6 +311,15 @@ describe('P1-0 ④ WriteGate collapses same-beat clicks to one actual request', 
     expect(gate.isActive('claim:T-1')).toBe(false);
   });
 
+  it('P1-0 ④ account switch clear() releases in-flight keys so the next account is not blocked by the old account gate', () => {
+    const gate = new WriteGate();
+    expect(gate.tryAcquire('claim:T-1')).toBe(true);
+    expect(gate.tryAcquire('claim:T-1')).toBe(false);
+    gate.clear();
+    expect(gate.isActive('claim:T-1')).toBe(false);
+    expect(gate.tryAcquire('claim:T-1')).toBe(true);
+  });
+
   it('P1-0 ④ gate wraps only the request function and rejects are not retried by the gate', async () => {
     const gate = new WriteGate();
     let calls = 0;

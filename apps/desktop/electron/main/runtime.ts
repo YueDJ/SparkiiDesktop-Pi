@@ -371,7 +371,9 @@ export async function assemble(opts: {
     const current = runtimeRef.current;
     if (!current) return { ok: false, failedCount: 1 };
     const principal = agentDataSessions.currentDesktop(current.subject.userId);
-    return radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
+    return tenderId === undefined
+      ? radarAttachments.clearAccountAttachments(accountKey, principal, reason)
+      : radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
   const platform = new PlatformSession({

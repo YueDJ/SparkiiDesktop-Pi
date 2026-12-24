@@ -9,6 +9,10 @@ import {
 } from '../model.js';
 
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
+/** True fixed slot heights (px): empty and non-empty slots have exactly the same height.
+ *  Taller alert content scrolls inside the slot instead of pushing the KPI/table down. */
+export const RADAR_ALERT_SLOT_HEIGHT = 76;
+export const RADAR_REMOVED_SLOT_HEIGHT = 60;
 export interface RadarFacets { categories: string[]; regions: string[] }
 export interface RadarCounts { total: number; strong: number; dueWithin7d: number; following: number }
 /** A tombstone shown in the removed bar/view (design §4.4). */
@@ -65,6 +69,17 @@ function removedStatusText(reason: string): string {
 function removedTitle(row: RemovedRow): string {
   const title = row.lastTitle?.trim();
   return title || `未知商机（${row.id.slice(0, 8)}）`;
+}
+/** Removed-bar copy groups by reason so band_reject/archived are not mislabeled as deleted. */
+export function removedBarTitle(rows: RemovedRow[]): string {
+  const count = rows.length;
+  const reasons = new Set(rows.map((row) => row.reason));
+  const only = (...allowed: string[]) => reasons.size > 0 && [...reasons].every((reason) => allowed.includes(reason));
+  if (only('band_reject')) return `有 ${count} 条商机因匹配度已移出默认列表`;
+  if (only('archived')) return `有 ${count} 条商机已移入已归档`;
+  if (only('unarchived')) return `有 ${count} 条商机已恢复活跃`;
+  if (only('band_reject', 'archived', 'unarchived')) return `有 ${count} 条商机已移出当前视图`;
+  return `有 ${count} 条商机已删除或不可见`;
 }
 
 function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed, lifecycleEnabled = true }: {
@@ -204,7 +219,7 @@ export function RadarList({
   if (filters.category !== 'all') activeFilters.push({ key: 'category', label: `品类：${filters.category}`, clear: () => patch({ category: 'all' }) });
   if (filters.region !== 'all') activeFilters.push({ key: 'region', label: `地区：${filters.region}`, clear: () => patch({ region: 'all' }) });
   if (!searchMode && filters.band !== 'all') activeFilters.push({ key: 'band', label: bandLabel(filters.band) ?? '未知档位', clear: () => patch({ band: 'all' }) });
-  if (filters.status !== 'all') activeFilters.push({ key: 'status', label: statusNames[filters.status] ?? filters.status, clear: () => patch({ status: 'all' }) });
+  if (filters.status !== 'all' && !(searchMode && LOCAL_ONLY_STATUSES.includes(filters.status as FilterStatus))) activeFilters.push({ key: 'status', label: statusNames[filters.status] ?? filters.status, clear: () => patch({ status: 'all' }) });
   if (!searchMode && filters.urgent) activeFilters.push({ key: 'urgent', label: '仅紧急', clear: () => patch({ urgent: false }) });
   if (filters.hasDetail) activeFilters.push({ key: 'hasDetail', label: '已有详评', clear: () => patch({ hasDetail: false }) });
   const reset = () => setFilters({
@@ -227,32 +242,36 @@ export function RadarList({
       text={offline ? (items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机') : ''}
       action={offline ? <button type="button" className="btn small" onClick={onRefresh}>重试</button> : undefined}
     />
-    {forbidden ? <div role="alert" className="radar-forbidden-slot" data-testid="radar-forbidden-card"><DecisionCard
-      tone="error"
-      testId="radar-forbidden-decision"
-      title="当前账号无权查看团队商机"
-      detail="你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。"
-      actions={<button type="button" className="btn small primary" data-testid="radar-forbidden-recheck" onClick={onRecheck ?? onRefresh}>重新检查</button>}
-    /></div> : error ? <div role="alert"><DecisionCard
-      tone="error"
-      testId="radar-error-card"
-      title="读取失败"
-      detail={error}
-      actions={<>
-        <button type="button" className="btn small" onClick={onRefresh}>重试</button>
-        <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
-      </>}
-    /></div> : null}
-    {pendingRemoved.length > 0 ? <DecisionCard
-      tone="info"
-      testId="removed-bar"
-      title={`有 ${pendingRemoved.length} 条商机已删除或不可见`}
-      actions={<>
-        <button type="button" className="btn small" data-testid="removed-view-open" onClick={() => setRemovedOpen(true)}>查看</button>
-        <button type="button" className="btn small ghost" data-testid="removed-ack" onClick={() => onAcknowledgeRemoved?.()}>关闭</button>
-      </>}
-    /> : null}
-    {searchMode ? <div className="state-banner offline" data-testid="search-mode-note" role="status">搜索显示平台商机；本机手动商机请清除搜索后查看</div> : null}
+    <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty={!forbidden && !error ? 'true' : 'false'} style={{ height: RADAR_ALERT_SLOT_HEIGHT }}>
+      {forbidden ? <div role="alert" className="radar-forbidden-slot" data-testid="radar-forbidden-card"><DecisionCard
+        tone="error"
+        testId="radar-forbidden-decision"
+        title="当前账号无权查看团队商机"
+        detail="你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。"
+        actions={<button type="button" className="btn small primary" data-testid="radar-forbidden-recheck" onClick={onRecheck ?? onRefresh}>重新检查</button>}
+      /></div> : error ? <div role="alert"><DecisionCard
+        tone="error"
+        testId="radar-error-card"
+        title="读取失败"
+        detail={error}
+        actions={<>
+          <button type="button" className="btn small" onClick={onRefresh}>重试</button>
+          <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
+        </>}
+      /></div> : null}
+    </div>
+    <div className="radar-removed-slot" data-testid="radar-removed-slot" data-empty={pendingRemoved.length === 0 ? 'true' : 'false'} style={{ height: RADAR_REMOVED_SLOT_HEIGHT }}>
+      {pendingRemoved.length > 0 ? <DecisionCard
+        tone="info"
+        testId="removed-bar"
+        title={removedBarTitle(pendingRemoved)}
+        actions={<>
+          <button type="button" className="btn small" data-testid="removed-view-open" onClick={() => setRemovedOpen(true)}>查看</button>
+          <button type="button" className="btn small ghost" data-testid="removed-ack" onClick={() => onAcknowledgeRemoved?.()}>关闭</button>
+        </>}
+      /> : null}
+    </div>
+    <StatusSlot testId="search-mode-note" tone="info" text={searchMode ? '搜索显示平台商机；本机手动商机请清除搜索后查看' : ''} />
     {!searchMode ? <section className="kpi-grid" aria-label="商机概览">
       <button className="kpi-card card" onClick={reset}><span className="kpi-label">{hasMore ? '已加载商机' : '全部商机'}</span><strong>{kpis.total}</strong><small>{hasMore ? '继续滚动加载更多' : '当前可见范围'}</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'strong', status: 'all', urgent: false, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot green" />强匹配</span><strong>{kpis.strong}</strong><small>匹配度 ≥ 80</small></button>
@@ -343,7 +362,7 @@ export function RadarList({
           <span className="badge outline">{removedReasonLabel(row.reason)}</span>
           <span className="muted">{row.removedAt ? formatWhen(new Date(row.removedAt).toISOString()) : '时间未知'}</span>
         </div>)}</div> : <div className="empty-state"><h3>没有已移除的商机</h3></div>}
-      </section> : loading ? <div className="empty-state" role="status"><span className="spinner" />{searchMode ? '正在搜索…' : '正在加载商机…'}</div> : archivedEmpty ? <div className="empty-state" data-testid="archived-empty">
+      </section> : loading ? <div className="empty-state" role="status"><span className="spinner" />{searchMode ? '正在搜索…' : '正在加载商机…'}</div> : forbidden && items.length === 0 ? null : archivedEmpty ? <div className="empty-state" data-testid="archived-empty">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
         <h3>还没有归档商机</h3>
         <p className="empty-hint">商机截止 7 天后会自动归到这里，仍可查看详情和附件。</p>
