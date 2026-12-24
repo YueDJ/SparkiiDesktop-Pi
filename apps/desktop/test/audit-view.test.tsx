@@ -30,13 +30,11 @@ function withAgent(row: AuditQueryRow): AuditQueryRow {
   return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
 }
 
-/** 与主进程同一条路径：无分页导出响应按完整筛选返回 raw 行（不带派生 agent 字段）。 */
+/** 无分页导出请求故意返回未过滤且带派生 agent 字段的完整 raw 行，强制 AuditView 自己过滤/剥离。 */
 function pagedApi(rows: AuditQueryRow[]) {
   const queryAudit = vi.fn(async (filter: AuditQueryFilter) => {
     const attributed = rows.map(withAgent);
-    if (filter.limit === undefined && filter.cursor === undefined) {
-      return filterAuditRows(attributed, filter).map(({ agentId: _agentId, agentName: _agentName, ...rest }) => rest);
-    }
+    if (filter.limit === undefined && filter.cursor === undefined) return attributed;
     return buildAuditPage(attributed, filter);
   });
   return { queryAudit } as any;
@@ -260,5 +258,41 @@ describe('AuditView export filtering', () => {
     expect(JSON.parse(lines[0])).toMatchObject({ action: 'report.export.two', decision: 'denied' });
     expect(onExport.mock.calls[0][0]).not.toContain('tool.read.doc-a');
     expect(onExport.mock.calls[0][0]).not.toContain('report.export.one');
+    expect(onExport.mock.calls[0][0]).not.toContain('agentId');
+    expect(onExport.mock.calls[0][0]).not.toContain('agentName');
+  });
+
+  it('filters and strips derived agent fields when export receives an AuditPage-shaped response', async () => {
+    const api = {
+      queryAudit: vi.fn(async (filter: AuditQueryFilter) => {
+        if (filter.limit === undefined && filter.cursor === undefined) {
+          return {
+            rows: MIXED.map(withAgent),
+            nextCursor: null,
+            hasMore: false,
+            total: MIXED.length,
+            facets: { agents: [], eventTypes: [], results: [] },
+            attributionAvailable: true,
+          };
+        }
+        return buildAuditPage(MIXED.map(withAgent), filter);
+      }),
+    } as any;
+    const onExport = vi.fn();
+    render(<AuditView api={api} onExport={onExport} />);
+    await screen.findByText('tool.read.doc-a');
+    fireEvent.click(screen.getByLabelText('智能体'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /合同审核/ }));
+    fireEvent.click(screen.getByLabelText('结果'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '未执行' }));
+    await screen.findByText('report.export.two');
+    fireEvent.click(screen.getByText('导出'));
+    await waitFor(() => expect(onExport).toHaveBeenCalled());
+    const jsonl = onExport.mock.calls[0][0] as string;
+    const lines = jsonl.split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0])).toMatchObject({ action: 'report.export.two', decision: 'denied' });
+    expect(jsonl).not.toContain('agentId');
+    expect(jsonl).not.toContain('agentName');
   });
 });
