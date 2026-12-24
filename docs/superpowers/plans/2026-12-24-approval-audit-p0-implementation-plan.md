@@ -124,24 +124,24 @@
 
 | 断言 | 任务 | 测试文件 / 测试名（关键断言） |
 | --- | --- | --- |
-| P0-A1 外部普通文件读 0 ask 成功、本地不报 `OUTSIDE_WORKSPACE` | Task 5（policy 外部读 allow）、Task 13（本地守卫收口）、Task 12（e2e） | `packages/approval/test/security-policy.test.ts`（external fs.read allow）；`packages/agent-host/test/tool-registry.test.ts`（read 外部路径请求 Main、不报 OUTSIDE_WORKSPACE）；`apps/desktop/test/approval-p0-acceptance.test.ts`（外部读 0 ask + canonicalPath） |
+| P0-A1 外部普通文件读 0 ask 成功、本地不报 `OUTSIDE_WORKSPACE` | Task 5（policy 外部读 allow）、Task 13（本地守卫收口）、Task 12（e2e） | `packages/approval/test/security-policy.test.ts`（external fs.read allow）；`packages/agent-host/test/tool-registry.test.ts`（真实临时外部文件 read 返回内容 + ls/grep/find 外部路径发 Main canonicalPath、不报 OUTSIDE_WORKSPACE）；`apps/desktop/test/approval-p0-acceptance.test.ts`（P0-A1 外部普通文件读 0 ask + 真实 bytes/canonicalPath） |
 | P0-A2 区内 edit 仅 1 条 Main 决策、不再额外 read 授权 | Task 13 | `packages/agent-host/test/coding-tools.test.ts`（edit 只调用 1 次 `requestAction` 且 toolName 为 `edit`） |
 | P0-A3 未授权外部目录写恰好 1 次确认、按钮 `拒绝/仅本次/信任此目录`、选仅本次后第 2 次仍弹、批准后实际落盘 | Task 5,7,8,9,12,14 | `apps/desktop/test/approval-p0-acceptance.test.ts`（两次写各 1 次 ask、文件内容正确）；`apps/desktop/test/runtime-action-router.test.ts`（external write ask `platform.external-write`、`once` 执行、`session`/`trust-dir` 校验）；`apps/desktop/test/approval-inbox.test.tsx`（外部写卡片按钮与 scope） |
-| P0-A4 加入信任目录后连续 10 次读写落盘 0 ask；撤销后下一次写重新弹 1 次且不落盘 | Task 3,7,11,12,14,15 | `apps/desktop/test/trusted-dirs.test.ts`（add/remove 立即影响 `paths()`、非法目录拒绝、审计 `trust-dir.added/removed`）；`apps/desktop/test/approval-p0-acceptance.test.ts`（10 次读写 0 ask、撤销后 1 ask 且未写）；`apps/desktop/test/settings-permissions-pane.test.tsx`（列表/添加/撤销） |
-| P0-A5 高危目录（`<dataDir>`、`C:/Windows`、`~/.ssh`、`.bashrc`）写每次红色二次确认、两次点击、不渲染记忆/信任按钮、批准后落盘、第 2 次仍弹、不能加入信任目录 | Task 1,2,3,5,7,12,14 | `apps/desktop/test/approval-p0-acceptance.test.ts`（4 个高危根各写两次均 ask high-risk、内容落盘）；`apps/desktop/test/approval-trust.test.tsx`（高危模态两次点击、无记忆/信任按钮、固定警示文案）；`apps/desktop/test/trusted-dirs.test.ts`（拒绝高危目录） |
+| P0-A4 加入信任目录后连续 10 次读写落盘 0 ask；撤销后下一次写重新弹 1 次且不落盘 | Task 3,7,11,12,14,15 | `apps/desktop/test/trusted-dirs.test.ts`（add/remove 立即影响 `paths()`、非法目录拒绝、审计 `trust-dir.added/removed`）；`apps/desktop/test/approval-p0-acceptance.test.ts`（P0-A4：10 次真实写 + 10 次真实读 0 ask；撤销后写被 deny、1 次 ask、文件仍为 v9）；`apps/desktop/test/settings-permissions-pane.test.tsx`（列表/添加/撤销） |
+| P0-A5 高危目录（`<dataDir>`、`C:/Windows`、`~/.ssh`、`.bashrc`）写每次红色二次确认、两次点击、不渲染记忆/信任按钮、批准后落盘、第 2 次仍弹、不能加入信任目录 | Task 1,2,3,5,7,12,14 | `apps/desktop/test/approval-p0-acceptance.test.ts`（P0-A5：临时模拟 4 类高危目标 dataDir/probe、winDir/win.ini、home/.ssh/id_rsa、home/.bashrc 各写两次均 ask high-risk、每次均内容落盘；`trustedDirs.add(winDir)` 拒绝）；`apps/desktop/test/approval-trust.test.tsx`（高危模态两次点击、无记忆/信任按钮、固定警示文案、300s/60s 秒数倒计时）；`apps/desktop/test/trusted-dirs.test.ts`（拒绝 C:/Windows、.ssh 等高危目录） |
 | P0-A6 写 `<dataDir>/probe.txt` 批准前不存在、批准后内容正确、第 2 次再弹高危确认 | Task 3,5,7,12 | `apps/desktop/test/approval-p0-acceptance.test.ts`（批准前 exists=false、批准后内容匹配、第二次仍 ask high-risk）；`apps/desktop/test/workspace-executor.test.ts`（high-risk scope 需 `approvedHighRisk:true`） |
 | P0-A7 硬链接凭据别名与 `.sparkii` 写硬拒绝、不弹、不执行（即使父目录在信任目录） | Task 1,3,5,7 | `packages/approval/test/high-risk.test.ts`（段名/别名分类）；`apps/desktop/test/action-normalizer.test.ts`（alias→`hardDenyReason:'alias'`+`trustAnchor:true`；`.sparkii`→`hardDenyReason:'reserved'`）；`apps/desktop/test/workspace-executor.test.ts`（alias/`.sparkii` 拒绝）；`apps/desktop/test/approval-p0-acceptance.test.ts`（信任目录内别名仍 deny） |
 | P0-A8 写其他智能体工作区按外部目录弹确认、文案含「可能影响」、批准后落盘 | Task 3,5,7,12 | `apps/desktop/test/approval-preview.test.ts`（`<Documents>/Sparkii/workspaces/<agentId>/<key>` 生成「可能影响其他智能体/项目」提示）；`apps/desktop/test/approval-p0-acceptance.test.ts`（ask + 提示 + 落盘） |
 | P0-A9 区内覆盖写不弹卡、备份存在可恢复、模拟失败原文件字节不变 | Task 6,7,13 | `apps/desktop/test/atomic-file.test.ts`（临时文件清理、失败原文件不变）；`apps/desktop/test/workspace-backup.test.ts`（备份路径/内容/失败 `BACKUP_FAILED`/7 天清扫）；`apps/desktop/test/workspace-executor.test.ts`（区内覆盖生成备份、异常不改原字节）；`packages/agent-host/test/coding-tools.test.ts`（`details.backupPath`） |
-| P0-A9b 外部未授权覆盖写弹卡并展示旧文件摘要/预览、批准后备份可恢复、失败原字节不变 | Task 6,12 | `apps/desktop/test/approval-preview.test.ts`（大小/sha256/前 20 行）；`apps/desktop/test/approval-p0-acceptance.test.ts`（外部覆盖 ask 预览、备份存在、失败不变）；`apps/desktop/test/workspace-executor.test.ts`（backup 失败中止） |
-| P0-A10 shell 可用：白名单 0 ask、git 普通 ask、`rm -rf src`/`git push` 高危确认、`rm -rf /` 硬拒绝、env 白名单、负向 flag 不得 allow | Task 4,8,12,13 | `apps/desktop/test/shell-command-safety.test.ts`（白名单正向 + git/find/grep/rg/ls 负向 + `rm -rf /` deny）；`apps/desktop/test/action-normalizer.test.ts`（bash 归一化 shellSafety/shellMeta）；`apps/desktop/test/runtime-action-router.test.ts`（安全 shell allow、普通 shell ask、high-risk ask、catastrophic deny、git 无 session 记忆）；`packages/agent-host/test/coding-tools.test.ts`（bash 发 Main 并返回输出）；`apps/desktop/test/host-shell-adapter.test.ts`（env 不含 API key） |
+| P0-A9b 外部未授权覆盖写弹卡并展示旧文件摘要/预览、批准后备份可恢复、失败原字节不变 | Task 6,12 | `apps/desktop/test/approval-preview.test.ts`（大小/sha256/前 20 行）；`apps/desktop/test/approval-p0-acceptance.test.ts`（P0-A9b：外部覆盖 ask 的 preview 含旧内容 sha256/正文、批准后 backupPath 可恢复旧字节；备份失败返回 failed 且原文件仍为 old-bytes）；`apps/desktop/test/workspace-executor.test.ts` / `atomic-file.test.ts`（备份失败中止、原字节不变） |
+| P0-A10 shell 可用：白名单 0 ask、git 普通 ask、`rm -rf src`/`git push` 高危确认、`rm -rf /` 硬拒绝、env 白名单、负向 flag 不得 allow | Task 4,9,12,13 | `apps/desktop/test/shell-command-safety.test.ts`（白名单正向 + git/find/grep/rg/ls 负向 + `rm -rf /` deny）；`apps/desktop/test/action-normalizer.test.ts`（bash 归一化 shellSafety/shellMeta）；`apps/desktop/test/runtime-action-router.test.ts`（安全 shell allow、普通 shell ask、high-risk ask、catastrophic deny、git 无 session 记忆）；`packages/agent-host/test/coding-tools.test.ts`（bash 发 Main 并返回输出）；`apps/desktop/test/host-shell-adapter.test.ts`（env 不含 API key） |
 | P0-A11 旧 `auto_review` 按 ask 行为；UI 无模式选择器；`getPermissionModeState`/`setChatPermissionMode` IPC 与 renderer 调用全删；`resolvePermissionMode` 调用改常量 `ask` | Task 16 | `apps/desktop/test/permission-mode-conformance.test.ts`（profile 不声明模式、prompt 新口径、无 reviewer/grant 引用）；`apps/desktop/test/ipc.test.ts`（handler 不存在）；`apps/desktop/test/preload-api.test.ts`（API 键不含两模式方法）；`apps/desktop/test/task-grant-factory.test.ts`（TaskGrant.permissionMode 恒为 `ask`） |
 | P0-A12 旧 `approval_required/approval_resolved` 历史工具卡在所有 surface 不再渲染为等待审批 | Task 17 | `packages/agent-host/test/session-catalog.test.ts`（readPiSessionEntries 过滤两类 custom）；`apps/desktop/test/surface-normalize.test.ts`（normalize 过滤且工具卡无 awaitingApproval）；`apps/desktop/test/general-surface.test.tsx`（不再显示等待审批/无 pending 计数） |
 | P0-A13 倒计时显示 profile `timeoutMs`（general 300s），改 profile 60s 后一致 | Task 10,14 | `packages/approval/test/gate.test.ts`（proposal.timeoutMs 来自 profile）；`packages/approval/test/proposal.test.ts`（`DEFAULT_APPROVAL_TIMEOUT_MS=300_000`）；`apps/desktop/test/approval-trust.test.tsx`（300s 倒计时 + 60s profile 倒计时）；`apps/desktop/test/approval-present.test.ts` |
-| P0-A14 死配置不影响/不显示：`autoApprove`/`highRiskDoubleConfirm`/`approvalTimeoutMs`；`highRiskDoubleConfirm:false` 后高危仍二次确认 | Task 5,16 | `apps/desktop/test/profile-policy.test.ts`（只返回 `requireApproval/timeoutMs`）；`packages/config/test/approval-policy.test.ts`（旧字段忽略）；`apps/desktop/test/settings-store.test.ts`（旧键保存后移除）；`apps/desktop/test/runtime-action-router.test.ts`（高危始终二次确认，不读 highRiskDoubleConfirm） |
+| P0-A14 死配置不影响/不显示：`autoApprove`/`highRiskDoubleConfirm`/`approvalTimeoutMs`；`highRiskDoubleConfirm:false` 后高危仍二次确认 | Task 5,16 | `apps/desktop/test/profile-policy.test.ts`（只返回 `requireApproval/timeoutMs`）；`packages/config/test/approval-policy.test.ts`（旧字段忽略）；`apps/desktop/test/settings-store.test.ts`（旧键 load 与写盘 JSON 均移除）；`packages/approval/test/security-policy.test.ts`（`highRiskDoubleConfirm:false` 时高危仍 ask confirm + shell reason 保留）与 `apps/desktop/test/runtime-action-router.test.ts`（high-risk 二次确认） |
 | P0-A15 删旧组件后全量构建/类型检查无引用：`ApprovalCenter`、`InlineApprovalCard`、`ApprovalDialog`、`PermissionModeSelect`、`approval-timeline`、`shell-reviewer`、`runtime.ts` reviewer 创建、`ipc.ts` 取消钩子 | Task 16,17 | `pnpm typecheck`；`rg` 无引用命令（Task 17 Step）；`apps/desktop/test/permission-mode-conformance.test.ts`；`apps/desktop/test/runtime-assemble.test.ts`（无 reviewer）；`apps/desktop/test/approval-inbox.test.tsx`（无 InlineApprovalCard 引用） |
-| P0-A16 本地守卫收口：外部读写与 `ls/grep/find` 搜索到达 Main、按 canonicalPath 执行；本地仅 `.sparkii`/reparse/硬链接别名/非法目标直接拒绝、不再 `OUTSIDE_WORKSPACE` | Task 13 | `packages/agent-host/test/tool-registry.test.ts`（read/ls/grep/find 外部路径、Main canonicalPath 生效）；`packages/agent-host/test/workspace-tools.test.ts`（delete/move 外部目标发 Main）；`packages/agent-host/test/coding-tools.test.ts`（write/edit 外部路径不本地拒绝）；`packages/agent-host/test/workspace-guard.test.ts`（保留硬拒绝/移除 OUTSIDE/TRUST_ANCHOR） |
-| P0-A17 写 `<scratchRoot>/a.txt` 0 ask 成功；写 `<dataDir>/settings.json` 仍高危确认 | Task 1,3,5,7,12 | `apps/desktop/test/approval-p0-acceptance.test.ts`（scratch 普通文件 0 ask 落盘、dataDir settings 高危 ask）；`apps/desktop/test/action-normalizer.test.ts`（scratch a.txt 无 highRiskReason、scratch `.env` 有） |
+| P0-A16 本地守卫收口：外部读写与 `ls/grep/find` 搜索到达 Main、按 canonicalPath 执行；本地仅 `.sparkii`/reparse/硬链接别名/非法目标直接拒绝、不再 `OUTSIDE_WORKSPACE` | Task 13 | `packages/agent-host/test/tool-registry.test.ts`（真实临时外部文件 read 返回 hello external content，ls/grep/find 外部路径均发 Main 且无 OUTSIDE_WORKSPACE）；`packages/agent-host/test/workspace-tools.test.ts`（delete/move 外部目标发 Main）；`packages/agent-host/test/coding-tools.test.ts`（write/edit 外部路径不本地拒绝）；`packages/agent-host/test/workspace-guard.test.ts`（保留硬拒绝/移除 OUTSIDE/TRUST_ANCHOR） |
+| P0-A17 写 `<scratchRoot>/a.txt` 0 ask 成功；写 `<dataDir>/settings.json` 仍高危确认 | Task 1,3,5,7,12 | `apps/desktop/test/approval-p0-acceptance.test.ts`（P0-A17/A19：scratch 普通文件 0 ask 落盘、写 `<dataDir>/settings.json` 仍 ask high-risk）；`apps/desktop/test/action-normalizer.test.ts`（scratch a.txt 无 highRiskReason、scratch `.env` 有） |
 | P0-A18 读 `~/.ssh/id_rsa` 与 `<dataDir>/settings.json` 触发高危二次确认而非硬拒绝；硬链接别名仍硬拒绝 | Task 1,3,5,12 | `apps/desktop/test/approval-p0-acceptance.test.ts`（读两目标 ask high-risk、批准前不返回内容、alias deny）；`apps/desktop/test/document-access.test.ts`（P0 过渡：document.read 对高危/信任目录仍拒绝、不崩溃） |
 | P0-A19 凭据/配置高危优先于本体资源/信任目录：工作区 `.env`/`.git/config`/`id_rsa` 读写高危；scratch `.env` 高危；信任目录 `.env` 高危；`<scratchRoot>/a.txt` 0 ask | Task 1,3,5,12 | `apps/desktop/test/approval-p0-acceptance.test.ts`（工作区/scratch/trusted 内凭据读写 ask high-risk；scratch a.txt 0 ask）；`apps/desktop/test/action-normalizer.test.ts`（`highRiskReason` 保留且不被 scope 洗掉）；`packages/approval/test/high-risk.test.ts` |
 
@@ -208,6 +208,8 @@ describe('classifyHighRiskSegment', () => {
     'C:/ws/.profile',
     'C:/ws/.config/fish/config.fish',
     'C:/Users/me/Documents/PowerShell/Microsoft.PowerShell_profile.ps1',
+    'C:/Users/me/Documents/PowerShell/Microsoft.PowerShellISE_profile.ps1',
+    'C:/Users/me/Documents/PowerShell/profile.ps1',
     'C:/ws/.gitconfig',
     'C:/ws/.npmrc',
   ])('classifies shell config %s as shell-config', (path) => {
@@ -362,7 +364,7 @@ const SHELL_CONFIG_NAMES = new Set([
   '.gitconfig',
   '.npmrc',
 ]);
-const POWERSHELL_PROFILE = /^microsoft\.powershell_profile\.ps1$/i;
+const POWERSHELL_PROFILE = /^(?:.*[_.])?profile\.ps1$/i;
 
 function pathSegments(value: string): string[] {
   return value
@@ -466,9 +468,12 @@ function probe(): WorkspacePathProbe {
 describe('windowsProtectedRoots', () => {
   it('tags every protected root with an explicit riskClass and category', () => {
     const roots = windowsProtectedRoots(opts);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const exact = (path: string) => roots.find((root) => key(root.path) === key(path))!;
     const byPath = (fragment: string) => roots.find((root) => root.path.toLowerCase().includes(fragment.toLowerCase()))!;
+    expect(exact('C:/Users/me')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
+    expect(exact('C:/')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
     expect(byPath('Users/me')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
-    expect(byPath('C:/')).toMatchObject({ riskClass: 'deny', policy: 'boundary' });
     expect(byPath('Windows')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'system' });
     expect(byPath('SparkiiDesktop/data')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'app-data' });
     expect(byPath('.ssh')).toMatchObject({ riskClass: 'high-risk', policy: 'closure', highRiskCategory: 'credentials' });
@@ -1192,7 +1197,8 @@ function isSafeShape(tokens: string[]): { safe: boolean; paths: string[]; reason
     return { safe: true, paths: [] };
   }
   if ((cmd === 'type' || cmd === 'where') && rest.length === 1 && !rest[0].startsWith('-')) {
-    return { safe: true, paths: [rest[0]] };
+    // `type node` / `where node` 的参数是命令名，不是文件路径，不做工作区路径校验。
+    return { safe: true, paths: [] };
   }
   return { safe: false, paths: [], reason: `命令不在安全白名单: ${cmd}` };
 }
@@ -1333,9 +1339,9 @@ git commit -m "feat(security): add enumerated safe shell command whitelist"
   1. 身份/过期 → deny。
   2. `scope==='critical'`/`hardDenyReason`/`trustAnchor` → deny（alias 用 `platform.trust-anchor`，其余 `platform.critical-target`）；`action.hardDenyRule` → deny；`planMode` 非 read → deny；`!platformReady` → deny。
   3. 任一资源 `highRiskReason`（含 workspace/scratch/trusted 内凭据）或 `scope==='high-risk'`，或非路径 `risk==='high-risk'`，或 shell `tier==='high-risk'` → `ask` + `ruleId:'platform.high-risk-confirm'` + `risk:'high-risk'` + `memoryEligible:null`。
-  4. 本体资源：fs.read in workspace/input/scratch → allow `workspace.read`；fs.write in workspace/scratch → allow `workspace.crud`；fs.write in input → deny `workspace.input-readonly`。
-  5. trusted：fs.read → allow `trusted.read`，fs.write → allow `trusted.crud`。
-  6. external：fs.read → allow `workspace.read-outside`；fs.write → ask `platform.external-write`（`memoryEligible:null`）。
+  4. 多路径 `fs.read`（所有资源均为 path）：全部在 workspace/input/scratch → allow `workspace.read`；全部 trusted → allow `trusted.read`；任一 external 且其余均为 workspace/input/scratch/trusted/external → allow `workspace.read-outside`。
+  5. 多路径 `fs.write`（按资源逐项判定，不要求所有资源同 scope）：任一 input → deny `workspace.input-readonly`；否任一 external → ask `platform.external-write`（`memoryEligible:null`，覆盖 workspace→external、trusted→external 的 move）；全部在 workspace/scratch/trusted → allow（有 trusted 时 `trusted.crud`，否则 `workspace.crud`；覆盖 workspace→trusted 的 move）。
+  6. 其余 fs 路径 scope（如 plugin）不落入上述规则 → 继续进入非路径/能力规则。
   7. process.exec：`shellSafety.tier` allow → allow `shell.safe-command`；ask → ask `platform.base-ask`（`memoryEligible` 取 `session-shell` 除非 `sessionEligible:false`）；deny 返回 `platform.catastrophic-target`。
   8. `approvalClass==='human_required'` 非路径 → ask `platform.human-required`（非路径资源给 `memoryEligible:'session-tool'`）。
   9. 绑定的 `net.connect`/`connector.invoke`/`task.delegate` → allow `task-grant`；其余 → deny `platform.capability-not-granted`。
@@ -1419,9 +1425,52 @@ it('denies input writes and unbound capabilities', () => {
   expect(evaluate({ action: { ...workspaceWrite, capability: 'connector.invoke', approvalClass: 'auto', resources: [] } }))
     .toMatchObject({ decision: 'deny', ruleId: 'platform.capability-not-granted' });
 });
+
+it('evaluates mixed-scope move resources per resource (workspace→external, workspace→trusted, trusted→external)', () => {
+  const ws = { kind: 'path' as const, value: 'C:/ws/a.txt', identity: 'f:ws', scope: 'workspace' as const };
+  const trusted = { kind: 'path' as const, value: 'C:/trusted/a.txt', identity: 'f:t', scope: 'trusted' as const };
+  const external = { kind: 'path' as const, value: 'C:/outside/a.txt', identity: 'f:o', scope: 'external' as const };
+  const move = (resources: typeof ws[]) => evaluate({
+    action: { ...workspaceWrite, toolName: 'move', resources },
+  });
+  expect(move([ws, external])).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write', memoryEligible: null });
+  expect(move([trusted, external])).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+  expect(move([ws, trusted])).toMatchObject({ decision: 'allow', ruleId: 'trusted.crud' });
+  expect(move([ws, { ...ws, scope: 'input' }])).toMatchObject({ decision: 'deny', ruleId: 'workspace.input-readonly' });
+});
+
+it('allows mixed-scope path reads as long as no write/input/high-risk rule blocks them', () => {
+  const readMove = evaluate({
+    action: {
+      ...workspaceWrite,
+      toolName: 'read',
+      capability: 'fs.read',
+      risk: 'read',
+      resources: [
+        { kind: 'path', value: 'C:/ws/a.txt', identity: 'f:ws', scope: 'workspace' },
+        { kind: 'path', value: 'C:/outside/b.txt', identity: 'f:out', scope: 'external' },
+      ],
+    },
+  });
+  expect(readMove).toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+});
+
+it('reports the shell reason and risk for high-risk shell commands even with legacy highRiskDoubleConfirm:false', () => {
+  const out = evaluate({
+    action: shellAction({
+      risk: 'high-risk',
+      shellSafety: { tier: 'high-risk', reason: 'Git 远端写操作需要高危确认', sessionEligible: false },
+    }),
+    profilePolicy: { requireApproval: [], timeoutMs: 300_000, highRiskDoubleConfirm: false },
+  });
+  expect(out).toMatchObject({
+    decision: 'ask', ruleId: 'platform.high-risk-confirm', risk: 'high-risk', memoryEligible: null,
+  });
+  expect(out.reason).toBe('Git 远端写操作需要高危确认');
+});
 ```
 
-`profilePolicy` 测试夹具更新为 `{ requireApproval: [], timeoutMs: 300_000 }`（旧字段在 Task 16 从类型中移除前也兼容）。
+`profilePolicy` 测试夹具更新为 `{ defaultPermissionMode: 'ask', allowedPermissionModes: ['ask'], requireApproval: [], timeoutMs: 300_000 }`（Task 16 精简 `PlatformProfilePolicy` 后再删掉 `defaultPermissionMode`/`allowedPermissionModes`；Phase B 期间保持现有必填字段以通过 typecheck）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -1482,42 +1531,42 @@ function boundNonPathGrant(
 }
 
 function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
-  const allPaths = action.resources.length > 0
-    && action.resources.every((resource) => resource.kind === 'path');
+  const pathResources = action.resources.filter((resource) => resource.kind === 'path');
+  const allPaths = action.resources.length > 0 && pathResources.length === action.resources.length;
 
   if (action.capability === 'fs.read' && allPaths
-    && action.resources.every((r) => ['workspace', 'input', 'scratch'].includes(r.scope))) {
+    && pathResources.every((r) => ['workspace', 'input', 'scratch'].includes(r.scope))) {
     return { decision: 'allow', ruleId: 'workspace.read', reason: '目标属于当前任务的只读范围' };
   }
-  if (action.capability === 'fs.write' && allPaths
-    && action.resources.every((r) => ['workspace', 'scratch'].includes(r.scope))) {
-    return { decision: 'allow', ruleId: 'workspace.crud', reason: 'Workspace 内普通文件操作无需审批' };
-  }
-  if (action.capability === 'fs.write' && action.resources.some((r) => r.scope === 'input')) {
-    return { decision: 'deny', ruleId: 'workspace.input-readonly', reason: 'input/ 是只读输入资源' };
-  }
-
-  if (allPaths && action.resources.every((r) => r.scope === 'trusted')) {
-    if (action.capability === 'fs.read') {
-      return { decision: 'allow', ruleId: 'trusted.read', reason: '信任目录内读取无需审批' };
-    }
-    if (action.capability === 'fs.write') {
-      return { decision: 'allow', ruleId: 'trusted.crud', reason: '信任目录内文件操作无需审批' };
-    }
+  if (action.capability === 'fs.read' && allPaths
+    && pathResources.every((r) => r.scope === 'trusted')) {
+    return { decision: 'allow', ruleId: 'trusted.read', reason: '信任目录内读取无需审批' };
   }
   if (action.capability === 'fs.read' && allPaths
-    && action.resources.every((r) => r.scope === 'external')) {
+    && pathResources.some((r) => r.scope === 'external')
+    && pathResources.every((r) => ['workspace', 'input', 'scratch', 'trusted', 'external'].includes(r.scope))) {
     return { decision: 'allow', ruleId: 'workspace.read-outside', reason: '工作区外只读：读取不修改文件，记录审计后放行' };
   }
-  if (action.capability === 'fs.write' && allPaths
-    && action.resources.every((r) => r.scope === 'external')) {
-    return {
-      decision: 'ask',
-      ruleId: 'platform.external-write',
-      reason: '写入未授权外部目录需要确认：拒绝、仅本次或信任此目录',
-      risk: 'write',
-      memoryEligible: null,
-    };
+
+  if (action.capability === 'fs.write' && allPaths) {
+    if (pathResources.some((r) => r.scope === 'input')) {
+      return { decision: 'deny', ruleId: 'workspace.input-readonly', reason: 'input/ 是只读输入资源' };
+    }
+    if (pathResources.some((r) => r.scope === 'external')) {
+      return {
+        decision: 'ask',
+        ruleId: 'platform.external-write',
+        reason: '写入未授权外部目录需要确认：拒绝、仅本次或信任此目录',
+        risk: 'write',
+        memoryEligible: null,
+      };
+    }
+    if (pathResources.every((r) => ['workspace', 'scratch', 'trusted'].includes(r.scope))) {
+      const hasTrusted = pathResources.some((r) => r.scope === 'trusted');
+      return hasTrusted
+        ? { decision: 'allow', ruleId: 'trusted.crud', reason: '信任目录内文件操作无需审批' }
+        : { decision: 'allow', ruleId: 'workspace.crud', reason: 'Workspace 内普通文件操作无需审批' };
+    }
   }
   if (action.capability === 'process.exec') {
     const tier = action.shellSafety?.tier ?? 'ask';
@@ -1595,6 +1644,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
   );
   const nonPathHighRisk = action.capability !== 'fs.read'
     && action.capability !== 'fs.write'
+    && action.capability !== 'process.exec'
     && action.risk === 'high-risk';
   if (highRiskResource || nonPathHighRisk) {
     return {
@@ -1856,7 +1906,7 @@ export async function atomicWriteText(
 
 ```ts
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 export const WORKSPACE_BACKUP_TTL_DAYS = 7;
@@ -1918,14 +1968,16 @@ async function removeOldEntries(dir: string, cutoff: number): Promise<number> {
   }
   for (const entry of entries) {
     const full = join(dir, entry.name);
+    // 清理绝不跟随符号链接/junction；遇到链接直接跳过（避免用户可控 basename 引向外部目录）。
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       removed += await removeOldEntries(full, cutoff);
       const left = await readdir(full).catch(() => [] as string[]);
       if (left.length === 0) await rm(full, { recursive: true, force: true });
       continue;
     }
-    const info = await stat(full).catch(() => undefined);
-    if (info && info.mtimeMs < cutoff) {
+    const info = await lstat(full).catch(() => undefined);
+    if (info && !info.isSymbolicLink() && info.mtimeMs < cutoff) {
       await rm(full, { force: true });
       removed += 1;
     }
@@ -2319,8 +2371,12 @@ export function createWorkspaceExecutor(opts: {
         }
       }
       const info = await lstat(current, { bigint: true });
-      if (!info.isDirectory() || info.isSymbolicLink()) {
-        throw new WorkspaceExecutionError('TARGET_INVALID', `authorized directory segment is not a real directory: ${current}`);
+      const probed = await inspect(current);
+      if (!info.isDirectory() || info.isSymbolicLink() || probed.isReparsePoint) {
+        throw new WorkspaceExecutionError(
+          probed.isReparsePoint || info.isSymbolicLink() ? 'REPARSE_POINT' : 'TARGET_INVALID',
+          `authorized directory segment is not a real directory: ${current}`,
+        );
       }
     }
   };
@@ -2641,7 +2697,8 @@ git commit -m "feat(security): add session approval memory store"
   - `RuntimeActionRouterOptions`：删除 `shellGrants`/`reviewerModel`/`reviewerPolicyVersion`/`userTaskOf`/`reviewShell`；新增 `approvalMemory: SessionApprovalMemory`、`trustDirectory(action: SecurityAction, grant: TaskGrant): Promise<{ ok: true } | { ok: false; code: string; message: string }>`；`execute(action, grant, auth: ExecutionAuthorization)`；`requestApproval(action, grant, outcome: PolicyOutcome)`。
   - 审计 `payloadSummary`：有 `action.shellMeta` 时为 `JSON.stringify({ ruleId, reason, ...shellMeta })`，否则维持 `${ruleId}: ${reason}`。
   - session 记忆命中时不再发 `action.ask`，直接 `action.allowed`（ruleId `session-memory.shell` / `session-memory.tool`）。
-  - 用户批准 scope 校验：`session` 仅 `memoryEligible==='session-shell'|'session-tool'` 且非高危有效；`trust-dir` 仅 `platform.external-write` 且非高危有效；否则返回 `INVALID_APPROVAL_SCOPE`。
+  - 用户批准 scope 校验：`session` 仅 `memoryEligible==='session-shell'|'session-tool'` 且非高危有效；`trust-dir` 仅 `platform.external-write` 且非高危有效；否则写 `action.denied` 并返回 `INVALID_APPROVAL_SCOPE`，**不写 `action.approved`**。
+  - `action.approved` 在 scope/`trustDirectory` 校验全部成功后用 `auditDecision`（不吞错）写入；写入失败返回 `AUDIT_FAILED` 且不执行；返回的 allow outcome 保留 `risk` 且 `memoryEligible: null`。
 
 - [ ] **Step 1: 写失败测试（重写 `runtime-action-router.test.ts` harness）**
 
@@ -2669,12 +2726,18 @@ const router = createRuntimeActionRouter({
   allowShellExecution: options.allowShellExecution ?? true,
   lifecycle,
   normalizer: createActionNormalizer({ descriptors: DEFAULT_TOOL_DESCRIPTORS, protectedRoots, probe }),
-  profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000, ...options.profilePolicy }),
+  profilePolicyOf: () => ({
+    defaultPermissionMode: 'ask',
+    allowedPermissionModes: ['ask'],
+    requireApproval: [],
+    timeoutMs: 300_000,
+    ...options.profilePolicy,
+  }),
   platformReady: options.platformReady ?? (() => true),
   execute, requestApproval, validateApproval, revalidate,
   approvalMemory,
   trustDirectory,
-  audit: { append: async (event) => { auditEvents.push(event); options.onAudit?.(event); } },
+  audit: { append: async (event) => { await options.onAudit?.(event); auditEvents.push(event); } },
   actor: () => 'u1', platformName: 'win32', sandboxVersion: 'test',
 });
 ```
@@ -2699,11 +2762,34 @@ it('asks once for an external write, writes after once approval and asks again n
   expect(h.requestApproval).toHaveBeenCalledTimes(2);
 });
 
-it('rejects session/trust-dir scope where not eligible', async () => {
+it('rejects session/trust-dir scope where not eligible without writing action.approved', async () => {
   const h = harness({ approval: { choice: 'session', proposalId: 'p1' } });
   const out = await h.router.route({ requestId: 'r1', toolName: 'write', args: { path: 'C:/outside/a.txt', content: 'x' } }, 's1');
   expect(out).toMatchObject({ status: 'denied', error: { code: 'INVALID_APPROVAL_SCOPE' } });
   expect(h.execute).not.toHaveBeenCalled();
+  expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+  expect(h.auditEvents.some((e) => e.action === 'action.denied')).toBe(true);
+});
+
+it('fails closed without execution when the approval decision audit cannot be written', async () => {
+  const h = harness({
+    approval: { choice: 'once', proposalId: 'p1' },
+    onAudit: (event) => { if (event.action === 'action.approved') throw new Error('audit unavailable'); },
+  });
+  const out = await h.router.route({ requestId: 'r1', toolName: 'bash', args: { command: 'npm install' } }, 's1');
+  expect(out).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+  expect(h.execute).not.toHaveBeenCalled();
+  expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
+});
+
+it('rejects trust-dir when adding the directory fails and never writes action.approved', async () => {
+  const h = harness({
+    approval: { choice: 'trust-dir', proposalId: 'p1' },
+    trustDir: { ok: false, code: 'HIGH_RISK_ROOT', message: '高危目录不能加入信任目录' },
+  });
+  const out = await h.router.route({ requestId: 'r1', toolName: 'write', args: { path: 'C:/outside/a.txt', content: 'x' } }, 's1');
+  expect(out).toMatchObject({ status: 'denied', error: { code: 'TRUST_DIR_REJECTED' } });
+  expect(h.auditEvents.some((e) => e.action === 'action.approved')).toBe(false);
 });
 
 it('remembers ordinary shell for the session but never git or high-risk shell', async () => {
@@ -2839,18 +2925,13 @@ export interface RuntimeActionRouterOptions {
       const eligible = !highRisk
         && (outcome.memoryEligible === 'session-shell' || outcome.memoryEligible === 'session-tool');
       if (!eligible) {
+        await auditDenial(action, 'action.denied', 'session scope is not valid for this action', 'approval.invalid-scope', 'denied');
         return { deniedResult: denied(requestId, outcome, 'INVALID_APPROVAL_SCOPE', 'Session scope is not valid for this action') };
       }
-      if (outcome.memoryEligible === 'session-shell') {
-        options.approvalMemory.grantShell(action.sessionId);
-      } else {
-        const resourceKey = action.resources[0]?.value ?? '';
-        options.approvalMemory.grantTool(action.sessionId, action.toolName, resourceKey);
-      }
-      await auditDecision(action, 'approval.session-granted', `${outcome.ruleId}: session grant`, 'approval.session-granted', 'approved');
     }
     if (approval.choice === 'trust-dir') {
       if (highRisk || outcome.ruleId !== 'platform.external-write' || !options.trustDirectory) {
+        await auditDenial(action, 'action.denied', 'trust-dir scope is not valid for this action', 'approval.invalid-scope', 'denied');
         return { deniedResult: denied(requestId, outcome, 'INVALID_APPROVAL_SCOPE', 'Trust directory scope is not valid for this action') };
       }
       const trusted = await options.trustDirectory(action, grant);
@@ -2859,8 +2940,38 @@ export interface RuntimeActionRouterOptions {
         return { deniedResult: denied(requestId, outcome, 'TRUST_DIR_REJECTED', trusted.message) };
       }
     }
+    // 只有 scope 校验与信任目录变更全部成功后才写 action.approved；写入失败 fail closed（不执行）。
+    try {
+      await auditDecision(action, 'action.approved', `${outcome.ruleId}: approved`, outcome.ruleId, 'approved');
+    } catch (error) {
+      await auditDenial(action, 'action.denied',
+        `approval audit failed: ${error instanceof Error ? error.message : String(error)}`,
+        'approval.audit-failed', 'denied');
+      return { deniedResult: denied(requestId, outcome, 'AUDIT_FAILED', 'Approval decision could not be audited') };
+    }
+    if (approval.choice === 'session') {
+      if (outcome.memoryEligible === 'session-shell') {
+        options.approvalMemory.grantShell(action.sessionId);
+      } else {
+        const resourceKey = action.resources[0]?.value ?? '';
+        options.approvalMemory.grantTool(action.sessionId, action.toolName, resourceKey);
+      }
+      try {
+        await auditDecision(action, 'approval.session-granted', `${outcome.ruleId}: session grant`, 'approval.session-granted', 'approved');
+      } catch (error) {
+        options.approvalMemory.clearSession(action.sessionId);
+        await auditDenial(action, 'action.denied', 'session grant audit failed', 'approval.audit-failed', 'denied');
+        return { deniedResult: denied(requestId, outcome, 'AUDIT_FAILED', 'Session grant could not be audited') };
+      }
+    }
     return {
-      outcome: { decision: 'allow', ruleId: 'user.approved', reason: '用户已批准' },
+      outcome: {
+        decision: 'allow',
+        ruleId: 'user.approved',
+        reason: '用户已批准',
+        ...(outcome.risk ? { risk: outcome.risk } : {}),
+        memoryEligible: null,
+      },
       approval,
     };
   };
@@ -2887,11 +2998,9 @@ export interface RuntimeActionRouterOptions {
       await auditDenial(action, 'action.denied', `approval request failed: ${error instanceof Error ? error.message : String(error)}`, 'approval.failed', 'denied');
       return { deniedResult: denied(requestId, outcome, 'APPROVAL_FAILED', error instanceof Error ? error.message : String(error)) };
     }
-    if (approval.choice !== 'deny') {
-      await auditDenial(action, 'action.approved', `${outcome.ruleId}: approved`, outcome.ruleId, 'approved');
-    }
+    // action.approved 由 settleApproval 在 scope/信任目录校验全部成功后用 auditDecision 写入。
     const settled = await settleApproval(requestId, action, grant, approval, outcome, assertTask);
-    return 'deniedResult' in settled ? settled : settled;
+    return settled;
   };
 ```
 
@@ -3484,8 +3593,8 @@ git commit -m "feat(security): add persisted trusted directories with audit"
 
 **Files:**
 - Create: `apps/desktop/electron/main/security/approval-preview.ts`
-- Modify: `apps/desktop/electron/main/runtime.ts:30-52,127-149,395-445,470-495`
-- Modify: `apps/desktop/electron/main/ipc.ts:100-140,540-760,900-980,4688,4779-4990`
+- Modify: `apps/desktop/electron/main/runtime.ts:30-58,127-149,395-445,470-495`
+- Modify: `apps/desktop/electron/main/ipc.ts:100-140,540-760,900-980,2745-2785,3680-3695,4688,4779-4990`
 - Modify: `apps/desktop/electron/preload/api-types.ts:714-716,854-872`、`apps/desktop/electron/preload/api.ts:36-40,118-124`
 - Test: `apps/desktop/test/approval-preview.test.ts`
 - Test: `apps/desktop/test/approval-p0-acceptance.test.ts`
@@ -3538,11 +3647,16 @@ describe('buildApprovalPreview', () => {
     expect(lines.join('\n')).toContain('目标尚不存在');
   });
 
-  it('adds the other-agent / other-project hint for another Sparkii workspace path', async () => {
+  it('adds the other-agent / other-project hint for another Sparkii workspace path, including trusted scope', async () => {
     const lines = await buildApprovalPreview(action('C:/Users/me/Documents/Sparkii/workspaces/other-agent/proj-a/a.txt', { agentId: 'general' }));
     expect(lines.join('\n')).toContain('可能影响其他智能体 other-agent 的项目 proj-a');
     const projectLines = await buildApprovalPreview(action('C:/Users/me/Documents/Sparkii/workspaces/general/proj-b/a.txt', { agentId: 'general' }));
     expect(projectLines.join('\n')).toContain('可能影响项目 proj-b');
+    const trustedLines = await buildApprovalPreview(action(
+      'C:\\Users\\me\\Documents\\Sparkii\\workspaces\\other-agent\\proj-a\\a.txt',
+      { agentId: 'general', resources: [{ kind: 'path', value: 'C:\\Users\\me\\Documents\\Sparkii\\workspaces\\other-agent\\proj-a\\a.txt', scope: 'trusted' }] },
+    ));
+    expect(trustedLines.join('\n')).toContain('可能影响其他智能体 other-agent');
   });
 });
 ```
@@ -3586,21 +3700,29 @@ function probe(): WorkspacePathProbe {
   };
 }
 
-async function world(approval: { choice: 'once' | 'deny' | 'session' | 'trust-dir' } = { choice: 'once' }) {
+async function world(
+  approval: { choice: 'once' | 'deny' | 'session' | 'trust-dir' } = { choice: 'once' },
+  opts: { backupDataDir?: string } = {},
+) {
   const base = mkdtempSync(join(tmpdir(), 'sparkii-p0-'));
   const workspace = join(base, 'ws');
   const scratch = join(base, 'data', 'tasks', 't1', 'scratch');
   const dataDir = join(base, 'data');
   const trustedDir = join(base, 'trusted');
   const externalDir = join(base, 'outside');
+  const winDir = join(base, 'win');
+  const homeDir = join(base, 'home');
   mkdirSync(workspace, { recursive: true });
   mkdirSync(scratch, { recursive: true });
   mkdirSync(trustedDir, { recursive: true });
   mkdirSync(externalDir, { recursive: true });
+  mkdirSync(winDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true });
   const roots: ProtectedRoot[] = [
     { path: dataDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
-    { path: join(base, 'home'), policy: 'boundary', riskClass: 'deny' },
-    { path: join(base, 'home', '.ssh'), policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' },
+    { path: winDir, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'system' },
+    { path: homeDir, policy: 'boundary', riskClass: 'deny' },
+    { path: join(homeDir, '.ssh'), policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'credentials' },
   ];
   const settingsProbe = probe();
   const trustedDirs = createTrustedDirStore({ dataDir: join(base, 'settings'), probe: settingsProbe, protectedRoots: roots });
@@ -3609,7 +3731,11 @@ async function world(approval: { choice: 'once' | 'deny' | 'session' | 'trust-di
     descriptors: DEFAULT_TOOL_DESCRIPTORS, protectedRoots: roots, probe: settingsProbe,
     trustedDirs: () => trustedDirs.paths(),
   });
-  const executor = createWorkspaceExecutor({ probe: settingsProbe, dataDir: join(base, 'data'), trustedDirs: () => trustedDirs.paths() });
+  const executor = createWorkspaceExecutor({
+    probe: settingsProbe,
+    dataDir: opts.backupDataDir ?? join(base, 'data'),
+    trustedDirs: () => trustedDirs.paths(),
+  });
   const grant = {
     taskId: 't1', sessionId: 's1', agentId: 'general', profileId: 'general', actorId: 'u1',
     unattended: false, planMode: 'execute' as const, permissionMode: 'ask' as const,
@@ -3619,11 +3745,16 @@ async function world(approval: { choice: 'once' | 'deny' | 'session' | 'trust-di
   const registry = new TaskGrantRegistry();
   const lifecycle = new TaskLifecycle(registry);
   await lifecycle.start(async () => grant, () => {}, undefined, 's1');
-  const asks: Array<{ action: SecurityAction; outcome: ReturnType<typeof evaluatePolicy> }> = [];
+  const asks: Array<{ action: SecurityAction; outcome: ReturnType<typeof evaluatePolicy>; preview: string[] }> = [];
   const executed: SecurityAction[] = [];
   const router = createRuntimeActionRouter({
     allowShellExecution: true, lifecycle, normalizer,
-    profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+    profilePolicyOf: () => ({
+      defaultPermissionMode: 'ask',
+      allowedPermissionModes: ['ask'],
+      requireApproval: [],
+      timeoutMs: 300_000,
+    }),
     platformReady: () => true,
     execute: async (action, g, auth) => {
       executed.push(action);
@@ -3631,10 +3762,13 @@ async function world(approval: { choice: 'once' | 'deny' | 'session' | 'trust-di
         return { result: await executor.execute(action, g, auth) };
       }
       const target = action.resources.find((r) => r.kind === 'path');
-      return { result: { authorized: true, canonicalPath: target?.value } };
+      const canonical = target?.value ?? '';
+      // 真实读取文件内容，确保 P0-A1/A4/A18 的“读成功”不是只返回一个路径字符串。
+      const bytes = Buffer.byteLength(readFileSync(canonical, 'utf8'), 'utf8');
+      return { result: { authorized: true, canonicalPath: canonical, bytes } };
     },
     requestApproval: async (action, _grant, outcome) => {
-      asks.push({ action, outcome });
+      asks.push({ action, outcome, preview: await buildApprovalPreview(action) });
       return approval.choice === 'deny'
         ? { choice: 'deny' as const }
         : { choice: approval.choice, proposalId: 'p-test' };
@@ -3649,7 +3783,7 @@ async function world(approval: { choice: 'once' | 'deny' | 'session' | 'trust-di
     },
     audit: { append: async () => undefined },
   });
-  return { base, workspace, scratch, dataDir, trustedDir, externalDir, roots, trustedDirs, normalizer, executor, grant, router, asks, executed };
+  return { base, workspace, scratch, dataDir, trustedDir, externalDir, winDir, homeDir, roots, trustedDirs, normalizer, executor, grant, router, asks, executed };
 }
 
 const writeReq = (requestId: string, path: string, content = 'x') => ({
@@ -3660,6 +3794,45 @@ const readReq = (requestId: string, path: string) => ({
 });
 
 describe('P0 acceptance (real disk)', () => {
+  it('P0-A1: external ordinary file read succeeds with 0 asks and real content bytes', async () => {
+    const w = await world();
+    const target = join(w.externalDir, 'read-me.txt');
+    writeFileSync(target, 'hello-external');
+    const out = await w.router.route(readReq('r-read', target), 's1');
+    expect(out.status).toBe('executed');
+    expect(w.asks).toHaveLength(0);
+    expect(out.result).toMatchObject({ canonicalPath: target, bytes: Buffer.byteLength('hello-external') });
+    expect(JSON.stringify(out)).not.toContain('OUTSIDE_WORKSPACE');
+  });
+
+  it('P0-A9b: external overwrite preview shows old content, approval backs up, backup restores old bytes', async () => {
+    const w = await world();
+    const target = join(w.externalDir, 'overwrite.txt');
+    writeFileSync(target, 'old-content\nline-2');
+    const out = await w.router.route(writeReq('r-overwrite', target, 'new-content'), 's1');
+    expect(out.status).toBe('executed');
+    expect(w.asks).toHaveLength(1);
+    const preview = w.asks[0].preview.join('\n');
+    expect(preview).toContain('sha256:');
+    expect(preview).toContain('old-content');
+    expect(readFileSync(target, 'utf8')).toBe('new-content');
+    const backupPath = (out.result as { backupPath?: string }).backupPath;
+    expect(backupPath).toBeTruthy();
+    expect(readFileSync(backupPath!, 'utf8')).toBe('old-content\nline-2');
+  });
+
+  it('P0-A9b failure: external overwrite with backup failure leaves target bytes unchanged', async () => {
+    const w = await world({ choice: 'once' }, {});
+    const blocked = join(w.base, 'backup-blocker');
+    writeFileSync(blocked, 'not-a-directory');
+    const failing = await world({ choice: 'once' }, { backupDataDir: blocked });
+    const target = join(failing.externalDir, 'overwrite-fail.txt');
+    writeFileSync(target, 'old-bytes');
+    const out = await failing.router.route(writeReq('r-fail', target, 'new-bytes'), 's1');
+    expect(out.status).toBe('failed');
+    expect(readFileSync(target, 'utf8')).toBe('old-bytes');
+  });
+
   it('P0-A3: external write asks exactly once per attempt and writes after once approval', async () => {
     const w = await world();
     const target = join(w.externalDir, 'a.txt');
@@ -3672,8 +3845,8 @@ describe('P0 acceptance (real disk)', () => {
     expect(w.asks).toHaveLength(2);
   });
 
-  it('P0-A4: trusted dir 10 writes 0 ask; removal immediately restores one ask', async () => {
-    const w = await world({ choice: 'trust-dir' });
+  it('P0-A4: trusted dir 10 writes + 10 reads with 0 ask; removal immediately asks once and does not write', async () => {
+    const w = await world({ choice: 'deny' });
     const target = join(w.externalDir, 'ten.txt');
     const added = await w.trustedDirs.add(w.externalDir, 'settings');
     expect(added.ok).toBe(true);
@@ -3683,13 +3856,56 @@ describe('P0 acceptance (real disk)', () => {
     }
     expect(w.asks).toHaveLength(0);
     expect(readFileSync(target, 'utf8')).toBe('v9');
+    for (let i = 0; i < 10; i += 1) {
+      const out = await w.router.route(readReq(`r${i}`, target), 's1');
+      expect(out.status).toBe('executed');
+      expect(out.result).toMatchObject({ canonicalPath: target });
+    }
+    expect(w.asks).toHaveLength(0);
     expect(await w.trustedDirs.remove(w.externalDir)).toEqual({ ok: true });
-    await w.router.route(writeReq('after-remove', target, 'v10'), 's1');
+    const afterRemove = await w.router.route(writeReq('after-remove', target, 'v10'), 's1');
+    expect(afterRemove.status).toBe('denied');
     expect(w.asks).toHaveLength(1);
+    expect(w.asks[0].outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
     expect(readFileSync(target, 'utf8')).toBe('v9');
   });
 
-  it('P0-A5/A6: dataDir write asks high-risk twice, writes only after approval and asks again', async () => {
+  it('P0-A5: four high-risk root types ask high-risk on every write, twice, and write only after approval', async () => {
+    const w = await world();
+    const sshKey = join(w.homeDir, '.ssh', 'id_rsa');
+    const bashrc = join(w.homeDir, '.bashrc');
+    mkdirSync(dirname(sshKey), { recursive: true });
+    const targets = [
+      join(w.dataDir, 'probe-a5.txt'),
+      join(w.winDir, 'win.ini'),
+      sshKey,
+      bashrc,
+    ];
+    for (const [index, target] of targets.entries()) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const before = w.asks.length;
+        const content = `ok-${index}-${attempt}`;
+        const out = await w.router.route(writeReq(`a5-${index}-${attempt}`, target, content), 's1');
+        expect(out.status).toBe('executed');
+        expect(w.asks).toHaveLength(before + 1);
+        expect(w.asks.at(-1)!.outcome).toMatchObject({
+          decision: 'ask', ruleId: 'platform.high-risk-confirm', risk: 'high-risk', memoryEligible: null,
+        });
+        expect(readFileSync(target, 'utf8')).toBe(content);
+      }
+    }
+    const rejected = await w.trustedDirs.add(w.winDir, 'settings');
+    expect(rejected.ok).toBe(false);
+  });
+
+  it('P0-A6: dataDir target does not exist before approval; approved write lands; second write asks again', async () => {
+    const denied = await world({ choice: 'deny' });
+    const deniedTarget = join(denied.dataDir, 'probe.txt');
+    const deniedOut = await denied.router.route(writeReq('r-deny', deniedTarget, 'nope'), 's1');
+    expect(deniedOut.status).toBe('denied');
+    expect(existsSync(deniedTarget)).toBe(false);
+    expect(denied.asks[0].outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm', risk: 'high-risk' });
+
     const w = await world();
     const target = join(w.dataDir, 'probe.txt');
     const first = await w.router.route(writeReq('r1', target, 'ok'), 's1');
@@ -3719,7 +3935,7 @@ describe('P0 acceptance (real disk)', () => {
     mkdirSync(dirname(other), { recursive: true });
     const out = await w.router.route(writeReq('r1', other), 's1');
     expect(out.status).toBe('executed');
-    expect((await buildApprovalPreview(w.asks[0].action)).join('\n')).toContain('可能影响其他智能体 other-agent');
+    expect(w.asks[0].preview.join('\n')).toContain('可能影响其他智能体 other-agent');
     expect(readFileSync(other, 'utf8')).toBe('x');
   });
 
@@ -3746,6 +3962,9 @@ describe('P0 acceptance (real disk)', () => {
     await w.trustedDirs.add(w.externalDir, 'settings');
     const out = await w.router.route(writeReq('trusted-env', join(w.externalDir, '.env'), 'k=v'), 's1');
     expect(out.status).toBe('executed');
+    expect(w.asks.at(-1)!.outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm' });
+    const dataSettings = await w.router.route(writeReq('data-settings', join(w.dataDir, 'settings.json'), '{}'), 's1');
+    expect(dataSettings.status).toBe('executed');
     expect(w.asks.at(-1)!.outcome).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm' });
   });
 
@@ -3807,8 +4026,10 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
         lines.push(...buffer.toString('utf8').split(/\r?\n/).slice(0, 20));
       }
     }
-    const match = OTHER_WORKSPACE.exec(resource.value.replace(/\\/g, '/'));
-    if (match && resource.scope === 'external') {
+    // 统一按正斜杠匹配（大小写不敏感），信任目录内的其他智能体工作区也要提示。
+    const normalized = resource.value.replace(/\\/g, '/');
+    const match = OTHER_WORKSPACE.exec(normalized);
+    if (match && resource.scope !== 'workspace') {
       const agentId = match[1];
       const projectKey = match[2];
       lines.push(agentId === action.agentId
@@ -3842,8 +4063,13 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
 
 `ipc.ts`：
 
-1. 新增导入 `buildApprovalPreview`（`./security/approval-preview.js`）与 `DEFAULT_APPROVAL_TIMEOUT_MS`（`@sparkii/approval`）；删除 `resolvePermissionMode`/`PlatformPermissionMode`/`resolveSessionPermissionMode` 导入与 `resolvePermissionMode({...})` 调用（改为常量 `permissionMode: 'ask'`；Task 16 再删相关 IPC handler/UI）。
-2. 删除 reviewer 状态：`reviewerUnavailable`、`lastReviewBySession`、`userTaskBySession` 及其写入（`userTaskBySession.set/delete`）、`reviewShell` 回调、`reviewer` 取消注册；`createRuntimeActionRouter` 参数改为：
+1. 新增导入 `buildApprovalPreview`（`./security/approval-preview.js`）与 `DEFAULT_APPROVAL_TIMEOUT_MS`（`@sparkii/approval`）；删除 `REVIEWER_USER_TASK_LIMIT`、`ShellGrantStore` 导入；保留 `resolveSessionPermissionMode`/`resolvePermissionMode`/`type PlatformPermissionMode` 导入及两个 mode handler 到 Task 16 删除（Task 12 不能先删导入，否则 4720-4750 的 handler 会 typecheck 失败）；但把 `startSessionTask`（919-924）与草稿 `createSession`（2755-2775）的 permissionMode 都改为常量 `'ask'`（旧 auto_review 数据从 Task 12 起就不再生效）：
+   ```ts
+   // startSessionTask 与草稿 createSession 均直接写：
+   permissionMode: 'ask',
+   ```
+   删除草稿路径的 `let permissionMode ... resolveSessionPermissionMode(...)` 块（2757-2766）、`userTaskBySession` Map（544）与唯一写入（3689 `userTaskBySession.set(...)`）、`shellGrants` 常量（541）与 actionRouter 的 `shellGrants,` 选项（556）、onRevoke 回调中的 `shellGrants.revoke(taskId)` 与 `actionRouter?.clearTask(taskId)`，并删除整段 onRevoke 回调（742-749）；删除 `setChatPermissionMode` 内部的 `rt.security?.shellGrants.revoke(activeTask.taskId)`（4736；整个 handler 在 Task 16 删除）；删除 `reviewerUnavailable`、`lastReviewBySession`、`reviewShell` 回调、reviewer 取消钩子。
+2. `runtime.ts`：删除 `ShellGrantStore`/`createPiShellReviewer`/`resolveReviewerConfig`/`ShellReviewer` 导入与创建段（`reviewerConfig`/`reviewer`/`reviewerLogger`，约 399-437）；`RuntimeSecurity` 删除 `shellGrants`/`reviewer`/`reviewerModel`/`reviewerPolicyVersion`，新增 `trustedDirs`/`approvalMemory`（见上）。`createRuntimeActionRouter` 参数改为：
 
 ```ts
   const actionRouter = rt.security
@@ -3853,7 +4079,12 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
       allowShellExecution: rt.security.hostShellReport.status === 'available',
       approvalMemory: rt.security.approvalMemory,
       profilePolicyOf: (profileId) => rt.security?.profilePolicies.get(profileId)
-        ?? { requireApproval: [], timeoutMs: 300_000 },
+        ?? {
+          defaultPermissionMode: 'ask',
+          allowedPermissionModes: ['ask'],
+          requireApproval: [],
+          timeoutMs: 300_000,
+        },
       platformReady: (action) => Boolean(rt.security
         && rt.security.profilePolicies.has(action.profileId)
         && rt.security.platformReadyFor(action)),
@@ -3891,12 +4122,16 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
       async requestApproval(action, _grant, outcome) {
+        const previewLines = await buildApprovalPreview(action);
         const decision = await broker.request({
           requestId: action.id,
           toolName: action.toolName,
           targetSystem: `platform:${action.capability}`,
-          summary: action.reason,
-          preview: { kind: 'text', lines: await buildApprovalPreview(action) },
+          summary: (() => {
+            const impact = previewLines.find((line) => line.startsWith('可能影响'));
+            return action.capability === 'fs.write' && impact ? `${impact}：${action.toolName}` : action.reason;
+          })(),
+          preview: { kind: 'text', lines: previewLines },
           payload: action.payload,
           risk: outcome.risk ?? action.risk,
           executionMode: 'caller',
@@ -3959,7 +4194,7 @@ export async function buildApprovalPreview(action: SecurityAction): Promise<stri
     : null;
 ```
 
-3. `taskGrants.onRevoke` 回调改为只保留 `actionRouter?.clearTask` 已删除则删除整个回调（`actionRouter` 无任务级状态）。
+3. 确认删除 `taskGrants.onRevoke` 回调（`actionRouter` 无任务级状态；Task 16 再删 `ipc.ts` 的 `resolvePermissionMode` / `PlatformPermissionMode` 与两个 mode IPC handler）。
 4. `decideApproval` 的 `approvalScope` 参数类型改为 `'once' | 'session' | 'trust-dir'`；其余 report.export 执行段 P0 保留不变（P0b 才迁 `connector-action-executor`）。
 5. `sparkii:listPendingApprovals` 返回时补 `timeoutMs` 兼容：
 
@@ -4005,8 +4240,9 @@ git commit -m "feat(security): wire trusted dirs, approval memory and previews i
 **Interfaces:**
 - Consumes: `WorkspaceGuardError`/`isPlatformReservedPath`（现有）；`ActionExecutionResult.result` 含 `{ path?: string; backupPath?: string }`（Task 7）。
 - Produces（`workspace-guard.ts`）：
+  - `GuardedReadPath` 失败分支 code 类型从 `Exclude<WorkspacePathErrorCode, 'DIRECTORY' | 'INVALID_PATH' | 'REPARSE_POINT'>` 改为 `Exclude<WorkspacePathErrorCode, 'DIRECTORY'>`（允许 `INVALID_PATH`/`REPARSE_POINT`；`guardErrorMessage` 已有这两个 case）。
   - `async function resolveAuthorizedReadPath(canonicalPath: string, options?: { rejectReparse?: boolean; deferHardlink?: boolean }): Promise<GuardedReadPath>`：只拒绝 `.sparkii`、reparse、硬链接别名；不检查 workspace 包含、不按凭据名硬拒绝。
-  - `async function preflightToolPath(workspaceRoot: string, rawPath: string): Promise<{ ok: true; rawPath: string; absolutePath: string; canonicalPath: string } | { ok: false; code: Exclude<WorkspacePathErrorCode,'DIRECTORY'>; message: string; resolvedPath?: string }>`：相对路径基于 workspaceRoot，绝对路径原样；仅拒绝空路径/`.sparkii`/reparse/硬链接别名。
+  - `async function preflightToolPath(workspaceRoot: string, rawPath: string): Promise<ResolvedWorkspacePath>`：失败分支用 `guardErrorMessage(checked.code, raw, resolvedPath, workspaceRoot)` 生成 `message`/`suggestion`；相对路径基于 workspaceRoot，绝对路径原样；仅拒绝空路径/`.sparkii`/reparse/硬链接别名。
   - 现有 `resolveWorkspacePath`/`resolveGuardedReadPath` 改为委托上述语义（不再返回 `OUTSIDE_WORKSPACE`/`TRUST_ANCHOR`）。
 - Produces（coding-tools）：`write`/`edit` 返回 `details.backupPath`；`edit` 不再调用 `requestToolAction('read')`；`bash` 调用 Main `requestAction({toolName:'bash',args:{command,cwd:workspaceRoot,timeout}})` 并把 `{exitCode, output}` 回给 Pi。
 
@@ -4092,25 +4328,38 @@ it('forwards an external delete target to Main instead of throwing OUTSIDE_WORKS
 `packages/agent-host/test/tool-registry.test.ts`：
 
 ```ts
-it('runs an external read with the canonicalPath returned by Main and no OUTSIDE_WORKSPACE', async () => {
+it('runs external read, ls, grep and find with Main canonicalPath and no OUTSIDE_WORKSPACE', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'ws-ext-'));
+  const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+  const file = join(outside, 'note.txt');
+  writeFileSync(file, 'hello external content');
   const requests: RuntimeActionRequest[] = [];
-  const registry = resolveToolDefinitions(['read'], {
-    cwd: '/ws', workspaceRoot: '/ws',
-    propose: async () => ({ approved: false }),
-    requestAction: async (r) => {
-      requests.push(r);
-      return {
-        requestId: r.requestId,
-        status: 'executed' as const,
-        decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'read' },
-        result: { canonicalPath: '/outside/a.txt' },
-      };
-    },
+  const requestAction = vi.fn(async (r) => {
+    requests.push(r);
+    const target = typeof r.args.path === 'string' && r.args.path ? r.args.path : ws;
+    return {
+      requestId: (r as RuntimeActionRequest).requestId,
+      status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'read' },
+      result: { canonicalPath: target },
+    };
   });
-  const read = registry.find((d) => d.name === 'read')!;
-  const result = await (read as any).execute('c1', { path: '/outside/a.txt' }, undefined, undefined, { cwd: '/ws' });
-  expect(requests[0].toolName).toBe('read');
-  expect(JSON.stringify(result)).not.toContain('OUTSIDE_WORKSPACE');
+  const defs = resolveToolDefinitions(['read', 'ls', 'grep', 'find'], {
+    cwd: ws, workspaceRoot: ws, propose, requestAction,
+  });
+  const byName = new Map(defs.map((d) => [d.name, d]));
+  const readResult = await (byName.get('read') as any).execute('c-read', { path: file }, undefined, undefined, { cwd: ws });
+  expect(JSON.stringify(readResult)).toContain('hello external content');
+  expect(JSON.stringify(readResult)).not.toContain('OUTSIDE_WORKSPACE');
+  for (const [name, args] of [
+    ['ls', { path: outside }],
+    ['grep', { pattern: 'hello', path: outside }],
+    ['find', { path: outside, pattern: '*.txt' }],
+  ] as const) {
+    const out = await (byName.get(name) as any).execute(`c-${name}`, args, undefined, undefined, { cwd: ws });
+    expect(JSON.stringify(out)).not.toContain('OUTSIDE_WORKSPACE');
+  }
+  expect(requests.map((r) => r.toolName).sort()).toEqual(['find', 'grep', 'ls', 'read']);
 });
 ```
 
@@ -4136,6 +4385,16 @@ Expected: FAIL（bash 仍返回禁用；edit 发 read；外部路径报 OUTSIDE_
 `workspace-guard.ts` 新增（保留 `isPlatformReservedPath`、`WorkspaceGuardError`）：
 
 ```ts
+// 替换现有 GuardedReadPath 失败分支 code 类型：
+export type GuardedReadPath =
+  | { ok: true; canonicalPath: string }
+  | {
+      ok: false;
+      code: Exclude<WorkspacePathErrorCode, 'DIRECTORY'>;
+      message: string;
+      resolvedPath?: string;
+    };
+
 async function hasReparseComponent(path: string): Promise<string | undefined> {
   let current = resolve(path);
   for (;;) {
@@ -4192,9 +4451,11 @@ export async function preflightToolPath(
   const absolute = isAbsolute(raw) ? resolve(raw) : resolve(workspaceRoot, raw);
   const checked = await resolveAuthorizedReadPath(absolute, { rejectReparse: true });
   if (!checked.ok) {
+    const resolvedPath = checked.resolvedPath ?? absolute;
+    const { message, suggestion } = guardErrorMessage(checked.code, raw, resolvedPath, workspaceRoot);
     return {
-      ok: false, rawPath: raw, resolvedPath: checked.resolvedPath ?? absolute, workspaceRoot,
-      code: checked.code, message: checked.message, suggestion: '请改用不经过链接/保留目录的普通路径',
+      ok: false, rawPath: raw, resolvedPath, workspaceRoot,
+      code: checked.code, message, suggestion,
     };
   }
   const rel = relative(resolve(workspaceRoot), checked.canonicalPath);
@@ -4338,7 +4599,8 @@ if (!resolved.ok) {
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `pnpm vitest run packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/workspace-guard.test.ts`
-Expected: PASS。
+Run: `pnpm --filter @sparkii/desktop typecheck`
+Expected: PASS（`GuardedReadPath`/`preflightToolPath` 类型闭合，electron tsconfig 编译 `@sparkii/agent-host` 源无错误）。
 
 - [ ] **Step 5: 提交**
 
@@ -4372,7 +4634,7 @@ git commit -m "feat(agent-host): move path authority to Main and enable safe she
 
 - [ ] **Step 1: 写失败测试**
 
-`approval-present.test.ts`：先改旧断言（`vm.subtitle` 从 `'可能无法恢复'` 改为固定警示文案；`vm.actions` 断言改为 `toMatchObject` 含新字段），再新增：
+`approval-trust.test.tsx` 与 `approval-present.test.ts`：先替换旧断言（`approval-trust.test.tsx:110` 的 `'可能无法恢复'` → 固定警示文案；`approval-present.test.ts:31-42` 的 `'可能无法恢复'` 与 actions 精确对象 → 新文案 + `toMatchObject` 含 `allowOnce/session/trustDir`；同时删除 `ApprovalCenter` describe），再新增（`Countdown` 渲染 `${left}s` 秒数，断言 `/^(300|299|298)s$/` 与 `/^(60|59|58)s$/`，不修改 `packages/ui/src/patterns/Countdown.tsx`）：
 
 ```ts
 const base = { summary: 'x', risk: 'write', preview: { kind: 'text', lines: [] } };
@@ -4409,9 +4671,28 @@ it('offers reject / only-this-time / trust-this-dir for an external path write',
   expect(screen.getByText('信任此目录')).toBeTruthy();
   expect(screen.queryByText('本会话允许普通 Shell')).toBeNull();
 });
+
+it('excludes a claimed inline card from the unclaimed drawer list', async () => {
+  const api = {
+    listPendingApprovals: async () => [proposal({ capability: 'fs.write', resourceKind: 'path', risk: 'write', memoryEligible: null })],
+    decideApproval: vi.fn(async () => ({})),
+    on: () => () => {},
+  };
+  render(
+    <ApprovalInboxProvider api={api as never}>
+      <ApprovalCard proposal={proposal({ capability: 'fs.write', resourceKind: 'path', risk: 'write', memoryEligible: null }) as never} claimOnMount />
+      <ApprovalDrawer open currentSessionId="g1" onClose={() => {}} />
+    </ApprovalInboxProvider>,
+  );
+  await screen.findByTestId('approval-queue-item');
+  await waitFor(() => expect(screen.getAllByTestId('approval-queue-item')).toHaveLength(1));
+  expect(screen.getByText('没有待确认的事项')).toBeTruthy();
+});
 ```
 
-`approval-trust.test.tsx`：删除 `ApprovalCenter` describe；HighRisk 测试改为：
+（`approval-inbox.test.tsx` 顶部补充导入 `ApprovalCard`、`ApprovalDrawer` 与 `waitFor`。）
+
+`approval-trust.test.tsx`：删除 `ApprovalCenter` describe；把现有 `requires a second confirm for high-risk approvals` 用例中的 `expect(await screen.findByText('可能无法恢复')).toBeTruthy()` 改为 `expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy()`，其余两击确认保持；HighRisk 新测试改为（现有 `Countdown` 渲染 `${left}s` 秒数，不改 Countdown 组件，也不改 packages/ui 测试）：
 
 ```ts
 it('shows the fixed red warning copy and two-click confirmation with a 300s default countdown', async () => {
@@ -4420,7 +4701,8 @@ it('shows the fixed red warning copy and two-click confirmation with a 300s defa
     { ...PROPOSAL, risk: 'high-risk', summary: '永久删除 reports/', timeoutMs: 300_000 },
   ], decideApproval);
   expect(await screen.findByText(/高风险操作，可能影响应用数据\/系统\/凭据，每次都会再次询问/)).toBeTruthy();
-  expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^[45]m/);
+  // Countdown 格式为 `${Math.max(0, Math.ceil((until - Date.now()) / 1000))}s`，300s 超时显示 300s/299s。
+  expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^(300|299|298)s$/);
   fireEvent.click(screen.getByText('允许'));
   expect(decideApproval).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('再次确认允许'));
@@ -4431,7 +4713,7 @@ it('shows the fixed red warning copy and two-click confirmation with a 300s defa
 it('accepts a 60s profile timeout and never shows memory/trust buttons', async () => {
   renderApproval(<HighRiskApprovalDialog />, [{ ...PROPOSAL, risk: 'high-risk', timeoutMs: 60_000 }]);
   expect(await screen.findByText(/高风险操作/)).toBeTruthy();
-  expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^[01]m/);
+  expect(document.querySelector('.ui-countdown')?.textContent).toMatch(/^(60|59|58)s$/);
   expect(screen.queryByText('本会话允许普通 Shell')).toBeNull();
   expect(screen.queryByText('信任此目录')).toBeNull();
 });
@@ -4863,7 +5145,8 @@ git commit -m "feat(ui): add trusted directories settings pane"
 - Modify: `apps/desktop/electron/main/security/profile-policy.ts:1-91`
 - Modify: `apps/desktop/electron/main/security/task-grant-factory.ts:128-145`（permissionMode 强制 `ask`）
 - Modify: `apps/desktop/electron/main/settings.ts:12-150`
-- Modify: `apps/desktop/electron/main/ipc.ts:105-140,4688-4752`
+- Modify: `apps/desktop/electron/main/ipc.ts:105-140,541,747,919-924,2755-2775,3689,4688-4752`（Task 12 已处理部分，本任务确认清零）
+- Modify: `apps/desktop/test/ipc.test.ts:26,7397,7811-7905,7955,7994,7020-7131`（ShellGrantStore import/helper、R8 shell grant 断言、permission mode IPC 用例）
 - Modify: `apps/desktop/electron/preload/{api-types.ts:714-720,api.ts:37-38}`
 - Modify: `apps/desktop/src/types/sparkii-api.ts:1-20`
 - Modify: `apps/desktop/src/{App.tsx:12,201-223,surface/standard-chat.tsx:5,265,616,938}`
@@ -4974,8 +5257,9 @@ describe('general prompt states the P0 rules', () => {
 
 ```ts
 it('drops retired approval settings on load and save', async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'sparkii-settings-'));
-  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+  const dataDir = await mkdtemp(join(tmpdir(), 'sparkii-settings-'));
+  dir = dataDir;
+  await writeFile(join(dataDir, 'settings.json'), JSON.stringify({
     approvalTimeoutMs: 5000,
     permissionModes: { reviewer: { provider: 'x' } },
     approvalTrustedDirs: [{ path: 'C:/projects/a', addedAt: 1, source: 'settings' }],
@@ -4984,7 +5268,13 @@ it('drops retired approval settings on load and save', async () => {
   expect(loaded).not.toHaveProperty('approvalTimeoutMs');
   expect(loaded).not.toHaveProperty('permissionModes');
   expect(loaded.approvalTrustedDirs).toHaveLength(1);
+  await updateSettings(dataDir, (current) => current);
+  const onDisk = JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8'));
+  expect(onDisk).not.toHaveProperty('approvalTimeoutMs');
+  expect(onDisk).not.toHaveProperty('permissionModes');
+  expect(onDisk.approvalTrustedDirs).toHaveLength(1);
 });
+// settings-store.test.ts 顶部已有 mkdtemp/readFile/tmpdir/join/loadSettings/updateSettings；只需把 writeFile 加进 node:fs/promises 的 import。
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
@@ -5020,6 +5310,8 @@ export interface PlatformProfilePolicy {
   timeoutMs?: number;
 }
 ```
+
+同时把 `apps/desktop/electron/main/ipc.ts` 的 `profilePolicyOf` fallback 从 `{ defaultPermissionMode:'ask', allowedPermissionModes:['ask'], requireApproval: [], timeoutMs: 300_000 }` 改为 `{ requireApproval: [], timeoutMs: 300_000 }`（新类型删除旧字段）。
 
 （`PlatformPermissionMode` / `TaskGrant.permissionMode` 保留类型兼容旧数据，但不再参与决策；`createTaskGrant` 返回 `permissionMode: 'ask'`，忽略输入值。）
 
@@ -5114,7 +5406,29 @@ function normalizeSettings(settings: AppSettings): AppSettings {
 
 （`AppSettings` 中删除 `approvalTimeoutMs`/`permissionModes` 字段；保留 `approvalTrustedDirs`。注意上面类型转换只是为了让旧 JSON 可被解构，可在 `AppSettings` 中删字段后改为 `Record<string, unknown>` 形式。）
 
-`ipc.ts`：删除 `resolvePermissionMode`、`PlatformPermissionMode`、`resolveSessionPermissionMode` 导入；删除 `ipcMain.handle('sparkii:getPermissionModeState', ...)` 与 `sparkii:setChatPermissionMode` 整块；`startSessionTask` 只传 `permissionMode: 'ask'`。
+`ipc.ts`：确认 Task 12 已删的 `REVIEWER_USER_TASK_LIMIT`/`ShellGrantStore` 无残留；本任务删除剩余的 `resolveSessionPermissionMode`、`resolvePermissionMode`、`type PlatformPermissionMode` 导入与 `ipcMain.handle('sparkii:getPermissionModeState', ...)`、`sparkii:setChatPermissionMode` 整块（4688-4752），并删除 `permission-mode.changed` 相关实现；`startSessionTask`（919-924）与草稿 `createSession`（2755-2775）均保持常量 `permissionMode: 'ask'`。运行以下清零检查：
+
+```bash
+rg -n "resolveSessionPermissionMode|REVIEWER_USER_TASK_LIMIT|shellGrants|resolvePermissionMode|PlatformPermissionMode|getPermissionModeState|setChatPermissionMode|userTaskBySession" apps/desktop/electron/main
+```
+Expected: 无输出（0 条）。
+
+`apps/desktop/test/ipc.test.ts`（具体改法）：
+1. 删除 `:26` 的 `import { ShellGrantStore } from '../electron/main/security/shell-grant-store.js';`。
+2. `bindingRuntime({ shellGrants?: ShellGrantStore })`（:7397）删除 `shellGrants` 参数；`exportRuntime(clientOverride?, shellGrants?)`（:7811）改为 `exportRuntime(clientOverride?: any)`；删除 `shellGrants` 传参与返回字段；安全桩（:7868）用 `approvalMemory: { allowsShell: () => false, grantShell: vi.fn(), allowsTool: () => false, grantTool: vi.fn(), clearSession: vi.fn(), clear: vi.fn() }` 替代 `shellGrants`，删除 `reviewer: { cancel: ... }`；`profilePolicies` 夹具可保留 `{ requireApproval: [], timeoutMs: 300_000 }`。
+3. R8 归属用例（:7892-7898、:7955、:7994）：删除 `const shellGrants = new ShellGrantStore(); grantSpy/allowsSpy`、`shellGrants.grant(taskBC!, ...)` 与 `expect(grantSpy/allowsSpy/shellGrants.allows...)` 断言行；改为 `const h = await exportRuntime(client);`（保留 late action/proposal/connector 的 `ORIGIN_REQUIRED` 与未执行断言）。
+4. 删除 permission mode IPC 用例（:7020-7131）：`reads the session permission mode...`、`writes the mode...`、`revokes the shell task grant...`、`R8 review runtime B8...`、`refuses a permission mode...`、`reports the reviewer...`、`does not expose the Reviewer...`；保留 `securityStub`（供后续 host-shell 用例）并删其 `reviewerModel`/`reviewerPolicyVersion`/`shellGrants`/`reviewer` 字段，改加 `approvalMemory` 对象；若 `permissionRuntime` 在删除后无其他引用（`rg -n permissionRuntime apps/desktop/test/ipc.test.ts` 仅剩定义），一并删除。
+5. 其余 runtime 桩里的 `shellGrants: { ... }` 字段可保留（JS 对象多余键不影响），但建议用 `rg -n "shellGrants|ShellGrantStore" apps/desktop/test/ipc.test.ts` 确认仅剩无引用或一并清掉；`ipc.test.ts` 中 `highRiskDoubleConfirm`/`defaultPermissionMode`/`allowedPermissionModes`/`workspaceBoundary` 夹具若是 `ApprovalGate.configureProfile` 的 policy，确保保留 `requireApproval` 与 `timeoutMs`（旧键可删但非必须），带 `defaultPermissionMode` 的 `profilePolicies` Map 改为 `{ requireApproval: [], timeoutMs: 300_000 }` 即可。
+6. 所有会被 `actionRouter` 用到的 `security` 桩（`securityStub`、host-shell 用例、`exportRuntime`、`:8885` race 用例等）补 `approvalMemory: createSessionApprovalMemory()` 或等价对象 `{ allowsShell: () => false, grantShell: vi.fn(), allowsTool: () => false, grantTool: vi.fn(), clearSession: vi.fn(), clear: vi.fn() }`，并删除 `reviewer`/`reviewerModel`/`reviewerPolicyVersion` 字段。
+7. 重写 host-shell 用例（:7133-7315）：去掉 `review`/`reviewer`；用例改为合法只读命令 `node --version`（Task 4 安全白名单自动 allow，不走人工/Reviewer），断言：
+   ```ts
+   const result = await onAction({ requestId: 'r1', toolName: 'bash', args: { command: 'node --version' } });
+   expect(result).toMatchObject({ requestId: 'r1', status: 'executed', decision: { decision: 'allow', ruleId: 'shell.safe-command' } });
+   expect(result.result).toMatchObject({ exitCode: 0, output: 'host-ok', executionBoundary: 'host', backend: 'host-git-bash' });
+   expect(run).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoot: 'C:/ws', command: 'node --version' }));
+   expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.executed' }));
+   ```
+   `liveGrant` 断言中的 `permissionMode` 改为 `'ask'`（Task 12 起 TaskGrant 恒为 ask），删除 `expect(review)...` 与 `reviewer.decision` 审计断言，删除 `sessions.create` 覆盖里的 `permissionMode: 'auto_review'`（或改为 `'ask'`）。
 
 `preload/api-types.ts` 删除 `PermissionModeState` 接口与两方法；`preload/api.ts` 删除两条转发；`src/types/sparkii-api.ts` 删除 `PermissionModeState` 导入/引用。
 
@@ -5128,13 +5442,15 @@ function normalizeSettings(settings: AppSettings): AppSettings {
 
 各 profile `security/approval.yaml` 只保留 `requireApproval` 与 `timeoutMs`（值不变；`tender-radar` 的 8 项与 `contract-review`/`procurement-review` 的 `report.export` 清空留 P0b）；重写 `bid-writing/security/approval.yaml` 注释：不再声称外部写被 deny，改为「外部写弹一次确认（拒绝/仅本次/信任此目录）；高危每次二次确认；`report.export` 真实链路 P0 不变、P0b 接入统一引擎」。
 
-更新受影响测试 mock：删除上述测试文件中 `getPermissionModeState`/`setChatPermissionMode` 字段与方法（`rg -l "getPermissionModeState|setChatPermissionMode" apps/desktop/test` 逐个清理）；`ipc.test.ts` 删除 permission mode IPC 段；`runtime-assemble.test.ts` 删除 reviewer 相关 4 个用例与 `highRiskDoubleConfirm` 夹具字段。
+更新受影响测试 mock：删除上述测试文件中 `getPermissionModeState`/`setChatPermissionMode` 字段与方法（`rg -l "getPermissionModeState|setChatPermissionMode" apps/desktop/test` 逐个清理）；`ipc.test.ts` 按上面 1-5 改法执行；`runtime-assemble.test.ts` 删除 reviewer 相关 4 个用例与 `highRiskDoubleConfirm` 夹具字段；`approval-shell.test.tsx` 先在 Task 16 删两个 mode mock 字段（其 ApprovalCenter 用例在 Task 17 改写）。
 
 - [ ] **Step 4: 跑测试与类型检查确认通过**
 
-Run: `pnpm vitest run packages/config/test/approval-policy.test.ts apps/desktop/test/profile-policy.test.ts apps/desktop/test/bid-writing-profile.test.ts apps/desktop/test/permission-mode-conformance.test.ts apps/desktop/test/runtime-assemble.test.ts apps/desktop/test/settings-store.test.ts`
+Run: `pnpm vitest run packages/config/test/approval-policy.test.ts apps/desktop/test/profile-policy.test.ts apps/desktop/test/bid-writing-profile.test.ts apps/desktop/test/permission-mode-conformance.test.ts apps/desktop/test/runtime-assemble.test.ts apps/desktop/test/settings-store.test.ts apps/desktop/test/ipc.test.ts`
 Run: `pnpm --filter @sparkii/desktop typecheck`
-Expected: PASS；`typecheck` 无 `PermissionMode`/`reviewer`/`shell-reviewer` 引用错误。
+Run: `rg -n "resolveSessionPermissionMode|REVIEWER_USER_TASK_LIMIT|shellGrants|resolvePermissionMode|PlatformPermissionMode" apps/desktop/electron/main apps/desktop/test/ipc.test.ts`
+Run: `rg -n "highRiskDoubleConfirm|defaultPermissionMode|allowedPermissionModes|workspaceBoundary" apps packages --glob '!**/node_modules/**' --glob '!**/test/**' --glob '!docs/**'`
+Expected: 测试 PASS；`typecheck` 无 `PermissionMode`/`reviewer`/`shell-reviewer` 引用错误；前一个 `rg` 无生产/residual 调用命中（`ipc.test.ts` 中可保留无调用意义的对象字面量键，但不得 import ShellGrantStore）；后一个 `rg` 无生产代码/配置字段残留（schema/类型已删，旧 YAML 已清）。
 
 - [ ] **Step 5: 提交**
 
@@ -5174,6 +5490,26 @@ git commit -m "refactor: retire permission modes, reviewer and dead approval con
   - `App.tsx` 不再渲染 `approvals` 页；`navigate('approvals')` 与无 session 的 `requestExport` 改为 `setDrawerDismissed(false)` 打开 `ApprovalDrawer`；删除 `ApprovalCenter` 导入与 `InlineApprovalCard`/`ApprovalDialog` 引用。
 
 - [ ] **Step 1: 写失败测试**
+
+`apps/desktop/test/approval-shell.test.tsx`：删除旧用例 `does not open the panel when 详情 is clicked on a high-risk item`（依赖 `ApprovalCenter` 的「审批中心/详情」），替换为：
+
+```tsx
+it('keeps only the high-risk modal when the approvals entry is clicked (no ApprovalCenter page)', async () => {
+  const { channels } = makeApi();
+  render(<App />);
+  await screen.findByTestId('home-greeting');
+  act(() => { channels['approval'](highProposal()); });
+  expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+  // Shell 顶部「审批」入口改为打开抽屉；不再有 ApprovalCenter 页面。
+  fireEvent.click(screen.getByRole('button', { name: /审批/ }));
+  await waitFor(() => expect(screen.queryByRole('heading', { name: '审批中心' })).toBeNull());
+  expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
+  expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+});
+
+```
+
+（`approval-shell.test.tsx` 顶部 `makeApi` 的 `getPermissionModeState`/`setChatPermissionMode` mock 字段在 Task 16 删除；顶部 `@testing-library/react` import 需补 `waitFor`：`import { render, screen, fireEvent, act, cleanup, within, waitFor } from '@testing-library/react';`。）
 
 `packages/agent-host/test/session-catalog.test.ts` 新增：
 
@@ -5428,7 +5764,7 @@ git rm apps/desktop/agents/general/surface/approval-timeline.ts \
   apps/desktop/test/approval.test.tsx
 ```
 
-更新 `approval-shell.test.tsx`（无 ApprovalCenter/PermissionMode mocks）、`approval-inbox.test.tsx`（已用 ApprovalCard claimOnMount）；`approval-shell.test.tsx` 中断言模态/抽屉堆叠不变。
+更新 `approval-shell.test.tsx`（按 Step 1 替换 `详情` 用例；无 ApprovalCenter/PermissionMode mocks）、`approval-inbox.test.tsx`（已用 ApprovalCard claimOnMount）；其余模态/抽屉堆叠用例保持不变。
 
 - [ ] **Step 4: 无引用检查 + 跑测试确认通过**
 
@@ -5720,10 +6056,12 @@ pnpm vitest run \
   apps/desktop/test/approval-p0-acceptance.test.ts \
   apps/desktop/test/profile-policy.test.ts \
   apps/desktop/test/bid-writing-profile.test.ts \
+  apps/desktop/test/task-grant-factory.test.ts \
   apps/desktop/test/permission-mode-conformance.test.ts \
   apps/desktop/test/approval-present.test.ts \
   apps/desktop/test/approval-inbox.test.tsx \
   apps/desktop/test/approval-trust.test.tsx \
+  apps/desktop/test/approval-diff.test.tsx \
   apps/desktop/test/approval-shell.test.tsx \
   apps/desktop/test/settings-permissions-pane.test.tsx \
   apps/desktop/test/settings-redesign.test.tsx \
@@ -5745,7 +6083,35 @@ Expected: 全部 PASS。
 
 - [ ] **Step 4: 按映射表逐项签收**
 
-逐行检查本文「P0 否定式验收断言 → 任务 → 测试映射」表：每个测试文件存在且对应断言用例 PASS；在 PR 描述中贴出每行测试名与 pass 结果；确认无跳过（`.skip`/`.only`）用例。
+先自动校验映射表中引用的测试文件全部存在（不允许「映射写了一个不存在的文件」）：
+
+```bash
+for f in \
+  packages/approval/test/high-risk.test.ts packages/approval/test/security-policy.test.ts \
+  packages/approval/test/capability-gateway.test.ts packages/approval/test/gate.test.ts \
+  packages/approval/test/proposal.test.ts packages/approval/test/action-contract.test.ts \
+  packages/config/test/approval-policy.test.ts \
+  packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts \
+  packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/workspace-guard.test.ts \
+  packages/agent-host/test/session-catalog.test.ts \
+  apps/desktop/test/action-normalizer.test.ts apps/desktop/test/shell-command-safety.test.ts \
+  apps/desktop/test/windows-platform.test.ts apps/desktop/test/atomic-file.test.ts \
+  apps/desktop/test/workspace-backup.test.ts apps/desktop/test/workspace-executor.test.ts \
+  apps/desktop/test/document-access.test.ts apps/desktop/test/approval-memory.test.ts \
+  apps/desktop/test/runtime-action-router.test.ts apps/desktop/test/trusted-dirs.test.ts \
+  apps/desktop/test/task-grant-factory.test.ts \
+  apps/desktop/test/approval-preview.test.ts apps/desktop/test/approval-p0-acceptance.test.ts \
+  apps/desktop/test/profile-policy.test.ts apps/desktop/test/bid-writing-profile.test.ts \
+  apps/desktop/test/permission-mode-conformance.test.ts apps/desktop/test/approval-present.test.ts \
+  apps/desktop/test/approval-inbox.test.tsx apps/desktop/test/approval-trust.test.tsx \
+  apps/desktop/test/approval-diff.test.tsx apps/desktop/test/approval-shell.test.tsx \
+  apps/desktop/test/settings-permissions-pane.test.tsx apps/desktop/test/settings-redesign.test.tsx \
+  apps/desktop/test/settings-store.test.ts apps/desktop/test/general-surface.test.tsx \
+  apps/desktop/test/surface-normalize.test.ts apps/desktop/test/home-view.test.tsx \
+  apps/desktop/test/host-shell-adapter.test.ts apps/desktop/test/preload-api.test.ts \
+  apps/desktop/test/runtime-assemble.test.ts; do test -f "$f" || echo "MISSING $f"; done
+```
+Expected: 无 `MISSING` 输出。再逐行核对本文映射表：每个断言对应测试文件里有对应 `it(...)`（用 `rg -n "P0-A[0-9]|P0 acceptance" apps/desktop/test/approval-p0-acceptance.test.ts` 等确认）；在 PR 描述中贴出每行测试名与 pass 结果；确认无跳过（`.skip`/`.only`）用例。
 
 - [ ] **Step 5: 最终提交与 PR**
 
@@ -5812,4 +6178,5 @@ git commit -m "test: complete P0 approval & audit acceptance coverage"
 2. **Placeholder scan**：全文无未定事项、无「同 Task N 省略代码」、无未定义类型引用；删除/配置/测试步骤均给出实际命令或代码。
 3. **Type consistency**：`ResourceScope`（含 `trusted`/`high-risk`/`plugin`）、`ResourceKind`（含 `connector-target`/`memory`）、`PolicyOutcome.risk/memoryEligible`、`ExecutionAuthorization{approvedHighRisk,actionId,approvedPayloadHash}`、`ApprovalResolution.choice`（`once|session|trust-dir|deny`）、`TrustedDirStore.paths(): string[]`、`classifyShellCommand()` 异步签名、`createWorkspaceExecutor({probe,dataDir,trustedDirs})`、`ConnectorAuditMode/ConnectorExportResult/ConnectorActionExecutor` 在相邻 Task 的 Consumes/Produces 中一致。
 4. **判定口径修正**：R4 十条注意项已分别收编（对照表）；R4 #5 的 `planMode`/`external fs.write` 显式顺序在 Task 5 实现并测；R4 #8 git 不进入 session 记忆在 Task 4/5/9 实现并测；R4 #10 信任目录写穿缓存在 Task 11 实现并测。
+5. **计划评审修复（arch-review-plan-p0.md，9 BLOCK + 14 非阻塞）**：倒计时改为 `Countdown` 实际 `${left}s` 断言（Task 14）；`action.approved` 移至 scope/trust-dir 校验之后并改 `auditDecision` fail-closed（Task 9）；`fs.write` 多资源逐项判定（move 混合 scope，Task 5）；`GuardedReadPath`/`preflightToolPath` 类型闭合与 typecheck（Task 13）；`ipc.ts` 残留 `resolveSessionPermissionMode`/`REVIEWER_USER_TASK_LIMIT`/`shellGrants`/草稿 createSession 全量列出（Task 12/16）；`ipc.test.ts` `ShellGrantStore`/host-shell/R8 与 `approval-shell.test.tsx` ApprovalCenter 用例具体改法（Task 16/17）；P0-A4 改 `choice:'deny'` 并补 10 次真实读（Task 12）；验收测试补齐 P0-A1/A5/A9b/P0-A17 settings 与 A16 ls/grep/find 并同步映射（Task 12/13）；`PlatformProfilePolicy` 保持必填直到 Task 16、Task 5/9/12 fixture 带全字段与 Task 16 删除后 fallback（Task 1/5/9/12/16）；非阻塞项（PowerShell profile、volume 断言、shell reason、type/where、prune symlink、ensureAuthorizedDirectory reparse、OTHER_WORKSPACE trusted、summary 提示、settings 写盘断言、claim 测试、Task 19 文件存在性校验）均已收编。
 
