@@ -423,7 +423,7 @@ export async function assemble(opts: {
         protectedRoots,
         probe: pathProbe,
       }),
-      workspaceExecutor: createWorkspaceExecutor({ probe: pathProbe }),
+      workspaceExecutor: createWorkspaceExecutor({ probe: pathProbe, dataDir: opts.dataDir }),
       taskGrants,
       taskLifecycle: new TaskLifecycle(taskGrants),
       capabilityGateway,

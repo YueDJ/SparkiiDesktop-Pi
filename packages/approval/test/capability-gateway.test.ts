@@ -88,7 +88,7 @@ describe('CapabilityGateway', () => {
     const live = gateway();
     expect(() => live.issue(action({
       resources: [{ kind: 'path', value: 'C:/', identity: 'root', scope: 'critical' }],
-    }), grant)).toThrow(/critical/i);
+    }), grant)).toThrow(/hard-denied/i);
     expect(() => live.issue(action({
       resources: [{
         kind: 'path',
@@ -97,7 +97,22 @@ describe('CapabilityGateway', () => {
         scope: 'external',
         trustAnchor: true,
       }],
-    }), grant)).toThrow(/trust anchor/i);
+    }), grant)).toThrow(/hard-denied/i);
+  });
+
+  it('allows a high-risk resource and rejects hardDenyReason/critical/alias', () => {
+    const g = gateway();
+    const base = action({
+      resources: [{ kind: 'path', value: 'C:/data/probe.txt', scope: 'high-risk', highRiskReason: 'app-data' }],
+    });
+    expect(() => g.issue(base, grant)).not.toThrow();
+    for (const resource of [
+      { ...base.resources[0], scope: 'critical' as const, hardDenyReason: 'root' as const },
+      { ...base.resources[0], scope: 'critical' as const, hardDenyReason: 'alias' as const, trustAnchor: true },
+      { ...base.resources[0], scope: 'external' as const, hardDenyReason: 'reserved' as const },
+    ]) {
+      expect(() => g.issue({ ...base, resources: [resource] }, grant)).toThrow();
+    }
   });
 
   it('revokes leases and aborts an in-flight external effect', async () => {

@@ -166,9 +166,13 @@ describe('P0 .sparkii canonical fence', () => {
       workspaceIdentity: `real:${key(canonical(workspace))}`, inputRoots: [], scratchRoot: join(root, 'scratch'),
       networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: Date.now() + 60_000,
     };
-    const executor = createWorkspaceExecutor({ probe: probe() });
-    await expect(executor.execute(executorAction('write', { path: target, content: 'changed' }, target, grant), grant))
-      .rejects.toMatchObject({ code: 'DENIED' });
+    const executor = createWorkspaceExecutor({ probe: probe(), dataDir: join(root, 'data') });
+    const action = executorAction('write', { path: target, content: 'changed' }, target, grant);
+    await expect(executor.execute(action, grant, {
+      approvedHighRisk: false,
+      actionId: action.id,
+      approvedPayloadHash: action.payloadHash,
+    })).rejects.toMatchObject({ code: 'DENIED' });
     expect(readFileSync(target, 'utf8')).toBe('{"secret":"memory"}');
   });
 });

@@ -1,13 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import {
   lstat,
   mkdir,
-  open,
   rename,
   rm,
 } from 'node:fs/promises';
 import {
-  basename,
   dirname,
   isAbsolute,
   join,
@@ -16,7 +13,7 @@ import {
 } from 'node:path';
 import {
   hashPayload,
-  isTrustAnchorPath,
+  type ExecutionAuthorization,
   type ResourceRef,
   type SecurityAction,
   type TaskGrant,
@@ -24,6 +21,8 @@ import {
   type WorkspacePathProbe,
 } from '@sparkii/approval';
 import { isPlatformReservedPath } from '@sparkii/agent-host';
+import { atomicWriteText } from './atomic-file.js';
+import { backupExistingFile } from './workspace-backup.js';
 import {
   collectWorkspaceTree,
   WorkspaceTreeFenceError,
@@ -35,6 +34,8 @@ export type WorkspaceExecutionCode =
   | 'DENIED'
   | 'CRITICAL_TARGET'
   | 'TRUST_ANCHOR'
+  | 'HIGH_RISK_UNAPPROVED'
+  | 'AUTHORIZATION_INVALID'
   | 'TARGET_CHANGED'
   | 'PAYLOAD_CHANGED'
   | 'PARENT_CHANGED'
@@ -42,6 +43,8 @@ export type WorkspaceExecutionCode =
   | 'HARDLINK_ALIAS'
   | 'TARGET_INVALID'
   | 'WORKSPACE_CHANGED'
+  | 'BACKUP_FAILED'
+  | 'ATOMIC_WRITE_FAILED'
   | 'IO_FAILED';
 
 export class WorkspaceExecutionError extends Error {
@@ -63,12 +66,14 @@ export interface WorkspaceChange {
 export interface WorkspaceExecutionResult {
   path: string;
   changes: WorkspaceChange[];
+  backupPath?: string;
 }
 
 export interface WorkspaceExecutor {
   execute(
     action: SecurityAction,
     grant: TaskGrant,
+    auth: ExecutionAuthorization,
   ): Promise<WorkspaceExecutionResult>;
   ensureWorkspace(grant: TaskGrant): Promise<WorkspacePathInfo>;
   liveWorkspaceIdentity(taskId: string): string | undefined;
@@ -88,16 +93,6 @@ function isInside(root: string, target: string): boolean {
     || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
 function resourceFor(action: SecurityAction, index: number): ResourceRef {
   const resource = action.resources[index];
   if (!resource || resource.kind !== 'path') {
@@ -111,9 +106,12 @@ function resourceFor(action: SecurityAction, index: number): ResourceRef {
 
 export function createWorkspaceExecutor(opts: {
   probe: WorkspacePathProbe;
+  dataDir: string;
+  trustedDirs?: () => string[];
   trustAnchors?: string[];
 }): WorkspaceExecutor {
   const liveWorkspaceIdentity = new Map<string, string>();
+  const trustedDirs = opts.trustedDirs ?? (() => []);
 
   const inspect = async (path: string): Promise<WorkspacePathInfo> => {
     try {
@@ -126,33 +124,79 @@ export function createWorkspaceExecutor(opts: {
     }
   };
 
+  const assertNoReparseAncestors = async (
+    target: string,
+    stopRoot?: string,
+  ): Promise<void> => {
+    let current = resolve(target);
+    for (;;) {
+      const info = await inspect(current);
+      if (info.isReparsePoint) {
+        throw new WorkspaceExecutionError(
+          'REPARSE_POINT',
+          `path component is a reparse point: ${current}`,
+        );
+      }
+      if (stopRoot && equalPath(current, stopRoot)) break;
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  };
+
   const verifyResource = async (
     action: SecurityAction,
     grant: TaskGrant,
     resource: ResourceRef,
+    auth: ExecutionAuthorization,
   ): Promise<WorkspacePathInfo> => {
-    if (
-      resource.scope === 'critical'
-      || resource.scope === 'external'
-      || resource.scope === 'input'
-    ) {
+    if (resource.scope === 'critical' || resource.hardDenyReason !== undefined) {
       throw new WorkspaceExecutionError(
-        resource.scope === 'critical' ? 'CRITICAL_TARGET' : 'SCOPE_DENIED',
-        `workspace mutation is not allowed for ${resource.scope} resources`,
+        'CRITICAL_TARGET',
+        `workspace mutation is not allowed for ${resource.scope}`,
       );
     }
+    if (resource.trustAnchor) {
+      throw new WorkspaceExecutionError(
+        'TRUST_ANCHOR',
+        'workspace mutation target is a protected alias',
+      );
+    }
+    if (resource.scope === 'input') {
+      throw new WorkspaceExecutionError('SCOPE_DENIED', 'input resources are read-only');
+    }
+    const highRisk = resource.scope === 'high-risk' || resource.highRiskReason !== undefined;
+    if (highRisk && auth.approvedHighRisk !== true) {
+      throw new WorkspaceExecutionError(
+        'HIGH_RISK_UNAPPROVED',
+        'high-risk target requires approved execution authorization',
+      );
+    }
+    if (!['workspace', 'scratch', 'trusted', 'external', 'high-risk'].includes(resource.scope)) {
+      throw new WorkspaceExecutionError('SCOPE_DENIED', `scope ${resource.scope} is not writable`);
+    }
+
     const inspected = await inspect(resource.value);
     if (isPlatformReservedPath(inspected.canonicalPath)) {
       throw new WorkspaceExecutionError('DENIED', '.sparkii 是平台保留目录');
     }
-    let component = resolve(resource.value);
-    while (isInside(grant.workspaceRoot, component) && component !== resolve(grant.workspaceRoot)) {
-      const info = await inspect(component);
-      if (info.isReparsePoint) {
-        throw new WorkspaceExecutionError('REPARSE_POINT', 'workspace path component is a reparse point');
-      }
-      component = dirname(component);
+    const trustedRoot = resource.scope === 'trusted'
+      ? trustedDirs().find((dir) => isInside(dir, inspected.canonicalPath))
+      : undefined;
+    if (resource.scope === 'trusted' && !trustedRoot) {
+      throw new WorkspaceExecutionError(
+        'SCOPE_DENIED',
+        'target is no longer inside a trusted directory',
+      );
     }
+    const stopRoot = resource.scope === 'workspace'
+      ? grant.workspaceRoot
+      : resource.scope === 'scratch'
+        ? grant.scratchRoot
+        : resource.scope === 'trusted'
+          ? trustedRoot
+          : undefined;
+    await assertNoReparseAncestors(inspected.canonicalPath, stopRoot);
     if (inspected.exists) {
       const current = await lstat(inspected.canonicalPath, { bigint: true });
       if (!current.isDirectory() && current.nlink > 1n) {
@@ -168,28 +212,19 @@ export function createWorkspaceExecutor(opts: {
         'workspace mutation target is a reparse point',
       );
     }
-    if (resource.trustAnchor || isTrustAnchorPath(inspected.canonicalPath, opts.trustAnchors)) {
-      throw new WorkspaceExecutionError(
-        'TRUST_ANCHOR',
-        'workspace mutation target is a protected trust anchor',
-      );
+    if (resource.scope === 'workspace' && !isInside(grant.workspaceRoot, inspected.canonicalPath)) {
+      throw new WorkspaceExecutionError('SCOPE_DENIED', 'target escaped the current workspace');
+    }
+    if (resource.scope === 'scratch' && !isInside(grant.scratchRoot, inspected.canonicalPath)) {
+      throw new WorkspaceExecutionError('SCOPE_DENIED', 'target escaped the task scratch root');
     }
     if (
-      resource.scope === 'workspace'
-      && !isInside(grant.workspaceRoot, inspected.canonicalPath)
+      resource.scope === 'trusted'
+      && trustedDirs().some((dir) => equalPath(dir, inspected.canonicalPath))
     ) {
       throw new WorkspaceExecutionError(
-        'SCOPE_DENIED',
-        'target escaped the current workspace',
-      );
-    }
-    if (
-      resource.scope === 'scratch'
-      && !isInside(grant.scratchRoot, inspected.canonicalPath)
-    ) {
-      throw new WorkspaceExecutionError(
-        'SCOPE_DENIED',
-        'target escaped the task scratch root',
+        'CRITICAL_TARGET',
+        'a trusted directory root cannot be replaced',
       );
     }
     if (resource.identity && resource.identity !== inspected.identity) {
@@ -199,10 +234,7 @@ export function createWorkspaceExecutor(opts: {
       );
     }
     const parent = await inspect(dirname(inspected.canonicalPath));
-    if (
-      resource.parentIdentity
-      && resource.parentIdentity !== parent.identity
-    ) {
+    if (resource.parentIdentity && resource.parentIdentity !== parent.identity) {
       throw new WorkspaceExecutionError(
         'PARENT_CHANGED',
         'target parent identity changed after normalization',
@@ -275,7 +307,10 @@ export function createWorkspaceExecutor(opts: {
       current = join(current, segment);
       const probed = await inspect(current);
       if (probed.isReparsePoint) {
-        throw new WorkspaceExecutionError('REPARSE_POINT', `workspace path component is a reparse point: ${current}`);
+        throw new WorkspaceExecutionError(
+          'REPARSE_POINT',
+          `workspace path component is a reparse point: ${current}`,
+        );
       }
       let info;
       try {
@@ -294,51 +329,62 @@ export function createWorkspaceExecutor(opts: {
     }
   };
 
-  const atomicWrite = async (
-    target: string,
-    content: string,
-    mustExist: boolean,
-  ): Promise<'created' | 'modified'> => {
-    if (isPlatformReservedPath(target)) {
-      throw new WorkspaceExecutionError('DENIED', '.sparkii 是平台保留目录');
+  const ensureAuthorizedDirectory = async (
+    targetDir: string,
+    boundaryRoot?: string,
+  ): Promise<void> => {
+    const targetInfo = await inspect(targetDir);
+    let anchor = targetInfo.nearestExistingAncestor;
+    let anchorInfo = await inspect(anchor);
+    if (!anchorInfo.exists || !anchorInfo.isDirectory) {
+      let cursor = resolve(targetDir);
+      for (;;) {
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+        const candidate = await inspect(cursor).catch(() => undefined);
+        if (candidate?.exists && candidate.isDirectory) {
+          anchor = candidate.canonicalPath;
+          anchorInfo = candidate;
+          break;
+        }
+      }
     }
-    const targetExists = await exists(target);
-    if (mustExist && !targetExists) {
-      throw new WorkspaceExecutionError('TARGET_INVALID', 'edit target does not exist');
+    if (anchorInfo.isReparsePoint || !anchorInfo.isDirectory) {
+      throw new WorkspaceExecutionError(
+        'REPARSE_POINT',
+        'authorized ancestor is not a real directory',
+      );
     }
-    if (targetExists) {
-      const current = await lstat(target);
-      if (current.isSymbolicLink()) {
+    if (boundaryRoot && !isInside(boundaryRoot, anchor)) {
+      throw new WorkspaceExecutionError(
+        'SCOPE_DENIED',
+        'directory chain escaped its trusted boundary',
+      );
+    }
+    if (targetInfo.exists) return;
+    const rel = relative(resolve(anchor), resolve(targetDir));
+    let current = resolve(anchor);
+    for (const segment of rel.split(/[\\/]+/).filter(Boolean)) {
+      current = join(current, segment);
+      try {
+        await mkdir(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw new WorkspaceExecutionError(
+            'IO_FAILED',
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+      const info = await lstat(current, { bigint: true });
+      const probed = await inspect(current);
+      if (!info.isDirectory() || info.isSymbolicLink() || probed.isReparsePoint) {
         throw new WorkspaceExecutionError(
-          'REPARSE_POINT',
-          'write target is a symbolic link',
+          probed.isReparsePoint || info.isSymbolicLink() ? 'REPARSE_POINT' : 'TARGET_INVALID',
+          `authorized directory segment is not a real directory: ${current}`,
         );
       }
-      if (!current.isFile()) {
-        throw new WorkspaceExecutionError('TARGET_INVALID', 'write target is not a file');
-      }
-    }
-    const temp = join(
-      dirname(target),
-      `.${basename(target)}.sparkii-${randomUUID()}.tmp`,
-    );
-    let handle;
-    try {
-      handle = await open(temp, 'wx');
-      await handle.writeFile(content, 'utf8');
-      await handle.sync();
-      await handle.close();
-      handle = undefined;
-      await rename(temp, target);
-      return targetExists ? 'modified' : 'created';
-    } catch (error) {
-      try { await handle?.close(); } catch { /* already closed */ }
-      try { await rm(temp, { force: true }); } catch { /* cleanup best effort */ }
-      if (error instanceof WorkspaceExecutionError) throw error;
-      throw new WorkspaceExecutionError(
-        'IO_FAILED',
-        error instanceof Error ? error.message : String(error),
-      );
     }
   };
 
@@ -362,11 +408,17 @@ export function createWorkspaceExecutor(opts: {
       await ensureRoot(grant, 'workspace');
       return inspect(grant.workspaceRoot);
     },
-    async execute(action, grant) {
+    async execute(action, grant, auth) {
       if (action.capability !== 'fs.write') {
         throw new WorkspaceExecutionError(
           'UNSUPPORTED_TOOL',
           `workspace executor cannot perform ${action.capability}`,
+        );
+      }
+      if (!auth || auth.actionId !== action.id || auth.approvedPayloadHash !== action.payloadHash) {
+        throw new WorkspaceExecutionError(
+          'AUTHORIZATION_INVALID',
+          'execution authorization does not match this action',
         );
       }
       if (hashPayload(action.payload) !== action.payloadHash) {
@@ -379,27 +431,58 @@ export function createWorkspaceExecutor(opts: {
 
       if (action.toolName === 'write' || action.toolName === 'edit') {
         const resource = resourceFor(action, 0);
-        const target = await verifyResource(action, grant, resource);
-        if (target.exists && !target.isDirectory && resource.scope === 'workspace') {
-          // Existing file identities were already checked above.
+        const target = await verifyResource(action, grant, resource, auth);
+        if (resource.scope === 'workspace' || resource.scope === 'scratch') {
+          const baseRoot = await ensureRoot(grant, resource.scope);
+          await ensureDirectoryChain(baseRoot, dirname(target.canonicalPath));
+        } else {
+          const trustedRoot = resource.scope === 'trusted'
+            ? trustedDirs().find((dir) => isInside(dir, target.canonicalPath))
+            : undefined;
+          await ensureAuthorizedDirectory(dirname(target.canonicalPath), trustedRoot);
         }
-        const baseRoot = await ensureRoot(grant, resource.scope);
-        await ensureDirectoryChain(baseRoot, dirname(target.canonicalPath));
         const content = String((action.payload as Record<string, unknown>)?.content ?? '');
-        const kind = await atomicWrite(
-          target.canonicalPath,
-          content,
-          action.toolName === 'edit',
-        );
+        let backupPath: string | undefined;
+        const kind = await atomicWriteText(target.canonicalPath, content, {
+          mustExist: action.toolName === 'edit',
+          beforeRename: async () => {
+            const backup = await backupExistingFile({
+              dataDir: opts.dataDir,
+              sessionId: action.sessionId,
+              actionId: action.id,
+              canonicalPath: target.canonicalPath,
+            });
+            backupPath = backup?.backupPath;
+          },
+        }).catch((error: unknown) => {
+          const code = (error as { code?: string } | undefined)?.code;
+          if (code === 'BACKUP_FAILED') {
+            throw new WorkspaceExecutionError(
+              'BACKUP_FAILED',
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          if (code === 'ATOMIC_WRITE_FAILED' || code === 'IO_FAILED') {
+            throw new WorkspaceExecutionError(
+              code,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          throw new WorkspaceExecutionError(
+            'IO_FAILED',
+            error instanceof Error ? error.message : String(error),
+          );
+        });
         return {
           path: target.canonicalPath,
           changes: [{ path: target.canonicalPath, kind }],
+          ...(backupPath ? { backupPath } : {}),
         };
       }
 
       if (action.toolName === 'delete') {
         const resource = resourceFor(action, 0);
-        const target = await verifyResource(action, grant, resource);
+        const target = await verifyResource(action, grant, resource, auth);
         if (!target.exists) {
           throw new WorkspaceExecutionError('TARGET_INVALID', 'delete target does not exist');
         }
@@ -428,8 +511,8 @@ export function createWorkspaceExecutor(opts: {
       if (action.toolName === 'move') {
         const sourceResource = resourceFor(action, 0);
         const destinationResource = resourceFor(action, 1);
-        const source = await verifyResource(action, grant, sourceResource);
-        const destination = await verifyResource(action, grant, destinationResource);
+        const source = await verifyResource(action, grant, sourceResource, auth);
+        const destination = await verifyResource(action, grant, destinationResource, auth);
         if (!source.exists) {
           throw new WorkspaceExecutionError('TARGET_INVALID', 'move source does not exist');
         }
@@ -440,8 +523,15 @@ export function createWorkspaceExecutor(opts: {
           );
         }
         await collectTree(source.canonicalPath);
-        const baseRoot = await ensureRoot(grant, destinationResource.scope);
-        await ensureDirectoryChain(baseRoot, dirname(destination.canonicalPath));
+        if (destinationResource.scope === 'workspace' || destinationResource.scope === 'scratch') {
+          const baseRoot = await ensureRoot(grant, destinationResource.scope);
+          await ensureDirectoryChain(baseRoot, dirname(destination.canonicalPath));
+        } else {
+          const trustedRoot = destinationResource.scope === 'trusted'
+            ? trustedDirs().find((dir) => isInside(dir, destination.canonicalPath))
+            : undefined;
+          await ensureAuthorizedDirectory(dirname(destination.canonicalPath), trustedRoot);
+        }
         try {
           await rename(source.canonicalPath, destination.canonicalPath);
         } catch (error) {
