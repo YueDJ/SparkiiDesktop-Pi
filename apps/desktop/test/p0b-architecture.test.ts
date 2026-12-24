@@ -16,6 +16,14 @@ describe('P0b architecture baseline (transitional)', () => {
     expect(callSiteCount(ipc, 'broker.route(')).toBeGreaterThanOrEqual(2);
     expect(ipc).toContain('rejectLegacyProposalTool');
     expect(workflow).toContain('rejectLegacyProposalTool');
+    const proposeContext = src('apps/desktop/electron/main/contract-review/propose-context.ts');
+    expect(callSiteCount(proposeContext, 'broker.route(')).toBe(1);
+    const ipcBindStart = ipc.indexOf('const bindProposalRequests');
+    const ipcBind = ipc.slice(ipcBindStart, ipc.indexOf('const startSessionTask', ipcBindStart));
+    expect(ipcBind).toContain('rejectLegacyProposalTool');
+    const wfProposalStart = workflow.indexOf('slot.supervisor.onProposal');
+    const wfProposal = workflow.slice(wfProposalStart, workflow.indexOf('workflowAdmission =', wfProposalStart));
+    expect(wfProposal).toContain('rejectLegacyProposalTool');
   });
 
   it('gate.submit only appears in workflow createBroker.request', () => {

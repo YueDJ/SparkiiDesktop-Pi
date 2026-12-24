@@ -4,7 +4,7 @@ import type { BrowserWindow } from 'electron';
 import { LinearRunner, type ProposalDecision, type RunContext, type WorkflowDef } from '@sparkii/agent-host';
 import { connectorWriteProposal } from '@sparkii/agent-host';
 import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef } from '@sparkii/connectors';
-import type { ProposalSubmission } from '@sparkii/approval';
+import type { Proposal, ProposalSubmission } from '@sparkii/approval';
 import type { ModelTask } from '@sparkii/model-router';
 import type { Runtime } from './runtime.js';
 import type { Logger } from './logger.js';
@@ -93,7 +93,16 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
       if (!admissionActive) {
         return { approved: false, status: 'denied', cancelReason: 'owner-inactive', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked' };
       }
-      const p = await rt.gate.submit(req, { profileId: meta.profileId, sessionId: meta.sessionId, actor: rt.subject?.userId ?? 'agent', taskId: meta.proposalTaskId ?? meta.taskId });
+      let p: Proposal;
+      try {
+        p = await rt.gate.submit(req, { profileId: meta.profileId, sessionId: meta.sessionId, actor: rt.subject?.userId ?? 'agent', taskId: meta.proposalTaskId ?? meta.taskId });
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+        if (code === 'AUDIT_FAILED') {
+          return { approved: false, status: 'denied', cancelReason: 'privacy-redacted', code: 'AUDIT_FAILED', ruleId: 'audit.failed', reason: error instanceof Error ? error.message : 'audit failed' };
+        }
+        throw error;
+      }
       const auditCheck = typeof rt.audit?.containsValue === 'function' ? rt.audit.containsValue(p) : false;
       if (p.privacyRedacted || auditCheck) {
         return { approved: false, proposalId: p.id, status: 'denied', code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', cancelReason: 'privacy-redacted' };

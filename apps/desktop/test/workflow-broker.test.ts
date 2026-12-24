@@ -1610,6 +1610,14 @@ describe('P0b broker state transport', () => {
     await expect(pending).resolves.toEqual({ approved: false, proposalId: 'p1', status: 'denied' });
   });
 
+  it('broker maps gate.submit AUDIT_FAILED privacy audit failure to structured denied decision', async () => {
+    const gate = { submit: vi.fn(async () => { throw Object.assign(new Error('db down'), { code: 'AUDIT_FAILED' }); }), cancelPending: vi.fn(), expire: vi.fn() };
+    const rt: any = { gate, audit: { containsValue: () => false }, subject: { userId: 'u1' }, profileOf: () => ({ profile: { security: { approval: { timeoutMs: 60_000 } } } }) };
+    const broker = createBroker(rt, () => null);
+    const d = await broker.request({ requestId: 'r1' } as any, { sessionId: 's1', profileId: 'p1' });
+    expect(d).toMatchObject({ approved: false, status: 'denied', code: 'AUDIT_FAILED', ruleId: 'audit.failed', cancelReason: 'privacy-redacted' });
+  });
+
   it('settle preserves explicit AUDIT_FAILED code over ownerActive and keeps proposalId on cancelTask/cancelSession', async () => {
     const send = vi.fn();
     const proposals = new Map<string, any>();

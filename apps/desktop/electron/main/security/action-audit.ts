@@ -30,6 +30,7 @@ export function auditScopeOf(action: SecurityAction): string {
 }
 
 function summary(ruleId: string, detail: string): string {
+  // 兼容既有 P1 shell 审计契约：Router 将 shellMeta 以 JSON 传入 detail，保留 JSON 形态避免破坏 JSON.parse 断言。
   if (detail.trimStart().startsWith('{')) return detail.replace(/[\r\n]+/g, ' ').slice(0, 512);
   const clean = detail.replace(/[\r\n]+/g, ' ').slice(0, 200);
   return `${ruleId}: ${clean}`.slice(0, 512);

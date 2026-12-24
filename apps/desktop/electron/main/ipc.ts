@@ -636,7 +636,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       if (!owner) return { ok: false, error: { code: 'TASK_REVOKED', message: 'task inactive' } };
       try {
         const binding = captureRuntimeBinding(sessionId);
-        return handleConnectorRead(req, profileId, sessionId, binding, owner, assertOwner);
+        return handleConnectorRead(req, profileId, sessionId, binding, owner, assertOwner, true);
       } catch {
         return { ok: false, error: { code: 'TASK_REVOKED', message: 'runtime binding unavailable' } };
       }
@@ -654,6 +654,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       ?? action.reason;
     const approvalPreviewLines = await buildApprovalPreview(action).catch(() => []);
     const impactLine = approvalPreviewLines.find((line) => line.startsWith('可能影响'));
+    // N12 兼容分支：无 presentation 的本地 fs.write 保留既有中文标签（写入/编辑/删除/移动），
+    // presentation 工具仍以 rawSummary 为准。
     const labels: Record<string, string> = { write: '写入', edit: '编辑', delete: '删除', move: '移动' };
     let summary: string = rawSummary;
     if (action.capability === 'fs.write' && impactLine) {
@@ -717,14 +719,19 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       now: Date.now,
     })
     : undefined;
-  const requestExportBindSavePath = createExportBindSavePath({
-    auditMode: 'business-proposal',
-    resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
-    authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
-    pathProbe: rt.security?.pathProbe as never,
-    buildOldFileSummaryLines: buildOldFileLines,
-    broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+  const failClosedBusinessBindSavePath: import('@sparkii/approval').ConnectorExportRequest['bindSavePath'] = async () => ({
+    ok: false, error: { code: 'TASK_REVOKED', message: 'security unavailable', ruleId: 'platform.security-unavailable' }, kind: 'task-revoked', audited: false,
   });
+  const requestExportBindSavePath = rt.security
+    ? createExportBindSavePath({
+      auditMode: 'business-proposal',
+      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+      pathProbe: rt.security.pathProbe,
+      buildOldFileSummaryLines: buildOldFileLines,
+      broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+    })
+    : failClosedBusinessBindSavePath;
   const connectorActionExecutor: (ConnectorActionExecutor & {
     executeConnectorAction: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
     executeConnectorRead: (action: SecurityAction, grant: TaskGrant, auth: import('@sparkii/approval').ExecutionAuthorization, audit: import('@sparkii/approval').ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: import('@sparkii/agent-host').RuntimeActionHints }) => Promise<import('./security/connector-action-executor.js').ConnectorExecutionOutcome>;
@@ -734,7 +741,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       pathProbe: rt.security.pathProbe, buildOldFileSummaryLines: buildOldFileLines,
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
-      errorStore: { append: (event) => rt.errors.append(event as never) },
+      errorStore: { append: (event) => rt.errors.append(event as Parameters<typeof rt.errors.append>[0]) },
       resolveExportPath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       external: {
         sessionPromptGuard: rt.sessionPromptGuard,
@@ -1197,24 +1204,26 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     subjectUserId: rt.subject?.userId ?? 'agent',
   });
   const contractExportFence = createWorkspaceFileFence(rt.security);
-  const contractBindSavePath = createExportBindSavePath({
-    auditMode: 'business-proposal',
-    resolvePath: async (context) => {
-      const raw = context && context.proposal.payload && typeof context.proposal.payload === 'object'
-        ? (context.proposal.payload as Record<string, unknown>).path : undefined;
-      return typeof raw === 'string' && raw.trim() ? raw : undefined;
-    },
-    authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
-    pathProbe: rt.security?.pathProbe as never,
-    buildOldFileSummaryLines: buildOldFileLines,
-    broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
-    verifyTarget: async ({ context }) => {
-      const current = rt.chatSessions.get(context.proposal.sessionId);
-      const checked = await verifyContractExportWorkspaceTarget({ payload: context.proposal.payload, currentWorkspacePath: current?.workspacePath, fence: contractExportFence });
-      if (!checked.ok) return { ok: false, error: { code: 'TARGET_DENIED', message: checked.message, ruleId: 'contract-export.target' } };
-      return { ok: true };
-    },
-  });
+  const contractBindSavePath = rt.security
+    ? createExportBindSavePath({
+      auditMode: 'business-proposal',
+      resolvePath: async (context) => {
+        const raw = context && context.proposal.payload && typeof context.proposal.payload === 'object'
+          ? (context.proposal.payload as Record<string, unknown>).path : undefined;
+        return typeof raw === 'string' && raw.trim() ? raw : undefined;
+      },
+      authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
+      pathProbe: rt.security.pathProbe,
+      buildOldFileSummaryLines: buildOldFileLines,
+      broker, gate: rt.gate, audit: exportAudit, isCurrentAdmission: isCurrentAdmissionToken,
+      verifyTarget: async ({ context }) => {
+        const current = rt.chatSessions.get(context.proposal.sessionId);
+        const checked = await verifyContractExportWorkspaceTarget({ payload: context.proposal.payload, currentWorkspacePath: current?.workspacePath, fence: contractExportFence });
+        if (!checked.ok) return { ok: false, error: { code: 'TARGET_DENIED', message: checked.message, ruleId: 'contract-export.target' } };
+        return { ok: true };
+      },
+    })
+    : failClosedBusinessBindSavePath;
   // 会话列表的 project.json 标题回退：按工作区去重 + 4 路并发 + mtime 缓存。
   // 内容仍走 fenced 服务（按 sessionId），缓存只按 workspacePath 记结果。
   const resolveProjectTitles = createProjectTitleResolver({
@@ -2791,6 +2800,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     binding: RuntimeRequestBinding,
     owner: TaskOwner,
     assertOrigin: () => void,
+    suppressToolReadAudit = false,
   ): Promise<ConnectorReadResult> {
     const assertBinding = (): void => {
       binding.assertBinding();
@@ -2978,13 +2988,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const mapped = platformKnowledgeFailure(out.error);
       if (mapped) return { ok: false, error: mapped };
     }
-    await rt.audit.append({
-      actor: rt.subject.userId,
-      action: 'tool.read',
-      resource: 'knowledge.search',
-      sessionId,
-      payloadSummary: searchAuditSummary(String(req.args.query ?? ''), out.data),
-    });
+    if (!suppressToolReadAudit) {
+      await rt.audit.append({
+        actor: rt.subject.userId,
+        action: 'tool.read',
+        resource: 'knowledge.search',
+        sessionId,
+        payloadSummary: searchAuditSummary(String(req.args.query ?? ''), out.data),
+      });
+    }
     assertBinding();
     if (out.ok && knowledge.backend !== 'bm25') {
       const data = (out.data ?? {}) as { chunks?: unknown[]; documents?: GroundingTurn['documents'] };
@@ -6579,7 +6591,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return parsed.structure ?? null;
       },
       propose: createContractExportProposeContext({
-        rt: rt as never,
+        rt,
         broker,
         startSessionTask,
         captureRuntimeBinding,

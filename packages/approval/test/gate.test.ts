@@ -646,4 +646,39 @@ describe('P0b gate state APIs', () => {
     expect(gate.isApprovedExecutable(approved)).toBe(false);
     expect(await gate.completeApprovedExecution(approved)).toBeUndefined();
   });
+
+  it('expire transitions using proposal.timeoutMs instead of profile timeout and audits proposal.expired', async () => {
+    const { audit, rows } = makeAudit();
+    const gate = new ApprovalGate({ audit, policy: { requireApproval: [], timeoutMs: 60_000 }, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit({ ...base, timeoutMs: 10 }, meta);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 20);
+    try {
+      const expired = await gate.expire(p.id);
+      expect(expired?.status).toBe('expired');
+      expect(rows.some((r) => r.action === 'proposal.expired')).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('completeApprovedExecution marks executed and surfaces AUDIT_FAILED without mutating map', async () => {
+    const { audit, rows } = makeAudit();
+    const gate = new ApprovalGate({ audit, policy: fs.policy, rbac: fs.rbac });
+    gate.configureProfile('p1', fs);
+    const p = await gate.submit(base, meta);
+    const approved = await gate.decide(p.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    const completed = await gate.completeApprovedExecution(approved);
+    expect(completed?.status).toBe('executed');
+    expect(rows.filter((r) => r.action === 'proposal.executed')).toHaveLength(1);
+
+    const { audit: audit2 } = makeAudit();
+    const gate2 = new ApprovalGate({ audit: audit2, policy: fs.policy, rbac: fs.rbac });
+    gate2.configureProfile('p1', fs);
+    const p2 = await gate2.submit(base, meta);
+    const a2 = await gate2.decide(p2.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    (audit2.append as any).mockRejectedValueOnce(new Error('db down'));
+    await expect(gate2.completeApprovedExecution(a2)).rejects.toMatchObject({ code: 'AUDIT_FAILED' });
+    expect(gate2.get(a2.id)?.status).toBe('approved');
+  });
 });

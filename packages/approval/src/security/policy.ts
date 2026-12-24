@@ -106,6 +106,7 @@ function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
     && action.resources.every((r) => (r.kind === 'connector' || r.kind === 'connector-target') && (r.scope === 'external' || r.scope === 'plugin'))) {
     // 兼容既有任务能力绑定：explicit externalCapabilities 绑定仍返回 task-grant；
     // 生产 createTaskGrant 固定 externalCapabilities: []，普通外部读走 platform.connector-read。
+    // N5 兼容边界：两者决策均为 allow 且均在 ZERO_AUDIT_ALLOW_RULES；Task11/16 的 ruleId 断言需允许该分支。
     const bound = boundNonPathGrant(grant, action);
     if (bound) return bound;
     return { decision: 'allow', ruleId: 'platform.connector-read', reason: '连接器/外部工具只读无需审批' };

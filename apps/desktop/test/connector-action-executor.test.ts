@@ -243,7 +243,148 @@ describe('P0b connector action executor', () => {
     const failAudit = await createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: probe, authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' } as any), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: {} as any, resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any }).executeApprovedExport({ proposal: { ...P1, executionMode: 'proposal', auditMode: 'business-proposal' }, action: { ...action, id: P1.id }, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', actorId: 'u1' } as any, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit, state: { assertExecutable: () => false, failExecution: async () => { throw Object.assign(new Error('audit down'), { code: 'AUDIT_FAILED' }); }, completeExecution: async () => undefined } as any, assertOwner: () => {}, bindSavePath: async () => bound as any });
     expect(failAudit).toMatchObject({ ok: false, error: { code: 'AUDIT_FAILED' }, kind: 'audit-failed', audited: false });
     let ownerOk = true;
-    const ownerRotate = await createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: probe, authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' } as any), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: {} as any, resolveExportPath: async () => out, external: { invokeTool: async (_a: any, _g: any, assertOwner: any) => { ownerOk = false; assertOwner(); return { ok: true, data: {} }; } }, document: {} as any, knowledge: {} as any }).executeConnectorAction(action, { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1' } as any, { approvedHighRisk: false, actionId: 'a0', approvedPayloadHash: P1.payloadHash }, audit, { assertOwner: () => { if (!ownerOk) throw new Error('runtime origin owner inactive'); } });
+    const ownerRotate = await createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: probe, authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' } as any), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: { issue: () => ({ id: 'lease-1', fingerprint: 'fp-1' }), execute: async (_a: any, _l: any, _g: any, fn: any) => fn() } as any, resolveExportPath: async () => out, external: { invokeTool: async (_a: any, _g: any, assertOwner: any) => { ownerOk = false; assertOwner(); return { ok: true, data: {} }; } }, document: {} as any, knowledge: {} as any }).executeConnectorAction(action, { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1' } as any, { approvedHighRisk: false, actionId: 'a0', approvedPayloadHash: P1.payloadHash }, audit, { assertOwner: () => { if (!ownerOk) throw new Error('runtime origin owner inactive'); } });
     expect(ownerRotate).toMatchObject({ failure: { decision: 'denied', code: 'TASK_REVOKED' } });
+  });
+
+  describe('P0b-0b review B1-B5 connector executor', () => {
+    const mkAudit = (over: any = {}) => ({
+      containsValue: () => false,
+      engineAction: vi.fn(async () => {}),
+      businessProvenance: vi.fn(async () => {}),
+      engineProvenance: vi.fn(async () => {}),
+      ...over,
+    });
+    const mkExecutor = (over: any = {}) => createConnectorActionExecutor({
+      broker: { request: vi.fn() } as any, gate: { get: vi.fn(), isApprovedExecutable: vi.fn(() => true), updateApprovedPayload: vi.fn() } as any,
+      audit: mkAudit(), isCurrentAdmission: () => true,
+      pathProbe: { inspect: async (t: string) => ({ displayPath: t, canonicalPath: t, identity: 'id', nearestExistingAncestor: t, isDirectory: false, isReparsePoint: false, exists: false }) } as any,
+      authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' } as any),
+      buildOldFileSummaryLines: async () => [], dataDir: tmpdir(),
+      capabilityGateway: { issue: vi.fn(() => ({ id: 'lease-1', fingerprint: 'fp-1' })), execute: vi.fn(async (_a: any, _l: any, _g: any, fn: any) => fn()) } as any,
+      resolveExportPath: async () => undefined,
+      external: { invokeTool: vi.fn(async () => ({ ok: true, data: { ok: true } })) },
+      document: { executeDocumentRead: vi.fn(async () => ({ ok: true, data: { text: 'ok' } })), agentDisplayName: () => 'p' },
+      knowledge: { runSearch: vi.fn(async () => ({ ok: true, data: { chunks: [] } })), fetchDocument: vi.fn(async () => ({ ok: true, data: { path: 'x' } })) },
+      ...over,
+    });
+    const readAction = (toolName = 'document.read', over: any = {}): SecurityAction => ({
+      id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName,
+      capability: 'fs.read', approvalClass: 'auto', resources: [{ kind: 'path', value: 'C:/ws/a.docx', scope: 'workspace' }],
+      payload: { documents: ['C:/ws/a.docx'], query: 'q' }, payloadHash: 'h', risk: 'read', reason: 'r', ...over,
+    } as any);
+    const connectorAction = (toolName = 'tender.status', over: any = {}): SecurityAction => ({
+      id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName,
+      capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector-target', value: 'connector-target:T-1', scope: 'external' }],
+      payload: { targetTenderId: 'T-1' }, payloadHash: 'h', risk: 'write', reason: 'r', externalEffect: 'connector', ...over,
+    } as any);
+    const grant = { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', expiresAt: Date.now() + 60_000 } as any;
+    const auth = { approvedHighRisk: false, actionId: 'a0', approvedPayloadHash: 'h' };
+
+    it('B1 executeConnectorRead treats document/knowledge ok:false as failure, writes tool.read.failed + action.failed and awaits tool.read audit', async () => {
+      const audit = mkAudit();
+      const documentExec = vi.fn(async () => ({ ok: false, error: { code: 'DOC_UNSUPPORTED', message: 'bad doc' } }));
+      const executor = mkExecutor({ audit, document: { executeDocumentRead: documentExec, agentDisplayName: () => 'p' } });
+      const failed = await executor.executeConnectorRead(readAction('document.read'), grant, auth, audit, { assertOwner: () => {} });
+      expect(failed).toMatchObject({ failure: { decision: 'failed', code: 'DOC_UNSUPPORTED', ruleId: 'action.execution-failed', audited: true } });
+      expect(audit.engineAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'action.failed', ruleId: 'action.execution-failed' }));
+      expect(audit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.failed', resource: 'document.read' }));
+      expect(audit.engineProvenance).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read', decision: 'allowed' }));
+
+      const okAudit = mkAudit();
+      const okExec = mkExecutor({ audit: okAudit });
+      const ok = await okExec.executeConnectorRead(readAction('document.read'), grant, auth, okAudit, { assertOwner: () => {} });
+      expect(ok).toMatchObject({ result: { ok: true } });
+      expect(okAudit.engineProvenance).toHaveBeenCalledTimes(1);
+      expect(okAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read', decision: 'allowed' }));
+      expect(okAudit.engineProvenance.mock.calls[0][0].payloadSummary).toContain('documents');
+
+      const failAudit = mkAudit({ engineProvenance: vi.fn(async (e: any) => { if (e.type === 'tool.read') throw new Error('audit down'); }) });
+      const failAuditExec = mkExecutor({ audit: failAudit });
+      const auditFailed = await failAuditExec.executeConnectorRead(readAction('document.read'), grant, auth, failAudit, { assertOwner: () => {} });
+      expect(auditFailed).toMatchObject({ failure: { decision: 'failed', code: 'AUDIT_FAILED', ruleId: 'audit.failed', audited: false } });
+    });
+
+    it('B2 executeConnectorAction issues/consumes a gateway lease, writes gateway provenance and blocks on gateway errors', async () => {
+      const audit = mkAudit();
+      const gateway = { issue: vi.fn(() => ({ id: 'lease-1', fingerprint: 'fp-1' })), execute: vi.fn(async (_a: any, _l: any, _g: any, fn: any) => fn()) };
+      const invokeTool = vi.fn(async () => ({ ok: true, data: { ok: true } }));
+      const executor = mkExecutor({ audit, capabilityGateway: gateway, external: { invokeTool } });
+      const ok = await executor.executeConnectorAction(connectorAction(), grant, auth, audit, { assertOwner: () => {} });
+      expect(ok).toMatchObject({ result: { ok: true } });
+      expect(gateway.issue).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'tender.status' }), grant);
+      expect(gateway.execute).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'tender.status' }), 'lease-1', grant, expect.any(Function));
+      expect(invokeTool).toHaveBeenCalledTimes(1);
+      expect(audit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'gateway.lease-issued', actionId: 'a0', payloadHash: 'h' }));
+
+      const blockedAudit = mkAudit();
+      const blockedGateway = { issue: vi.fn(() => ({ id: 'lease-1', fingerprint: 'fp-1' })), execute: vi.fn(async () => { throw Object.assign(new Error('frozen'), { code: 'FROZEN_TARGET_CHANGED' }); }) };
+      const blockedInvoke = vi.fn();
+      const blocked = await mkExecutor({ audit: blockedAudit, capabilityGateway: blockedGateway, external: { invokeTool: blockedInvoke } }).executeConnectorAction(connectorAction(), grant, auth, blockedAudit, { assertOwner: () => {} });
+      expect(blocked).toMatchObject({ failure: { decision: 'denied', code: 'TARGET_DENIED', audited: true } });
+      expect(blockedAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'gateway.execution-blocked' }));
+      expect(blockedAudit.engineAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'action.denied' }));
+      expect(blockedInvoke).not.toHaveBeenCalled();
+
+      const expiredAudit = mkAudit();
+      const expired = await mkExecutor({ audit: expiredAudit, capabilityGateway: { issue: vi.fn(() => { throw Object.assign(new Error('expired'), { code: 'TASK_EXPIRED' }); }), execute: vi.fn() } }).executeConnectorAction(connectorAction(), grant, auth, expiredAudit, { assertOwner: () => {} });
+      expect(expired).toMatchObject({ failure: { decision: 'denied', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', audited: true } });
+    });
+
+    it('B3 entry assertOwner failure maps to TASK_REVOKED/action.denied instead of escaping', async () => {
+      const audit = mkAudit();
+      const action = connectorAction();
+      const executor = mkExecutor({ audit });
+      const actionOut = await executor.executeConnectorAction(action, grant, auth, audit, { assertOwner: () => { throw new Error('owner inactive'); } });
+      expect(actionOut).toMatchObject({ failure: { decision: 'denied', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', audited: true } });
+      expect(audit.engineAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'action.denied' }));
+      const readAudit = mkAudit();
+      const readOut = await mkExecutor({ audit: readAudit }).executeConnectorRead(readAction('document.read'), grant, auth, readAudit, { assertOwner: () => { throw new Error('owner inactive'); } });
+      expect(readOut).toMatchObject({ failure: { decision: 'denied', code: 'TASK_REVOKED', ruleId: 'task-grant.revoked', audited: true } });
+      expect(readAudit.engineProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool.read.denied' }));
+    });
+
+    it('B4 business finalizeFailure undefined and non-AUDIT_FAILED writes execution.blocked + error-store', async () => {
+      const P1 = { id: 'p1', requestId: 'r1', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: 1 } as Proposal;
+      const action = { id: 'p1', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as any;
+      const bound = { ok: true as const, canonicalPath: join(tmpdir(), 'out.docx'), approvedAction: action, canonicalProposal: P1, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } };
+      const audit = mkAudit();
+      const errors: any[] = [];
+      const executor = mkExecutor({ audit, errorStore: { append: (rec: any) => errors.push(rec) }, capabilityGateway: { issue: () => ({ id: 'l', fingerprint: 'f' }), execute: async (_a: any, _l: any, _g: any, fn: any) => fn() } });
+      const res = await executor.executeApprovedExport({ proposal: P1, action, grant, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit, state: { assertExecutable: () => true, completeExecution: async () => undefined, failExecution: async () => undefined } as any, assertOwner: () => {}, bindSavePath: async () => bound as any });
+      expect(res).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, kind: 'validation-failed', audited: false });
+      expect(audit.businessProvenance).toHaveBeenCalledWith(expect.objectContaining({ type: 'execution.blocked', proposalId: 'p1' }));
+      expect(errors.length).toBeGreaterThan(0);
+    });
+
+    it('B5 business P2 pending blocked is attributed to P1 with second-confirmation-pending and does not failExecution', async () => {
+      const P1 = { id: 'p1', requestId: 'r1', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: 1 } as Proposal;
+      const action = { id: 'p1', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as any;
+      const audit = mkAudit();
+      const failExecution = vi.fn(async () => P1);
+      const executor = mkExecutor({ audit });
+      const res = await executor.executeApprovedExport({ proposal: P1, action, grant, admission: toMainAdmissionToken(token), auditMode: 'business-proposal', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution } as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: false, error: { code: 'EXPORT_OVERWRITE_CANCELLED', message: 'cancelled', ruleId: 'report.export.overwrite-confirm' }, kind: 'pending-cancelled', audited: false, canonicalProposalId: 'p2' }) as any });
+      expect(res).toMatchObject({ ok: false, kind: 'pending-cancelled', audited: false, canonicalProposalId: 'p2' });
+      expect(failExecution).not.toHaveBeenCalled();
+      expect(audit.engineAction).not.toHaveBeenCalled();
+      expect(audit.businessProvenance).toHaveBeenCalledTimes(1);
+      expect(audit.businessProvenance).toHaveBeenCalledWith({ type: 'execution.blocked', proposalId: 'p1', toolName: 'report.export', sessionId: 's1', detail: 'second-confirmation-pending' });
+    });
+
+    it('N2/N8 helper rejects business parentActionId; gateway issue failure fails closed with TASK_REVOKED', async () => {
+      const P1 = { id: 'p1', requestId: 'r1', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', status: 'approved', createdAt: 1 } as Proposal;
+      const action = { id: 'p1', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as any;
+      const audit = mkAudit();
+      const broker = { request: vi.fn() };
+      const res = await requestSecondaryExportConfirmation({ broker, gate: { get: vi.fn(), isApprovedExecutable: () => true, updateApprovedPayload: vi.fn() } as any, audit, isCurrentAdmission: () => true }, { originalAction: action, originalProposal: P1, grant, admission: toMainAdmissionToken(token), boundPayload: { title: 'T', format: 'docx', path: 'C:/ws/out.docx' }, risk: 'write', previewLines: ['p'], ruleId: 'report.export.overwrite-confirm', auditMode: 'business-proposal', parentActionId: action.id, assertOwner: () => {} });
+      expect(res).toMatchObject({ ok: false, error: { code: 'APPROVAL_INVALIDATED' }, canonicalProposal: P1 });
+      expect(broker.request).not.toHaveBeenCalled();
+
+      const issueFailAudit = mkAudit();
+      const engineProposal = { ...P1, executionMode: 'caller', auditMode: 'engine-action' } as Proposal;
+      const engineAction = { ...action, id: P1.requestId } as SecurityAction;
+      const issueFail = await mkExecutor({ audit: issueFailAudit, capabilityGateway: { issue: vi.fn(() => { throw Object.assign(new Error('expired'), { code: 'TASK_EXPIRED' }); }), execute: vi.fn() } }).executeApprovedExport({ proposal: engineProposal, action: engineAction, grant, admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit: issueFailAudit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: true, canonicalPath: join(tmpdir(), 'x.docx'), approvedAction: engineAction, canonicalProposal: engineProposal, authorization: { approvedHighRisk: false, actionId: engineAction.id, approvedPayloadHash: engineProposal.payloadHash } }) as any });
+      expect(issueFail).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked' });
+    });
   });
 });
