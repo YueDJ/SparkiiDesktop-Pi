@@ -127,6 +127,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
     }
     const resolution = resolveAccount();
     if (resolution.state === 'unconfirmed') return identityUnconfirmed();
+
     if (action.startsWith('attachment.')) {
       if (!rt.radarAttachments) return fail('UNAVAILABLE', 'attachment cache is unavailable');
       const parseTenderMeta = (value: unknown): {
@@ -260,7 +261,7 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       }
       return fail('LOCAL_ACTION_NOT_FOUND', 'unknown attachment action');
     }
-    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.sync.status' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
+    if (action === 'radar.lifecycle.snapshot' || action === 'radar.lifecycle.tender.get' || action === 'radar.lifecycle.tender.detail' || action === 'radar.lifecycle.sync' || action === 'radar.lifecycle.sync.status' || action === 'radar.lifecycle.removed.list' || action === 'radar.lifecycle.removed.ack' || action === 'radar.lifecycle.removed.record' || action === 'radar.lifecycle.forbidden' || action === 'radar.capabilities.get' || action === 'radar.capabilities.probe') {
       if (action === 'radar.capabilities.get') {
         const snapshot = rt.radarCapabilities?.snapshot(resolution.state === 'confirmed' ? resolution.accountKey : undefined)
           ?? { state: 'capability_unknown', legacy: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false }, confirmed: false };
@@ -321,6 +322,41 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
         });
         if (!result.ok) return fail(result.code, result.message ?? result.code);
         return { ok: true, data: { notModified: result.notModified, ...(result.row ? { row: publicTenderRow(result.row) } : {}) } };
+      }
+      if (action === 'radar.lifecycle.removed.list') {
+        const rows = rt.radarLifecycle.listRemoved(accountKey);
+        return { ok: true, data: { items: rows } };
+      }
+      if (action === 'radar.lifecycle.removed.ack') {
+        const id = args.id;
+        if (id !== undefined && !safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
+        const acknowledged = rt.radarLifecycle.acknowledgeRemoved(accountKey, typeof id === 'string' ? id : undefined);
+        return { ok: true, data: { acknowledged } };
+      }
+      if (action === 'radar.lifecycle.removed.record') {
+        const id = args.id;
+        if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid removed id');
+        const reason = ['deleted', 'excluded', 'unknown', 'band_reject', 'archived', 'unarchived'].includes(String(args.reason)) ? String(args.reason) : 'unknown';
+        const result = await rt.radarLifecycle.recordRemovedFromDetail(accountKey, id, reason);
+        return { ok: true, data: result };
+      }
+      if (action === 'radar.lifecycle.forbidden') {
+        // Read GET 403/ACCESS_DISABLED (design §3.5): clear metadata/token via the shared idempotent
+        // cleanup and run the bytes-first attachment cleanup protocol; login ticket stays intact.
+        // Coordinator/hub forbidden paths may already have done this: do not clear twice or bump
+        // generation again, and preserve the first/original error code (ACCESS_DISABLED).
+        const rawCode = typeof args.code === 'string' && args.code.trim() ? args.code.trim().slice(0, 64) : undefined;
+        const upper = rawCode?.toUpperCase();
+        const code = upper === 'ACCESS_DISABLED' || upper === 'PLATFORM_ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+        const alreadyCleared = rt.radarLifecycle.isReadForbiddenStateCleared(accountKey);
+        rt.radarLifecycle.ensureMetadataCleared(accountKey, code);
+        // Only retry cleanup when cleanup was not completed yet or failed index rows remain.
+        const needsCleanup = !alreadyCleared || rt.radarLifecycle.hasAccountAttachmentIndex(accountKey);
+        const outcome = needsCleanup
+          ? await rt.radarLifecycle.cleanupAccountAttachments(accountKey, 'forbidden')
+          : { ok: true };
+        if (!alreadyCleared) rt.radarLifecycle.emitCacheChanged({ reason: 'forbidden', code });
+        return { ok: true, data: { forbidden: true, cleared: true, cleanupFailed: outcome.ok === false, ...(alreadyCleared ? { skipped: true } : {}) } };
       }
       if (action === 'radar.lifecycle.tender.get') {
         if (!safeLocalId(args.id)) return fail('INVALID_ARGS', 'invalid tender id');

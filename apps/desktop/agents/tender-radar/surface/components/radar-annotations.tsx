@@ -27,6 +27,8 @@ export interface RadarAnnotationsProps {
   onNotesChange(next: Record<string, PersonalNote[]>): void;
   onTenderPatch(tenderId: string, patch: Partial<Tender>): void;
   onWriteConflict?(reason: unknown, context: { action: 'annotation.create' | 'annotation.update' | 'annotation.delete' }): void;
+  /** Read GET 403 enters the unified whole-account permission revocation when wired by surface. */
+  onReadForbidden?(code?: 'FORBIDDEN' | 'ACCESS_DISABLED'): void;
   conflictRefreshNonce?: number;
   onFocusOriginal?(anchor: string): void;
 }
@@ -128,7 +130,7 @@ function annotationErrorCard(reason: unknown, action: 'create' | 'update' | 'del
 export function RadarAnnotations(props: RadarAnnotationsProps) {
   const {
     item, notes, allNotes, manualTenderIds, draft, capabilities, offline, client, store,
-    onDraftChange, onNotesChange, onTenderPatch, onWriteConflict, conflictRefreshNonce, onFocusOriginal,
+    onDraftChange, onNotesChange, onTenderPatch, onWriteConflict, onReadForbidden, conflictRefreshNonce, onFocusOriginal,
   } = props;
   const annotationsEnabled = capabilities.confirmed && capabilities.state === 'ready' && capabilities.enabled.annotations === true;
   const writeEnabled = annotationsEnabled && capabilities.enabled.writeIdempotency === true;
@@ -297,6 +299,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       if (itemIdRef.current !== tenderId) return;
       const error = reason as { code?: string; status?: number };
       if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
+        if (onReadForbidden) { onReadForbidden(error?.code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN'); return; }
         accessDeniedHit = true;
         setAccessDenied(true);
         setForbiddenDismissed(false);
@@ -397,6 +400,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       if (itemIdRef.current !== tenderId) return;
       const error = reason as { code?: string; status?: number };
       if (error?.code === 'FORBIDDEN' || error?.code === 'ACCESS_DISABLED' || error?.status === 403) {
+        if (onReadForbidden) { onReadForbidden(error?.code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN'); return; }
         setAccessDenied(true);
         setAnnotations([]);
         setListState({ tenderRevision: null, complete: false, fetchedAt: null });
@@ -956,7 +960,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
     /> : null}
 
     <div className="annotation-team-zone" data-testid="annotation-team-zone">
-      <div className="section-head"><h3>{teamTitle}</h3><span className="badge outline">团队成员可见</span></div>
+      <div className="section-head"><h3 data-testid="team-annotations-heading">{teamTitle}</h3><span className="badge outline">团队成员可见</span></div>
       {listError ? <div className="state-banner offline" role="status" data-testid="annotation-list-error">
         {listError}
         <button type="button" className="btn small" data-testid="annotation-list-retry" onClick={() => { attemptedKeyRef.current = null; void fetchAnnotations(item.revision, { force: true }); }}>重试</button>
