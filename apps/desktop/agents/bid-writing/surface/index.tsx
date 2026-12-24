@@ -29,7 +29,7 @@ import { checkPatchOwnership, patchRejectionMessage, patchTailOf } from './block
 import { loadIndex as loadVersionIndex, restoreFile, restoreVersion, snapshot, type VersionMeta } from './version-store.js';
 import { describeSaveOutcome, SNAPSHOT_RETRY_HINT, type SnapshotAttempt } from './save-outcome.js';
 import { createSessionLoadGuard, runExclusiveSessionLoad } from './session-load.js';
-import { runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
+import { describeFailure, runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 import { handoffImportNotice, importTenderHandoff, readTenderHandoff } from './tender-handoff.js';
 import { buildStartWritingPrompt, collectWorkspaceListing } from '../../../shared/bid-project/start-prompt.js';
 import { buildIndex, loadIndex as loadMaterialIndex, loadMaterialDocs, retrieve } from './project-index.js';
@@ -684,6 +684,17 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [statusTone, setStatusTone] = useState<StatusTone>('info');
   // S4 (P1-11)：会话加载代际票据——切会话就换代，过期请求的 setState 全部丢弃。
   const sessionLoadGuardRef = useRef(createSessionLoadGuard());
+  // 卸载即作废所有在途会话请求：迟到的读取/刷新不得再调 IPC 或写 state
+  // （测试 teardown 摘掉 window.sparkii 后，未取消的 fire-and-forget 刷新会抛
+  // `api().workspaceRead is not a function` 变成进程级 unhandled rejection）。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionLoadGuardRef.current.leave();
+    };
+  }, []);
   // 招标雷达交接单：同一会话只尝试导一次（导入成功后靠下面这次重载进入准备阶段，
   // 第二次加载已能读到 project.json，不会再落进这个分支）。
   const handoffImportedRef = useRef<Set<string>>(new Set());
@@ -760,19 +771,47 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       return !open;
     });
   };
-  const refreshRequirements = useCallback(async (sid: string) => {
-    const next = await readRequirements(sid);
-    // S4：切会话后迟到的清单不许盖到新会话上。
-    if (sessionLoadGuardRef.current.activeSessionId() !== sid) return;
-    setRequirements(next);
+  // 清单刷新的请求代次：同一会话里连点「重新读取」/ 产物事件连发时，
+  // 只允许最新一次请求落地，旧请求的迟到结果直接丢弃。
+  const requirementsRequestRef = useRef(0);
+  const refreshRequirements = useCallback(async (sid: string): Promise<void> => {
+    if (!sid) return;
+    const guard = sessionLoadGuardRef.current;
+    // 读之前就守卫：切走 / 卸载之后连 IPC 都不再发起（S4 + teardown 不泄漏）。
+    if (!mountedRef.current || guard.activeSessionId() !== sid) return;
+    const requestId = requirementsRequestRef.current + 1;
+    requirementsRequestRef.current = requestId;
+    const isCancelled = () => (
+      !mountedRef.current
+      || guard.activeSessionId() !== sid
+      || requirementsRequestRef.current !== requestId
+    );
+    const outcome = await runWithLoading(() => readRequirements(sid), {
+      isCancelled,
+      onValue: (next) => {
+        // S4：切会话后迟到的清单不许盖到新会话上；runWithLoading 已按 isCancelled 过滤。
+        setRequirements(next);
+      },
+      onError: (detail) => {
+        notify(withDetail('要求清单读取失败，可点「重新读取」重试', detail), 'error');
+      },
+    });
+    if (outcome.status !== 'ok' || outcome.value.state !== 'ok' || isCancelled()) return;
+    const next = outcome.value;
     // 核对结果落成项目内只读摘要（含 generatedAt），列表页只读它、不重算、不调模型。
     // generatedAt 取清单自己的 updatedAt：那是核对真正发生的时刻。
-    if (next.state === 'ok') {
-      const sourceUpdatedAt = next.data.updatedAt ?? Date.now();
-      await syncRequirementSummary(sid, next.data.items, sourceUpdatedAt);
-      summaryDirtyRef.current = true;
-    }
-  }, []);
+    const sourceUpdatedAt = next.data.updatedAt ?? Date.now();
+    await runWithLoading(
+      () => syncRequirementSummary(sid, next.data.items, sourceUpdatedAt, { isCancelled }),
+      {
+        isCancelled,
+        onValue: () => { summaryDirtyRef.current = true; },
+        onError: (detail) => {
+          notify(withDetail('要求清单摘要更新失败，清单已重新读取', detail), 'error');
+        },
+      },
+    );
+  }, [notify]);
   // Setup phase (P9): inputs the user can revise before writing begins.
   const [setupReq, setSetupReq] = useState('');
   const [setupMaterials, setSetupMaterials] = useState<Array<{ name: string; text: string }>>([]);
@@ -1520,7 +1559,10 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setActiveProject(p);
       setView('workbench');
       // 首载整本读一遍（建立 `chapterFileBasesRef` 基线 + 全文视图）。
-      void refreshFullChapters(sessionId, p);
+      void refreshFullChapters(sessionId, p).catch((reason) => {
+        if (!isCurrent()) return;
+        notify(withDetail('章节刷新失败，可重新打开项目重试', describeFailure(reason)), 'error');
+      });
       // 要求清单跟着项目走：同一工作区里的每条对话读的都是同一份文件。
       void refreshRequirements(sessionId);
       // 草稿标记是项目级的（localStorage），切会话后仍然可见。
@@ -1560,7 +1602,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       },
       onSettled: () => setSessionLoading(false),
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      // 离开/卸载时作废本代票据：在途的会话加载与后续刷新立即失效。
+      guard.leave();
+    };
   }, [sessionId, refreshFullChapters, refreshRequirements, markChapterDirty, notify, leaveProjectView, openProjectList, mode, session.meta.workspacePath, sessionReload]);
 
   // 切会话（对话记录 / 侧栏）时，未保存的编辑不能让用户以为“保存了”：
@@ -1844,48 +1890,55 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   ) => {
     if (!sessionId || view !== 'workbench') return;
     const guard = sessionLoadGuardRef.current;
-    const isCurrent = () => guard.activeSessionId() === sessionId;
-    // ① 一次 project.json 读（大纲/标题/进度的权威来源）。
-    const read = await readProject(sessionId);
-    if (!read || !isCurrent()) return;
-    // ② 只重读被写过的章节；状态机与全文视图共用这一次读取。
-    const p = await syncChaptersFromDisk(sessionId, read, hint.files ?? new Set<string>());
+    const isCurrent = () => mountedRef.current && guard.activeSessionId() === sessionId;
     if (!isCurrent()) return;
-    // 要求清单只在产物事件点名它（或 project.json 变了，抽取回合会一起写）时重读。
-    if (hint.requirements || hint.project) void refreshRequirements(sessionId);
-    setActiveProject((prev) => {
-      const same = prev && JSON.stringify({ ...prev, updatedAt: 0 }) === JSON.stringify({ ...p, updatedAt: 0 });
-      return same ? prev : { ...p, workspacePath: prev?.workspacePath ?? p.workspacePath };
-    });
-    // 项目列表：只更新当前这一行，不 listChatSessions + 逐工作区重读（F3）。
-    patchProjectRow(p);
-    // 章节跟随：当前选中章节仍在 → 用同一批正文喂编辑器；大纲被整体重建 → 落到第一章。
-    const currentCh = p.chapters.find((c) => c.id === activeChapterRef.current);
-    const target = currentCh ?? p.chapters[0];
-    if (!target?.file) {
-      if (p.chapters.length === 0 && activeChapterRef.current !== null) {
-        setActiveChapter(null);
-        setChapterText('');
-        markChapterDirty(false);
+    try {
+      // ① 一次 project.json 读（大纲/标题/进度的权威来源）。
+      const read = await readProject(sessionId);
+      if (!read || !isCurrent()) return;
+      // ② 只重读被写过的章节；状态机与全文视图共用这一次读取。
+      const p = await syncChaptersFromDisk(sessionId, read, hint.files ?? new Set<string>());
+      if (!isCurrent()) return;
+      // 要求清单只在产物事件点名它（或 project.json 变了，抽取回合会一起写）时重读。
+      if (hint.requirements || hint.project) void refreshRequirements(sessionId);
+      setActiveProject((prev) => {
+        const same = prev && JSON.stringify({ ...prev, updatedAt: 0 }) === JSON.stringify({ ...p, updatedAt: 0 });
+        return same ? prev : { ...p, workspacePath: prev?.workspacePath ?? p.workspacePath };
+      });
+      // 项目列表：只更新当前这一行，不 listChatSessions + 逐工作区重读（F3）。
+      patchProjectRow(p);
+      // 章节跟随：当前选中章节仍在 → 用同一批正文喂编辑器；大纲被整体重建 → 落到第一章。
+      const currentCh = p.chapters.find((c) => c.id === activeChapterRef.current);
+      const target = currentCh ?? p.chapters[0];
+      if (!target?.file) {
+        if (p.chapters.length === 0 && activeChapterRef.current !== null) {
+          setActiveChapter(null);
+          setChapterText('');
+          markChapterDirty(false);
+        }
+        return;
       }
-      return;
+      // 正文来自本章刚读过的快照：不再单为编辑器多读一遍盘。
+      const disk = chapterFileBasesRef.current?.get(target.file) ?? '';
+      if (!currentCh) {
+        setActiveChapter(target.id);
+        localStorage.setItem(`bw:chapter:${p.id}`, target.id);
+        chapterBaseRef.current = disk;
+        markChapterDirty(false);
+        setChapterText(disk);
+        return;
+      }
+      // 用户正在手动编辑且未保存时，绝不覆盖编辑器内容。
+      if (!chapterDirtyRef.current) {
+        chapterBaseRef.current = disk;
+        setChapterText(disk);
+      }
+    } catch (reason) {
+      // 刷新失败要有归宿：已切走/卸载则静默丢弃，仍在当前视图则明确报错。
+      if (!isCurrent()) return;
+      notify(withDetail('工作台刷新失败，可稍后重试', describeFailure(reason)), 'error');
     }
-    // 正文来自本章刚读过的快照：不再单为编辑器多读一遍盘。
-    const disk = chapterFileBasesRef.current?.get(target.file) ?? '';
-    if (!currentCh) {
-      setActiveChapter(target.id);
-      localStorage.setItem(`bw:chapter:${p.id}`, target.id);
-      chapterBaseRef.current = disk;
-      markChapterDirty(false);
-      setChapterText(disk);
-      return;
-    }
-    // 用户正在手动编辑且未保存时，绝不覆盖编辑器内容。
-    if (!chapterDirtyRef.current) {
-      chapterBaseRef.current = disk;
-      setChapterText(disk);
-    }
-  }, [sessionId, view, patchProjectRow, markChapterDirty, refreshRequirements, syncChaptersFromDisk]);
+  }, [sessionId, view, patchProjectRow, markChapterDirty, refreshRequirements, syncChaptersFromDisk, notify]);
 
   // P0：正文重读的触发源是产物版本事件（`batch` 单调递增）。没有任何 token 依赖：
   // 一个 token tick 都不发、只发一条产物事件，正文也必须更新；反之只发 token

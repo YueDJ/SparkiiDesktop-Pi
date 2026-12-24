@@ -171,17 +171,21 @@ function emptySession(): AgentSession {
   return { entries: [], streaming: false, meta: {} };
 }
 
-function renderSurface() {
-  return render(
+function surfaceElement(sessionId = 's1') {
+  return (
     <BidWritingSurface
       agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' } as never}
-      sessionId="s1"
+      sessionId={sessionId}
       mode="live"
       session={emptySession()}
       actions={actions as never}
       title="智慧园区投标文件"
-    />,
+    />
   );
+}
+
+function renderSurface(sessionId = 's1') {
+  return render(surfaceElement(sessionId));
 }
 
 describe('requirements-store — 读宽容、写回可核对', () => {
@@ -382,6 +386,48 @@ describe('标书工作台 — 要求清单面板接的是工作区文件', () =>
     fireEvent.click(toggle);
     expect(screen.queryByText('R-002')).toBeNull();
     expect(screen.getByText('全文 · 只读')).toBeTruthy();
+  });
+
+  it('切会话后迟到的旧会话清单不许盖到新会话上（S4）', async () => {
+    const reqJson = (id: string, text: string) => JSON.stringify({
+      version: 1,
+      source: { file: 'input/招标文件.md', importedAt: 1 },
+      items: [{
+        id, kind: 'scoring', text, chapterId: '', owner: '',
+        status: 'uncovered', evidence: '', note: '',
+      }],
+    });
+    const oldReq = reqJson('R-OLD', '旧会话的清单');
+    const newReq = reqJson('R-NEW', '新会话的清单');
+    const api = makeApi({ [REQUIREMENTS_FILE]: newReq });
+    const originalRead = api.workspaceRead.getMockImplementation()!;
+    let resolveOld!: (value: unknown) => void;
+    api.workspaceRead.mockImplementation((arg: any) => {
+      if (arg?.path === REQUIREMENTS_FILE) {
+        if (arg.sessionId === 's1') {
+          return new Promise((resolve) => { resolveOld = resolve; });
+        }
+        if (arg.sessionId === 's2') {
+          return Promise.resolve({ ok: true, op: 'read', path: REQUIREMENTS_FILE, content: newReq });
+        }
+      }
+      return originalRead(arg);
+    });
+    (window as any).sparkii = api;
+    const view = renderSurface('s1');
+    await screen.findByText('章节大纲');
+    await waitFor(() => expect(typeof resolveOld).toBe('function'));
+
+    view.rerender(surfaceElement('s2'));
+    expect(await screen.findByText('R-NEW')).toBeTruthy();
+
+    // 旧会话的清单现在才返回：不许覆盖新会话已经显示的要求矩阵。
+    await act(async () => {
+      resolveOld({ ok: true, op: 'read', path: REQUIREMENTS_FILE, content: oldReq });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText('R-NEW')).toBeTruthy();
+    expect(screen.queryByText('R-OLD')).toBeNull();
   });
 
   it('shows the empty state and never overwrites a broken requirements file', async () => {

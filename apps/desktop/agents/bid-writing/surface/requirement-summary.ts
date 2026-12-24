@@ -87,6 +87,7 @@ export async function syncRequirementSummary(
   sessionId: string,
   checks: ReadonlyArray<RequirementCheckLike>,
   sourceUpdatedAt: number,
+  options: { isCancelled?: () => boolean } = {},
 ): Promise<RequirementSummary | null> {
   if (checks.length === 0) return null;
   // 已有"完全没有核对痕迹"的清单时不生成摘要：那只是刚提取、还没核对，
@@ -97,7 +98,10 @@ export async function syncRequirementSummary(
   if (!checked) return null;
   const next = buildRequirementSummary(checks, sourceUpdatedAt, sourceUpdatedAt);
   const saved = await readRequirementSummary(sessionId);
+  // 摘要读还在飞时工作台可能已切会话/卸载：不再发起后续写盘。
+  if (options.isCancelled?.()) return saved;
   if (summaryMatchesSummary(saved, next)) return saved;
+  if (options.isCancelled?.()) return saved;
   const ok = await writeRequirementSummary(sessionId, next);
   return ok ? next : saved;
 }

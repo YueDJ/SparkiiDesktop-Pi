@@ -291,6 +291,143 @@ describe('P0 正文重读的因果（产物版本事件驱动）', () => {
     expect(pathsOf(api)).not.toContain('output/versions/v3/01-投标函.md');
   }, 15000);
 
+  const REQUIREMENTS_WITH_COVERAGE = JSON.stringify({
+    version: 1,
+    source: { file: 'input/招标文件.md', importedAt: 1 },
+    items: [{
+      id: 'R-001',
+      kind: 'scoring',
+      text: '技术方案针对性',
+      chapterId: '2',
+      owner: '',
+      status: 'covered',
+      evidence: '第 2 章已覆盖',
+      note: '',
+    }],
+  });
+
+  /** 进程级 unhandled rejection 探针：`void` 出去的迟到刷新只能靠它证明没泄漏。 */
+  function trackUnhandledRejections() {
+    const seen: unknown[] = [];
+    const listener = (reason: unknown) => { seen.push(reason); };
+    process.on('unhandledRejection', listener);
+    return {
+      seen,
+      stop: () => { process.off('unhandledRejection', listener); },
+    };
+  }
+
+  async function flushRejections(): Promise<void> {
+    for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  it('卸载后迟到的产物重读：不再发起要求清单读取，也不漏 unhandled rejection', async () => {
+    const rejections = trackUnhandledRejections();
+    try {
+      const { api, store, emitArtifact, unmount } = await openWorkbench();
+      store.set('input/requirements.json', REQUIREMENTS_WITH_COVERAGE);
+      const originalRead = api.workspaceRead.getMockImplementation()!;
+      let resolveProject!: (value: unknown) => void;
+      api.workspaceRead.mockImplementation((arg: any) => {
+        if (arg?.path === 'project.json') {
+          return new Promise((resolve) => { resolveProject = resolve; });
+        }
+        return originalRead(arg);
+      });
+      emitArtifact([{
+        path: 'input/requirements.json',
+        version: hashOf(REQUIREMENTS_WITH_COVERAGE),
+        kind: 'artifact',
+      }]);
+      await waitFor(() => expect(typeof resolveProject).toBe('function'));
+      const readsAtTeardown = api.workspaceRead.mock.calls.length;
+      const writesAtTeardown = api.workspaceWrite.mock.calls.length;
+
+      unmount();
+      delete (window as any).sparkii;
+      resolveProject({ ok: true, op: 'read', path: 'project.json', content: JSON.stringify(PROJECT) });
+      await flushRejections();
+
+      expect(rejections.seen.map(String)).toEqual([]);
+      expect(api.workspaceRead.mock.calls.length).toBe(readsAtTeardown);
+      expect(api.workspaceWrite.mock.calls.length).toBe(writesAtTeardown);
+    } finally {
+      rejections.stop();
+    }
+  }, 15000);
+
+  it('卸载后迟到 resolve 的要求清单刷新：不写摘要、不再调 IPC、不漏 unhandled rejection', async () => {
+    const rejections = trackUnhandledRejections();
+    try {
+      const { api, store, emitArtifact, unmount } = await openWorkbench();
+      store.set('input/requirements.json', REQUIREMENTS_WITH_COVERAGE);
+      const originalRead = api.workspaceRead.getMockImplementation()!;
+      let resolveRequirements!: (value: unknown) => void;
+      api.workspaceRead.mockImplementation((arg: any) => {
+        if (arg?.path === 'input/requirements.json') {
+          return new Promise((resolve) => { resolveRequirements = resolve; });
+        }
+        return originalRead(arg);
+      });
+      emitArtifact([{
+        path: 'input/requirements.json',
+        version: hashOf(REQUIREMENTS_WITH_COVERAGE),
+        kind: 'artifact',
+      }]);
+      await waitFor(() => expect(typeof resolveRequirements).toBe('function'));
+      const readsAtTeardown = api.workspaceRead.mock.calls.length;
+      const writesAtTeardown = api.workspaceWrite.mock.calls.length;
+
+      unmount();
+      resolveRequirements({
+        ok: true,
+        op: 'read',
+        path: 'input/requirements.json',
+        content: REQUIREMENTS_WITH_COVERAGE,
+      });
+      await flushRejections();
+
+      expect(rejections.seen.map(String)).toEqual([]);
+      expect(api.workspaceRead.mock.calls.length).toBe(readsAtTeardown);
+      expect(api.workspaceWrite.mock.calls.length).toBe(writesAtTeardown);
+      expect(api.workspaceWrite.mock.calls.some(
+        (call: any[]) => call[0]?.path === 'output/requirements-summary.json',
+      )).toBe(false);
+    } finally {
+      rejections.stop();
+    }
+  }, 15000);
+
+  it('卸载并摘掉 IPC 后迟到的要求清单读取失败：不漏 unhandled rejection', async () => {
+    const rejections = trackUnhandledRejections();
+    try {
+      const { api, emitArtifact, unmount } = await openWorkbench();
+      const originalRead = api.workspaceRead.getMockImplementation()!;
+      let rejectRequirements!: (reason: unknown) => void;
+      api.workspaceRead.mockImplementation((arg: any) => {
+        if (arg?.path === 'input/requirements.json') {
+          return new Promise((_resolve, reject) => { rejectRequirements = reject; });
+        }
+        return originalRead(arg);
+      });
+      emitArtifact([{
+        path: 'input/requirements.json',
+        version: hashOf('[unmounted-reject]'),
+        kind: 'artifact',
+      }]);
+      await waitFor(() => expect(typeof rejectRequirements).toBe('function'));
+
+      unmount();
+      delete (window as any).sparkii;
+      rejectRequirements(new Error('workspaceRead is not a function'));
+      await flushRejections();
+
+      expect(rejections.seen.map(String)).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  }, 15000);
+
   it('明文路径：渲染层收到的路径永远是工作区相对路径（没有盘符、没有绝对路径）', async () => {
     const { api, store, publish } = await openWorkbench();
     const seen: string[] = [];
