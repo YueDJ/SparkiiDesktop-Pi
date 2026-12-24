@@ -352,6 +352,70 @@ describe('evaluatePolicy', () => {
     expect(readMove).toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
   });
 
+  it('asks high-risk confirm for a high-risk shell tier even when action risk is write', () => {
+    expect(evaluate({
+      action: shellAction({
+        risk: 'write',
+        shellSafety: { tier: 'high-risk', reason: 'rm -r -f src', sessionEligible: false },
+      }),
+    })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+  });
+
+  it('denies a shellSafety deny tier even without a hardDenyRule', () => {
+    expect(evaluate({
+      action: shellAction({
+        shellSafety: { tier: 'deny', reason: '灾难命令', sessionEligible: false },
+      }),
+    })).toMatchObject({ decision: 'deny', ruleId: 'platform.catastrophic-target' });
+  });
+
+  it('asks high-risk confirm for high-risk path reads', () => {
+    expect(evaluate({
+      action: {
+        ...externalRead,
+        resources: [{
+          kind: 'path',
+          value: 'C:/ws/.env',
+          identity: 'file:env',
+          scope: 'workspace',
+          highRiskReason: 'credentials',
+        }],
+      },
+    })).toMatchObject({
+      decision: 'ask',
+      ruleId: 'platform.high-risk-confirm',
+      risk: 'high-risk',
+      memoryEligible: null,
+    });
+  });
+
+  it('allows external reads in plan mode and keeps Phase A report.export fs.write path behavior explicit', () => {
+    expect(evaluate({ action: externalRead, grant: { ...grant, planMode: 'plan' } }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+    const exportPath: SecurityAction = {
+      ...workspaceWrite,
+      toolName: 'report.export',
+      approvalClass: 'human_required',
+    };
+    expect(evaluate({ action: exportPath }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.crud' });
+    expect(evaluate({
+      action: {
+        ...exportPath,
+        resources: [{
+          ...workspaceWrite.resources[0],
+          value: 'C:/outside/report.docx',
+          scope: 'external',
+        }],
+      },
+    })).toMatchObject({ decision: 'ask', ruleId: 'platform.external-write' });
+  });
+
   it('reports the shell reason and risk for high-risk shell commands even with legacy highRiskDoubleConfirm:false', () => {
     const out = evaluate({
       action: shellAction({

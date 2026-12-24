@@ -27,15 +27,10 @@ export interface ShellClassificationOptions {
 const SHELL_METACHAR = /[|&;><`$()\r\n]/;
 const HIGH_RISK_PROCESS =
   /\brm\s+-rf\b|\bgit\s+reset\s+--hard\b|\bdrop\s+(table|database)\b|\bmkfs\b|\bformat\s+/i;
-const RECURSIVE_FORCE_RM =
-  /(^|[\s;|&])rm\s+(?:-[^\s|]*\s+)*-{1,2}[A-Za-z]*(?:[rR][A-Za-z]*[fF]|[fF][A-Za-z]*[rR])[A-Za-z]*(\s|$)/;
 const DISK_DESTRUCTION =
   /(^|[\s;|&])mkfs(?:\.\w+)?(\s|$)|(^|[\s;|&])format\s+[A-Za-z]:(\s|$)|(^|[\s;|&])dd\s[^\n|;&]*\bof=\/dev\//i;
-const GIT_COMMAND = /(^|[\s;|&])git(\s|$)/i;
-const GIT_REMOTE_WRITE = /(^|[\s;|&])git\b[^\n]*\bpush\b/;
 const HIGH_RISK_COMMAND =
   /\b(reg\s+add\b[^\n]*CurrentVersion[\\/]+Run|schtasks\s+\/create\b|sc\s+create\b|cmdkey\b|vaultcmd\b)|id_rsa|id_ed25519|\.ssh[\\/]|\.aws[\\/]|\.gnupg[\\/]/i;
-const ROOT_ARGUMENT = /(?:^|[\s"'`])(?:\/\*?|~\/|~|\$\{?HOME\}?|%USERPROFILE%|[A-Za-z]:[\\/]{0,2})(?=$|[\s"'`;&|])/;
 
 function tokenize(command: string): string[] {
   const tokens: string[] = [];
@@ -64,9 +59,206 @@ function tokenize(command: string): string[] {
   return tokens;
 }
 
+/** Split a shell line into compound command segments, honoring quotes. */
+function splitCommandSegments(command: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  const pushToken = (): void => {
+    if (current) {
+      tokens.push(current);
+      current = '';
+    }
+  };
+  const pushSegment = (): void => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+  for (const char of command.trim()) {
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (
+      char === '\n'
+      || char === '\r'
+      || char === ';'
+      || char === '|'
+      || char === '&'
+      || char === '('
+      || char === ')'
+      || char === '`'
+    ) {
+      pushSegment();
+      continue;
+    }
+    if (/\s/.test(char)) {
+      pushToken();
+      continue;
+    }
+    current += char;
+  }
+  pushSegment();
+  return segments;
+}
+
+function tokenBaseName(token: string): string {
+  const cleaned = token.replace(/^["']|["']$/g, '');
+  const base = cleaned.split(/[\\/]/).pop() ?? cleaned;
+  return base.toLowerCase().replace(/\.(?:exe|cmd)$/i, '');
+}
+
+function findGitIndex(tokens: string[]): number {
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (index === 0 || /[\\/]/.test(token)) {
+      if (tokenBaseName(token) === 'git') return index;
+    }
+  }
+  return -1;
+}
+
+interface RmArguments {
+  recursive: boolean;
+  force: boolean;
+  operands: string[];
+}
+
+function analyzeRmArguments(args: string[]): RmArguments {
+  let recursive = false;
+  let force = false;
+  let flagsEnded = false;
+  const operands: string[] = [];
+  for (const token of args) {
+    if (!flagsEnded && token === '--') {
+      flagsEnded = true;
+      continue;
+    }
+    if (!flagsEnded && token.startsWith('-') && token !== '-') {
+      const lower = token.toLowerCase();
+      if (lower === '--recursive') {
+        recursive = true;
+        continue;
+      }
+      if (lower === '--force') {
+        force = true;
+        continue;
+      }
+      if (/^-[^-]+$/.test(token)) {
+        for (const char of token.slice(1)) {
+          if (char === 'r' || char === 'R') recursive = true;
+          else if (char === 'f' || char === 'F') force = true;
+        }
+      }
+      continue;
+    }
+    operands.push(token);
+  }
+  return { recursive, force, operands };
+}
+
+function isRootTarget(token: string): boolean {
+  const value = token.replace(/^["']|["']$/g, '');
+  if (!value) return false;
+  if (/^[\\/]+\*?$/.test(value)) return true;
+  if (/^~[\\/]?\*?$/.test(value)) return true;
+  if (/^\$\{?HOME\}?[\\/]?\*?$/i.test(value)) return true;
+  if (/^%USERPROFILE%[\\/]?\*?$/i.test(value)) return true;
+  if (/^[a-z]:[\\/]*\*?$/i.test(value)) return true;
+  return false;
+}
+
+function isDriveRootArgument(token: string): boolean {
+  return /^[a-z]:[\\/]*$/i.test(token.replace(/^["']|["']$/g, ''));
+}
+
+interface DangerousAnalysis {
+  denyReason?: string;
+  highRiskReason?: string;
+  hasGit: boolean;
+}
+
+function analyzeDangerousCommand(command: string): DangerousAnalysis {
+  let denyReason: string | undefined;
+  let highRiskReason: string | undefined;
+  let hasGit = false;
+  const noteDeny = (reason: string): void => {
+    if (!denyReason) denyReason = reason;
+  };
+  const noteHighRisk = (reason: string): void => {
+    if (!highRiskReason) highRiskReason = reason;
+  };
+
+  if (DISK_DESTRUCTION.test(command)) noteDeny('灾难性磁盘或根目录破坏命令');
+  if (HIGH_RISK_PROCESS.test(command)) noteHighRisk('高危命令或访问凭据/启动项');
+  if (HIGH_RISK_COMMAND.test(command)) noteHighRisk('高危命令或访问凭据/启动项');
+
+  for (const tokens of splitCommandSegments(command)) {
+    if (tokens.length === 0) continue;
+    const gitIndex = findGitIndex(tokens);
+    if (gitIndex >= 0) {
+      hasGit = true;
+      const gitArgs = tokens.slice(gitIndex + 1).map((token) => token.toLowerCase());
+      if (gitArgs.some((token) => token === 'push')) {
+        noteHighRisk('Git 远端写操作需要高危确认');
+      } else if (gitArgs.includes('reset') && gitArgs.includes('--hard')) {
+        noteHighRisk('Git reset --hard 需要高危确认');
+      }
+    }
+
+    const commandName = tokenBaseName(tokens[0]);
+    const args = tokens.slice(1);
+    if (commandName === 'rm') {
+      const parsed = analyzeRmArguments(args);
+      if (parsed.recursive && parsed.force) {
+        if (parsed.operands.some(isRootTarget)) {
+          noteDeny('灾难性磁盘或根目录破坏命令');
+        } else {
+          noteHighRisk('递归强制删除需要高危确认');
+        }
+      }
+    } else if (commandName === 'format') {
+      if (args.some(isDriveRootArgument)) noteDeny('灾难性磁盘或根目录破坏命令');
+    } else if (commandName === 'mkfs' || commandName.startsWith('mkfs.')) {
+      noteDeny('灾难性磁盘或根目录破坏命令');
+    } else if (commandName === 'dd') {
+      if (args.some((token) => /^of=\/dev\//i.test(token))) {
+        noteDeny('灾难性磁盘或根目录破坏命令');
+      }
+    } else if (commandName === 'reg') {
+      if (
+        args.some((token) => token.toLowerCase() === 'add')
+        && /CurrentVersion[\\/]+Run/i.test(tokens.join(' '))
+      ) {
+        noteHighRisk('高危命令或访问凭据/启动项');
+      }
+    } else if (commandName === 'schtasks') {
+      if (args.some((token) => token.toLowerCase() === '/create')) {
+        noteHighRisk('高危命令或访问凭据/启动项');
+      }
+    } else if (commandName === 'sc') {
+      if (args[0]?.toLowerCase() === 'create') {
+        noteHighRisk('高危命令或访问凭据/启动项');
+      }
+    } else if (commandName === 'cmdkey' || commandName === 'vaultcmd') {
+      noteHighRisk('高危命令或访问凭据/启动项');
+    }
+  }
+  return { denyReason, highRiskReason, hasGit };
+}
+
 const SAFE_FLAGS: Record<string, RegExp> = {
   ls: /^-[lah]+$/,
-  wc: /^-[lwc]+$/,
+  wc: /^-[lwc]$/,
   head: /^-n$/,
   tail: /^-n$/,
   grep: /^-[niFE]+$/,
@@ -93,25 +285,21 @@ function isSafeShape(tokens: string[]): { safe: boolean; paths: string[]; reason
     return { safe: true, paths };
   }
   if (cmd === 'cat') {
-    if (rest.length === 0 || rest.some((t) => t.startsWith('-'))) {
-      return { safe: false, paths: [], reason: 'cat 仅接受文件路径' };
+    if (rest.length !== 1 || rest[0].startsWith('-')) {
+      return { safe: false, paths: [], reason: 'cat 仅接受单个文件路径' };
     }
     return { safe: true, paths: rest };
   }
   if (cmd === 'head' || cmd === 'tail') {
-    if (rest.length < 3 || rest[0] !== '-n' || !/^\d+$/.test(rest[1])) {
+    if (rest.length !== 3 || rest[0] !== '-n' || !/^\d+$/.test(rest[1]) || rest[2].startsWith('-')) {
       return { safe: false, paths: [], reason: `${cmd} 仅允许 -n <N> <file>` };
     }
-    const files = rest.slice(2);
-    if (files.some((t) => t.startsWith('-'))) {
-      return { safe: false, paths: [], reason: `${cmd} 仅允许 -n <N> <file>` };
-    }
-    return { safe: true, paths: files };
+    return { safe: true, paths: [rest[2]] };
   }
   if (cmd === 'wc') {
     const flags = rest.filter((t) => t.startsWith('-'));
     const paths = rest.filter((t) => !t.startsWith('-'));
-    if (flags.length !== 1 || !SAFE_FLAGS.wc.test(flags[0]) || paths.length === 0) {
+    if (flags.length !== 1 || !SAFE_FLAGS.wc.test(flags[0]) || paths.length !== 1) {
       return { safe: false, paths: [], reason: 'wc 仅允许 -l|-w|-c <file>' };
     }
     return { safe: true, paths };
@@ -125,7 +313,7 @@ function isSafeShape(tokens: string[]): { safe: boolean; paths: string[]; reason
         }
       } else operands.push(token);
     }
-    if (operands.length < 2) return { safe: false, paths: [], reason: 'grep 需要 pattern 与 file' };
+    if (operands.length !== 2) return { safe: false, paths: [], reason: 'grep 需要 pattern 与单个 file' };
     return { safe: true, paths: operands.slice(1) };
   }
   if (cmd === 'rg') {
@@ -137,7 +325,7 @@ function isSafeShape(tokens: string[]): { safe: boolean; paths: string[]; reason
         }
       } else operands.push(token);
     }
-    if (operands.length < 2) return { safe: false, paths: [], reason: 'rg 需要 pattern 与 path' };
+    if (operands.length !== 2) return { safe: false, paths: [], reason: 'rg 需要 pattern 与单个 path' };
     return { safe: true, paths: operands.slice(1) };
   }
   if (cmd === 'find') {
@@ -163,7 +351,11 @@ function isSafeShape(tokens: string[]): { safe: boolean; paths: string[]; reason
   ) {
     return { safe: true, paths: [] };
   }
-  if ((cmd === 'type' || cmd === 'where') && rest.length === 1 && !rest[0].startsWith('-')) {
+  if (
+    (cmd === 'type' || cmd === 'where')
+    && rest.length === 1
+    && /^[A-Za-z0-9._-]+$/.test(rest[0])
+  ) {
     // `type node` / `where node` 的参数是命令名，不是文件路径，不做工作区路径校验。
     return { safe: true, paths: [] };
   }
@@ -211,33 +403,27 @@ export async function classifyShellCommand(
     sessionEligible: false,
   });
 
-  if (
-    DISK_DESTRUCTION.test(command)
-    || (RECURSIVE_FORCE_RM.test(command) && ROOT_ARGUMENT.test(command))
-  ) {
-    return deny('灾难性磁盘或根目录破坏命令');
-  }
-  if (GIT_REMOTE_WRITE.test(command)) return highRisk('Git 远端写操作需要高危确认');
-  if (HIGH_RISK_PROCESS.test(command) || HIGH_RISK_COMMAND.test(command)) {
-    return highRisk('高危命令或访问凭据/启动项');
-  }
+  const analysis = analyzeDangerousCommand(command);
+  if (analysis.denyReason) return deny(analysis.denyReason);
+  if (analysis.highRiskReason) return highRisk(analysis.highRiskReason);
   if (SHELL_METACHAR.test(command)) {
-    return ask('包含管道/重定向/复合命令', !GIT_COMMAND.test(command));
+    return ask('包含管道/重定向/复合命令', !analysis.hasGit);
   }
   const tokens = tokenize(command);
-  if (tokens[0]?.toLowerCase() === 'git' || GIT_COMMAND.test(command)) {
-    return ask('P0 不自动放行任何 git 命令', false);
-  }
+  if (analysis.hasGit) return ask('P0 不自动放行任何 git 命令', false);
   const shape = isSafeShape(tokens);
   if (!shape.safe) return ask(shape.reason ?? '不在安全白名单', true);
 
   for (const rawPath of shape.paths) {
+    if (/^~($|[\\/])/.test(rawPath)) {
+      return ask('以 ~ 开头的路径参数需要确认', true);
+    }
     const resolved = isAbsolutePath(rawPath)
       ? rawPath
       : resolvePath(opts.cwd, rawPath);
     const absolute = resolved.replace(/\\/g, '/');
     const inspected = await opts.probe.inspect(absolute);
-    if (inspected.isReparsePoint) return highRisk('安全命令访问了 reparse 路径');
+    if (inspected.isReparsePoint) return deny('安全命令访问了 reparse 路径');
     // 白名单命令以工作目录本身作为只读搜索根（如 `find .`）属于工作区范围；
     // 目标根本身不是可写/可删对象，但只读遍历它是安全的。
     if (pathKeyOf(inspected.canonicalPath) === pathKeyOf(opts.cwd)) continue;

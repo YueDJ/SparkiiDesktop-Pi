@@ -28,6 +28,12 @@ const opts = {
     if (low.includes('.ssh') || low.includes('/.env')) {
       return { safeRead: true, highRisk: true, hardDeny: false };
     }
+    if (low.startsWith('c:/windows/')) {
+      return { safeRead: true, highRisk: true, hardDeny: false };
+    }
+    if (low.includes('/.sparkii/')) {
+      return { safeRead: false, highRisk: false, hardDeny: true };
+    }
     if (low.startsWith('c:/ws/') || low.startsWith('c:/trusted/')) {
       return { safeRead: true, highRisk: false, hardDeny: false };
     }
@@ -107,14 +113,121 @@ describe('classifyShellCommand allow list', () => {
     'cat /etc/passwd',
     'cat ../outside.txt',
     'rm -rf src && ls',
+    'wc -lw a.txt',
+    'cat a.txt b.txt',
+    'cat ~/secret.txt',
+    'type C:/ws/.env',
+    'where C:/Windows/win.ini',
   ])('never allows dangerous or unknown shape: %s', async (command) => {
     const result = await classifyShellCommand(command, opts);
     expect(result.tier).not.toBe('allow');
   });
 
+  it('detects recursive force rm regardless of flag order and denies root targets', async () => {
+    for (const command of [
+      'rm -fr src',
+      'rm -r -f src',
+      'rm -f -r src',
+      'rm --recursive --force src',
+      'rm -Rf src',
+      'rm --recursive -f src',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        risk: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+    for (const command of [
+      'rm -r -f /',
+      'rm -f -r /',
+      'rm --recursive -f /',
+      'rm -rf /*',
+      'rm -fr ~/',
+      'rm -rf C:\\',
+      'rm -rf C:/',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('hard-denies format variants and marks git reset --hard high-risk', async () => {
+    for (const command of ['format C:\\', 'format /q C:', 'format C:']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'deny',
+        hardDenyRule: 'platform.catastrophic-target',
+        sessionEligible: false,
+      });
+    }
+    for (const command of ['git reset HEAD --hard', 'git reset --hard HEAD']) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('treats git.exe and path-form git commands as git and never session-eligible', async () => {
+    for (const command of [
+      'git.exe status --porcelain=v1',
+      'C:/Program Files/Git/bin/git.exe status',
+      'git.exe log --oneline -n 5',
+    ]) {
+      const result = await classifyShellCommand(command, opts);
+      expect(result.tier, command).toBe('ask');
+      expect(result.sessionEligible, command).toBe(false);
+    }
+    expect(await classifyShellCommand('C:/Program Files/Git/bin/git.exe push origin main', opts))
+      .toMatchObject({ tier: 'high-risk', sessionEligible: false });
+    expect(await classifyShellCommand('git.exe reset HEAD --hard', opts))
+      .toMatchObject({ tier: 'high-risk', sessionEligible: false });
+  });
+
+  it('treats .exe startup-command variants as high-risk', async () => {
+    for (const command of [
+      'reg.exe add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v x /d y',
+      'schtasks.exe /create /tn x /tr y',
+      'sc.exe create x binPath= y',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
   it('marks whitelisted command reading a high-risk path as high-risk', async () => {
-    expect(await classifyShellCommand('cat C:/Users/me/.ssh/id_rsa', opts)).toMatchObject({
-      tier: 'high-risk',
+    for (const command of [
+      'cat C:/Users/me/.ssh/id_rsa',
+      'cat C:/ws/.env',
+      'cat .env',
+      'cat C:/Windows/win.ini',
+    ]) {
+      expect(await classifyShellCommand(command, opts), command).toMatchObject({
+        tier: 'high-risk',
+        sessionEligible: false,
+      });
+    }
+  });
+
+  it('hard-denies whitelisted commands touching reparse points', async () => {
+    const reparseOpts = {
+      ...opts,
+      probe: {
+        ...probe,
+        inspect: async (target: string) => ({
+          ...(await probe.inspect(target)),
+          isReparsePoint: target.toLowerCase().endsWith('/link'),
+        }),
+      },
+    };
+    expect(await classifyShellCommand('cat C:/ws/link', reparseOpts)).toMatchObject({
+      tier: 'deny',
+      sessionEligible: false,
     });
   });
 });

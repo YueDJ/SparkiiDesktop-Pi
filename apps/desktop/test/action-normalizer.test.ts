@@ -45,7 +45,7 @@ const grant: TaskGrant = {
   workspaceRoot: 'C:/ws',
   workspaceIdentity: 'object:c:/ws',
   inputRoots: [{ path: 'C:/input', identity: 'object:c:/input' }],
-  scratchRoot: 'C:/scratch/t1',
+  scratchRoot: 'C:/data/tasks/t1/scratch',
   networkDomains: [],
   externalCapabilities: [],
   createdAt: 1,
@@ -72,6 +72,12 @@ const protectedRoots = [
     policy: 'closure' as const,
     riskClass: 'high-risk' as const,
     highRiskCategory: 'credentials' as const,
+  },
+  {
+    path: 'C:/data',
+    policy: 'closure' as const,
+    riskClass: 'high-risk' as const,
+    highRiskCategory: 'app-data' as const,
   },
 ];
 
@@ -146,7 +152,7 @@ describe('ActionNormalizer', () => {
     expect(target.resources[0].highRiskReason).toBeUndefined();
 
     const scratch = await normalizer().normalize(
-      write({ path: 'C:/scratch/t1/a.txt', content: 'x' }),
+      write({ path: 'C:/data/tasks/t1/scratch/a.txt', content: 'x' }),
       grant,
     );
     expect(scratch.resources[0].scope).toBe('scratch');
@@ -194,7 +200,7 @@ describe('ActionNormalizer', () => {
       ['C:/ws/.env', 'workspace'],
       ['C:/ws/.git/config', 'workspace'],
       ['C:/ws/id_rsa', 'workspace'],
-      ['C:/scratch/t1/.env', 'scratch'],
+      ['C:/data/tasks/t1/scratch/.env', 'scratch'],
       ['C:/trusted/.env', 'high-risk'],
     ] as const;
     for (const [path, expectedScope] of cases) {
@@ -207,14 +213,43 @@ describe('ActionNormalizer', () => {
     }
   });
 
-  it('does not flag an ordinary scratch file as high-risk', async () => {
+  it('exempts only the task scratch root from the app-data high-risk root', async () => {
     const action = await normalizer().normalize(
-      write({ path: 'C:/scratch/t1/a.txt', content: 'x' }),
+      write({ path: 'C:/data/tasks/t1/scratch/a.txt', content: 'x' }),
       grant,
     );
     expect(action.resources[0]).toMatchObject({ scope: 'scratch' });
     expect(action.resources[0].highRiskReason).toBeUndefined();
     expect(action.risk).toBe('write');
+    const credential = await normalizer().normalize(
+      write({ path: 'C:/data/tasks/t1/scratch/.env', content: 'x' }),
+      grant,
+    );
+    expect(credential.resources[0]).toMatchObject({
+      scope: 'scratch',
+      highRiskReason: 'credentials',
+    });
+    expect(credential.risk).toBe('high-risk');
+  });
+
+  it('marks reads of credential, ssh key and app-data targets as high-risk through normalize', async () => {
+    const cases = [
+      ['C:/ws/.env', 'workspace', 'credentials'],
+      ['C:/Users/me/.ssh/id_rsa', 'high-risk', 'credentials'],
+      ['C:/Users/me/AppData/Local/SparkiiDesktop/data/settings.json', 'high-risk', 'app-data'],
+    ] as const;
+    for (const [path, expectedScope, expectedReason] of cases) {
+      const action = await normalizer().normalize(
+        write({ path }, 'read'),
+        grant,
+      );
+      expect(action.capability).toBe('fs.read');
+      expect(action.resources[0]).toMatchObject({
+        scope: expectedScope,
+        highRiskReason: expectedReason,
+      });
+      expect(action.risk).toBe('high-risk');
+    }
   });
 
   it('classifies protected roots, trusted dirs and external paths', async () => {
@@ -290,6 +325,42 @@ describe('ActionNormalizer', () => {
       hardDenyReason: 'alias',
       trustAnchor: true,
     });
+    const aliasRead = await aliasNormalizer.normalize(
+      write({ path: 'C:/trusted/a.txt' }, 'read'),
+      grant,
+    );
+    expect(aliasRead.resources[0]).toMatchObject({
+      scope: 'critical',
+      hardDenyReason: 'alias',
+      trustAnchor: true,
+    });
+  });
+
+  it('hard-denies backslash drive root paths', async () => {
+    const root = await normalizer().normalize(
+      write({ path: 'D:\\', content: 'x' }),
+      grant,
+    );
+    expect(root.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+  });
+
+  it('wraps parent probe failures as PROBE_FAILED', async () => {
+    const failingParentProbe: WorkspacePathProbe = {
+      ...probe(),
+      inspect: async (target: string) => {
+        if (key(target) === 'c:/ws') throw new Error('parent inspect failed');
+        return probe().inspect(target);
+      },
+    };
+    const failing = createActionNormalizer({
+      descriptors: DEFAULT_TOOL_DESCRIPTORS,
+      protectedRoots,
+      probe: failingParentProbe,
+    });
+    await expect(failing.normalize(
+      write({ path: 'C:/ws/a.txt', content: 'x' }),
+      grant,
+    )).rejects.toMatchObject({ code: 'PROBE_FAILED' });
   });
 
   it('uses the trusted tool casing while rejecting unknown tools', async () => {

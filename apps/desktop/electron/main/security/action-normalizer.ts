@@ -192,7 +192,21 @@ function isSameOrParent(left: string, right: string): boolean {
 }
 
 function isRootPath(canonical: string): boolean {
-  return /^[a-z]:\/?$/i.test(canonical) || canonical === '/' || canonical === '\\';
+  return /^[a-z]:[\\/]*$/i.test(canonical) || canonical === '/' || canonical === '\\';
+}
+
+async function inspectProbe(
+  probe: WorkspacePathProbe,
+  target: string,
+): Promise<Awaited<ReturnType<WorkspacePathProbe['inspect']>>> {
+  try {
+    return await probe.inspect(target);
+  } catch (error) {
+    throw new ActionNormalizationError(
+      'PROBE_FAILED',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 async function classifyPath(
@@ -205,17 +219,9 @@ async function classifyPath(
   const absolute = isAbsolutePath(rawTarget)
     ? rawTarget
     : resolvePath(grant.workspaceRoot, rawTarget);
-  let inspected;
-  try {
-    inspected = await options.probe.inspect(absolute);
-  } catch (error) {
-    throw new ActionNormalizationError(
-      'PROBE_FAILED',
-      error instanceof Error ? error.message : String(error),
-    );
-  }
+  const inspected = await inspectProbe(options.probe, absolute);
   const canonical = inspected.canonicalPath;
-  const parent = await options.probe.inspect(dirnamePath(canonical));
+  const parent = await inspectProbe(options.probe, dirnamePath(canonical));
 
   // 1. 段名级凭据/配置模式：先于一切 scope，稍后保留 highRiskReason 不被 scope 洗掉。
   const segmentHighRisk = classifyHighRiskSegment(canonical);
@@ -286,6 +292,9 @@ async function classifyPath(
 
   // 5. 高危：段名模式优先；非本体资源再判高危根（scratch 位于 <dataDir> 内，仅豁免根高危）；
   //    信任目录内命中高危根时 scope 直接标 high-risk（不给 trusted allow）。
+  //    不变量：workspace/input/scratch 本体资源跳过 high-risk 根扫描依赖准入时
+  //    admitWorkspace/createTaskGrant 已拒绝任何落入 high-risk closure 根的根路径；
+  //    凭据/配置段名模式已在第 1 步计算并始终保留。
   let highRiskReason: HighRiskReason | undefined = segmentHighRisk;
   if (
     !highRiskReason

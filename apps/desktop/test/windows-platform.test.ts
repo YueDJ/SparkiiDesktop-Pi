@@ -99,6 +99,16 @@ describe('windowsProtectedRoots riskClass contract', () => {
     expect(byPath('Program Files/SparkiiDesktop')).toMatchObject({ riskClass: 'high-risk', highRiskCategory: 'app-data' });
   });
 
+  it('places startup roots before the broader appData root so classification keeps startup category', () => {
+    const roots = windowsProtectedRoots(opts);
+    const key = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const startupIndex = roots.findIndex((root) => root.highRiskCategory === 'startup');
+    const appDataIndex = roots.findIndex((root) => key(root.path) === key(opts.appData));
+    expect(startupIndex).toBeGreaterThanOrEqual(0);
+    expect(appDataIndex).toBeGreaterThanOrEqual(0);
+    expect(startupIndex).toBeLessThan(appDataIndex);
+  });
+
   it('still rejects a workspace admitted inside a high-risk root', async () => {
     const roots = windowsProtectedRoots(opts);
     const result = await admitWorkspace({

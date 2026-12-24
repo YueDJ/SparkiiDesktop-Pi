@@ -322,6 +322,12 @@ export function windowsProtectedRoots(
           highRiskCategory: 'system' as const,
         }]
       : []),
+    ...startupDirs.map((path) => ({
+      path,
+      policy: 'closure' as const,
+      riskClass: 'high-risk' as const,
+      highRiskCategory: 'startup' as const,
+    })),
     { path: opts.appData, policy: 'closure', riskClass: 'high-risk', highRiskCategory: 'app-data' },
     {
       path: win32.join(opts.appData, 'SparkiiDesktop'),
@@ -336,12 +342,6 @@ export function windowsProtectedRoots(
       policy: 'closure' as const,
       riskClass: 'high-risk' as const,
       highRiskCategory: 'app-data' as const,
-    })),
-    ...startupDirs.map((path) => ({
-      path,
-      policy: 'closure' as const,
-      riskClass: 'high-risk' as const,
-      highRiskCategory: 'startup' as const,
     })),
     ...credentials.map((path) => ({
       path,

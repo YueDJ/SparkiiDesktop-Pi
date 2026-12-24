@@ -52,6 +52,10 @@ function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
   const pathResources = action.resources.filter((resource) => resource.kind === 'path');
   const allPaths = action.resources.length > 0 && pathResources.length === action.resources.length;
 
+  // 注意：非路径/空资源的 fs.read auto 动作（例如待 Task 18 resourceArgs 契约
+  // 落地后的外部读工具）目前会落入末尾 deny platform.capability-not-granted；
+  // 由 Task 9/12/18 按统一 action 契约确认并补齐显式规则。
+
   if (action.capability === 'fs.read' && allPaths
     && pathResources.every((r) => ['workspace', 'input', 'scratch'].includes(r.scope))) {
     return { decision: 'allow', ruleId: 'workspace.read', reason: '目标属于当前任务的只读范围' };
