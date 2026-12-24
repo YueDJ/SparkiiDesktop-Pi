@@ -183,7 +183,7 @@ export function ResultView(props: ResultViewProps) {
           reviewId: review.reviewId,
           reviewPointId: item.reviewPointId,
           action: step.action,
-          ...(step.action === 'edit_text' ? { text: extra.text } : {}),
+          ...(step.action === 'edit_text' ? { finalText: extra.text } : {}),
           ...(step.action === 'needs_legal' ? { needsLegal: extra.needsLegal } : {}),
           ...(extra.note ? { note: extra.note } : {}),
         });
@@ -307,6 +307,23 @@ export function ResultView(props: ResultViewProps) {
   };
 
   if (!result) {
+    const invalid = review.resultState === 'invalid';
+    const cancelled = review.resultState === 'cancelled';
+    const failed = review.resultState === 'failed';
+    const heading = invalid
+      ? '审查结果无法读取（格式无效）'
+      : cancelled
+        ? '审核已取消'
+        : failed
+          ? '审核未完成'
+          : '审核结果暂不可用';
+    const detail = invalid
+      ? '本机结果文件格式无效，已隐藏原始内容；请返回工作台重新审核。'
+      : failed
+        ? '本次审核未能完成，已完成的部分会保留；可返回工作台重新审核。'
+        : cancelled
+          ? '本次审核已取消，可返回工作台重新审核。'
+          : (review.resultError ?? '未读取到结果文件；记录可能仍在生成，或本机结果文件缺失。可返回工作台重新审核。');
     return (
       <div className="cr-page" data-testid="contract-result" data-view="result">
         <header className="cr-page-head">
@@ -314,11 +331,19 @@ export function ResultView(props: ResultViewProps) {
             <h1><button type="button" className="cr-back-btn" aria-label="返回工作台" onClick={onBack}>←</button>{review.fileName ?? '审核结果'}</h1>
           </div>
         </header>
-        <div className="cr-card cr-card-pad cr-error-box" role="alert" data-testid="result-missing">
-          <b>审核结果暂不可用</b>
-          <p>未读取到结果文件；记录可能仍在生成，或本机结果文件缺失。可返回工作台重新审核。</p>
+        <div className="cr-card cr-card-pad cr-error-box" role="alert" data-testid="result-missing" data-result-state={review.resultState ?? 'missing'}>
+          <b>{heading}</b>
+          <p>{detail}</p>
           <div className="cr-row-actions">
             <button type="button" className="cr-btn" onClick={onBack}>返回工作台</button>
+            <button
+              type="button"
+              className="cr-btn cr-btn--primary"
+              data-testid="result-rereview"
+              onClick={() => { try { actions.newSession(); } catch { /* noop */ } }}
+            >
+              重新审核
+            </button>
           </div>
         </div>
       </div>

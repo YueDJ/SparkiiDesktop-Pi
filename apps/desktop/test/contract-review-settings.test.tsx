@@ -75,9 +75,10 @@ describe('W6 只读设置（11）', () => {
   });
 
   it('管理员入口仅 admin/super_admin 可见；打开失败可读常驻、可关闭，不展示服务端原样 JSON', async () => {
-    // 非管理员
+    // 非管理员（即使本地 subject 带 admin，平台会话 roles 为准不显示入口）
     const first = await openSettings({
-      getLocalSubject: vi.fn().mockResolvedValue({ userId: 'u1', roles: ['sales'] }),
+      getLocalSubject: vi.fn().mockResolvedValue({ userId: 'u1', roles: ['admin'] }),
+      platformStatus: vi.fn().mockResolvedValue({ state: 'live', roles: ['sales'] }),
     });
     await waitFor(() => expect(screen.queryByTestId('contract-settings')).toBeTruthy());
     expect(screen.queryByText('在浏览器打开平台设置')).toBeNull();
@@ -91,7 +92,9 @@ describe('W6 只读设置（11）', () => {
       .mockResolvedValueOnce({ ok: false, error: '平台地址无效或不受支持' })
       .mockResolvedValueOnce({ ok: false, error: '{"secret":"stack"}' });
     await openSettings({
-      getLocalSubject: vi.fn().mockResolvedValue({ userId: 'u-admin', roles: ['admin'] }),
+      // W6 只信平台会话 roles（与 Main openPlatformContractSettings 同口径）
+      getLocalSubject: vi.fn().mockResolvedValue({ userId: 'u-admin', roles: ['sales'] }),
+      platformStatus: vi.fn().mockResolvedValue({ state: 'live', roles: ['admin'] }),
       openPlatformContractSettings: open,
     });
     const adminBtn = await screen.findByTestId('open-platform-settings');
@@ -113,6 +116,15 @@ describe('W6 只读设置（11）', () => {
     expect(screen.getByTestId('platform-settings-error').textContent).not.toContain('secret');
     expect(screen.getByTestId('platform-settings-error').textContent).not.toContain('{');
     expect(open).toHaveBeenCalledTimes(2);
+    cleanup();
+    clearSparkii();
+
+    // 旧宿主没有 platformStatus roles 时才回退 getLocalSubject roles
+    await openSettings({
+      platformStatus: undefined,
+      getLocalSubject: vi.fn().mockResolvedValue({ userId: 'u-admin', roles: ['super_admin'] }),
+    });
+    expect(await screen.findByTestId('open-platform-settings')).toBeTruthy();
   });
 
   it('有新版本显示「新版本 vN · 立即更新」不弹模态；点击只调用一次且清除提示；刷新走 configRefresh', async () => {

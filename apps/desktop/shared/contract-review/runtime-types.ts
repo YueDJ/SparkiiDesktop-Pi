@@ -3,6 +3,7 @@
  * 所有 review IPC 都校验 reviewId 格式 + session/user/owner 归属。
  */
 import type {
+  BusinessLine,
   ContractProgress,
   ReviewDecision,
   ReviewDecisionsFile,
@@ -10,6 +11,8 @@ import type {
 } from './domain.js';
 import type { DecisionAction } from './decisions.js';
 import type {
+  ConfigSummaryTemplate,
+  ContractPreflightResult,
   ContractStartReviewInput,
   ContractStartReviewRequest,
   PinnedConfigSnapshot,
@@ -175,6 +178,20 @@ export interface ContractReviewProgressEvent {
 export type ContractStartReviewPayload = ContractStartReviewRequest & {
   resume?: boolean;
 };
+
+/**
+ * preload/W6 实际调用形状：新审核传 input；resume 唯一路径可不带 input。
+ * 与 contract-ipc.ts 的 startReview handler 分支一致。
+ */
+export type ContractStartReviewApiRequest =
+  | ContractStartReviewRequest
+  | { sessionId: string; reviewId: string; resume: true; documentPath?: string };
+
+/** contractPreflight handler 实际返回：冻结字段 + W3/W4 additive 的脱敏业务线/模板摘要。 */
+export interface ContractPreflightIpcResult extends ContractPreflightResult {
+  businessLines?: BusinessLine[];
+  templateSummary?: ConfigSummaryTemplate | null;
+}
 
 /** 主进程运行参数（contract-ipc → ipc.ts runtime → orchestrator）。 */
 export interface ContractReviewRunArgs {

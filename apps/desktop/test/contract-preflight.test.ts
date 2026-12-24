@@ -130,7 +130,14 @@ describe('runPreflight (R3 pure function)', () => {
       documentName: '2026 版软件委托开发合同模板.docx',
       lockedCount: 2,
       fillableCount: 2,
+      comparisonEnabled: true,
     });
+    const disabled = runPreflight({
+      structure: structureFromText('第1条 总则'),
+      config: { template: loadTemplateFixture('template-disabled') },
+    });
+    expect(disabled.templateSummary?.comparisonEnabled).toBe(false);
+    expect(disabled.templateSummary?.templateAccess).toBe('ok');
 
     const forbidden = loadTemplateFixture('template-forbidden');
     const restricted = runPreflight({

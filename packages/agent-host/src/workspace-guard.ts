@@ -1,6 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { isTrustAnchorPath } from "@sparkii/approval";
 
 export function isPathInside(root: string, target: string): boolean {
   const rel = relative(resolve(root), resolve(target));
@@ -21,7 +20,7 @@ export type GuardedReadPath =
   | { ok: true; canonicalPath: string }
   | {
       ok: false;
-      code: Exclude<WorkspacePathErrorCode, 'DIRECTORY' | 'INVALID_PATH' | 'REPARSE_POINT'>;
+      code: Exclude<WorkspacePathErrorCode, 'DIRECTORY'>;
       message: string;
       resolvedPath?: string;
     };
@@ -54,29 +53,61 @@ async function canonicalOrMissing(target: string): Promise<{
   }
 }
 
+async function hasReparseComponent(path: string): Promise<string | undefined> {
+  let current = resolve(path);
+  for (;;) {
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) return current;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+/** Return the first existing symlink/junction component below base, if any. */
+async function findReparseComponent(base: string, target: string): Promise<string | undefined> {
+  const rel = relative(resolve(base), resolve(target));
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return undefined;
+  }
+  let current = resolve(base);
+  for (const part of rel.split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+      throw error;
+    }
+    if (info.isSymbolicLink()) return current;
+  }
+  return undefined;
+}
+
 export interface ResolveGuardedPathOptions {
   /** Defer hard-link rejection to the post-Main defense-in-depth check. */
   deferHardlink?: boolean;
 }
 
 /**
- * Local defense-in-depth for Pi-native read tools. Main still authorizes the
- * same target first in production; this guard prevents symlink escapes, trust
- * anchor disclosure and hard-link alias reads if that wrapper is bypassed.
+ * Local defense-in-depth for Pi-native read tools. Main authorizes every target
+ * first; this guard only refuses hard denies (`.sparkii`, reparse/hard-link
+ * identity aliases). Workspace-root and credential-name decisions belong to
+ * Main's policy engine and are intentionally not repeated here.
  */
-export async function resolveGuardedReadPath(
-  root: string,
-  target: string,
-  skillsDir?: string,
-  options: ResolveGuardedPathOptions = {},
+export async function resolveAuthorizedReadPath(
+  canonicalPath: string,
+  options: ResolveGuardedPathOptions & { rejectReparse?: boolean } = {},
 ): Promise<GuardedReadPath> {
-  let canonicalRoot: string | undefined;
-  try {
-    canonicalRoot = await realpath(root);
-  } catch {
-    canonicalRoot = undefined;
-  }
-  const candidate = await canonicalOrMissing(resolve(target));
+  const absoluteInput = resolve(canonicalPath);
+  const candidate = await canonicalOrMissing(absoluteInput);
   if (isPlatformReservedPath(candidate.canonicalPath)) {
     return {
       ok: false,
@@ -85,38 +116,27 @@ export async function resolveGuardedReadPath(
       resolvedPath: candidate.canonicalPath,
     };
   }
-  let canonicalSkills: string | undefined;
-  if (skillsDir) {
-    try { canonicalSkills = await realpath(skillsDir); } catch { canonicalSkills = undefined; }
-  }
-  if (!canonicalRoot && !canonicalSkills) {
-    return {
-      ok: false,
-      code: 'WORKSPACE_NOT_CREATED',
-      message: 'workspace not created',
-      resolvedPath: candidate.canonicalPath,
-    };
-  }
-  const allowed = Boolean(canonicalRoot && isPathInside(canonicalRoot, candidate.canonicalPath))
-    || Boolean(canonicalSkills && isPathInside(canonicalSkills, candidate.canonicalPath));
-  if (!allowed) {
-    return {
-      ok: false,
-      code: 'OUTSIDE_WORKSPACE',
-      message: 'outside workspace',
-      resolvedPath: candidate.canonicalPath,
-    };
-  }
-  if (isTrustAnchorPath(candidate.canonicalPath)) {
-    return {
-      ok: false,
-      code: 'TRUST_ANCHOR',
-      message: 'trust anchor is protected',
-      resolvedPath: candidate.canonicalPath,
-    };
+  if (options.rejectReparse) {
+    const link = await hasReparseComponent(absoluteInput);
+    if (link) {
+      return {
+        ok: false,
+        code: 'REPARSE_POINT',
+        message: `路径组件是符号链接：${link}`,
+        resolvedPath: link,
+      };
+    }
   }
   if (candidate.exists && !options.deferHardlink) {
     const info = await lstat(candidate.canonicalPath, { bigint: true });
+    if (info.isSymbolicLink()) {
+      return {
+        ok: false,
+        code: 'REPARSE_POINT',
+        message: '目标是符号链接',
+        resolvedPath: candidate.canonicalPath,
+      };
+    }
     if (!info.isDirectory() && info.nlink > 1n) {
       return {
         ok: false,
@@ -197,144 +217,113 @@ function guardErrorMessage(
       };
     case 'INVALID_PATH':
       return {
-        message: `拒绝访问：[INVALID_PATH] 路径 "${rawPath}" 无效（工作区根：${workspaceRoot}）。请提供工作区内的相对路径或绝对路径。`,
-        suggestion: '请提供工作区内的相对路径或绝对路径',
+        message: `拒绝访问：[INVALID_PATH] 路径 "${rawPath}" 无效（工作区根：${workspaceRoot}）。请提供工作区根相对路径或绝对路径。`,
+        suggestion: '请提供工作区根相对路径或绝对路径',
       };
   }
 }
 
-/** Return the first existing symlink/junction component below base, if any. */
-async function findReparseComponent(base: string, target: string): Promise<string | undefined> {
-  const rel = relative(resolve(base), resolve(target));
-  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    return undefined;
-  }
-  let current = resolve(base);
-  for (const part of rel.split(sep).filter(Boolean)) {
-    current = resolve(current, part);
-    let info;
-    try {
-      info = await lstat(current);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
-      throw error;
-    }
-    if (info.isSymbolicLink()) return current;
-  }
-  return undefined;
-}
-
-function reparseBase(lexical: string, candidates: Array<string | undefined>): string | undefined {
-  let best: string | undefined;
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    if (!isPathInside(candidate, lexical)) continue;
-    if (!best || resolve(candidate).length > resolve(best).length) best = candidate;
-  }
-  return best;
-}
-
 /**
- * Single relative-path baseline for agent tools: relative paths always resolve
- * against workspaceRoot (never the Pi session/anchor cwd), then run the same
- * canonical / reserved / trust-anchor / hard-link checks as guarded reads.
+ * Mutation/relative-path preflight: resolves relative paths against
+ * workspaceRoot and rejects only hard denies (empty path, `.sparkii`, reparse,
+ * hard-link aliases). Workspace containment and credential-name policy are
+ * decided by Main after it receives the absolute target.
  */
-export async function resolveWorkspacePath(
+export async function preflightToolPath(
   workspaceRoot: string,
   rawPath: string,
-  options: ResolveWorkspacePathOptions = {},
 ): Promise<ResolvedWorkspacePath> {
   const root = resolve(workspaceRoot);
   const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
-  const canonicalRoot = await realpath(root).catch(() => root);
-  const skillsDir = options.skillsDir ? resolve(options.skillsDir) : undefined;
-  const canonicalSkills = skillsDir ? await realpath(skillsDir).catch(() => skillsDir) : undefined;
-  const lexical = raw
-    ? (isAbsolute(raw) ? resolve(raw) : resolve(root, raw))
-    : root;
-
-  const insideRoot = isPathInside(root, lexical) || isPathInside(canonicalRoot, lexical);
-  const insideSkills = Boolean(
-    (skillsDir && isPathInside(skillsDir, lexical))
-    || (canonicalSkills && isPathInside(canonicalSkills, lexical)),
-  );
-  if (!insideRoot && !insideSkills) {
-    const { message, suggestion } = guardErrorMessage('OUTSIDE_WORKSPACE', raw, lexical, root);
+  if (!raw) {
     return {
       ok: false,
       rawPath: raw,
-      resolvedPath: lexical,
+      resolvedPath: root,
       workspaceRoot: root,
-      code: 'OUTSIDE_WORKSPACE',
-      message,
-      suggestion,
+      code: 'INVALID_PATH',
+      message: '路径不能为空',
+      suggestion: '请提供相对工作区根或绝对路径',
     };
   }
-  if (isPlatformReservedPath(lexical)) {
-    const { message, suggestion } = guardErrorMessage('PLATFORM_RESERVED', raw, lexical, root);
+  const absolute = isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
+  if (isPlatformReservedPath(absolute)) {
+    const { message, suggestion } = guardErrorMessage('PLATFORM_RESERVED', raw, absolute, root);
     return {
       ok: false,
       rawPath: raw,
-      resolvedPath: lexical,
+      resolvedPath: absolute,
       workspaceRoot: root,
       code: 'PLATFORM_RESERVED',
       message,
       suggestion,
     };
   }
-
-  const guarded = await resolveGuardedReadPath(root, lexical, options.skillsDir, options);
-  if (!guarded.ok) {
-    const resolvedPath = guarded.resolvedPath ?? lexical;
-    const { message, suggestion } = guardErrorMessage(guarded.code, raw, resolvedPath, root);
+  const canonicalRoot = await realpath(root).catch(() => root);
+  const insideLexical = isPathInside(root, absolute);
+  const insideCanonical = isPathInside(canonicalRoot, absolute);
+  let linked: string | undefined;
+  if (insideLexical) {
+    linked = await findReparseComponent(root, absolute);
+  } else if (insideCanonical) {
+    linked = await findReparseComponent(canonicalRoot, absolute);
+  } else {
+    linked = await hasReparseComponent(absolute);
+  }
+  if (linked) {
+    const { message, suggestion } = guardErrorMessage('REPARSE_POINT', raw, linked, root);
+    return {
+      ok: false,
+      rawPath: raw,
+      resolvedPath: linked,
+      workspaceRoot: root,
+      code: 'REPARSE_POINT',
+      message,
+      suggestion,
+    };
+  }
+  const checked = await resolveAuthorizedReadPath(absolute, { rejectReparse: false });
+  if (!checked.ok) {
+    const resolvedPath = checked.resolvedPath ?? absolute;
+    const { message, suggestion } = guardErrorMessage(checked.code, raw, resolvedPath, root);
     return {
       ok: false,
       rawPath: raw,
       resolvedPath,
       workspaceRoot: root,
-      code: guarded.code,
+      code: checked.code,
       message,
       suggestion,
     };
   }
-
-  if (options.rejectReparse) {
-    const base = reparseBase(lexical, [root, canonicalRoot, skillsDir, canonicalSkills]);
-    if (base) {
-      let linkedComponent: string | undefined;
-      try {
-        linkedComponent = await findReparseComponent(base, lexical);
-      } catch {
-        linkedComponent = undefined;
-      }
-      if (linkedComponent) {
-        const { message, suggestion } = guardErrorMessage('REPARSE_POINT', raw, linkedComponent, root);
-        return {
-          ok: false,
-          rawPath: raw,
-          resolvedPath: linkedComponent,
-          workspaceRoot: root,
-          code: 'REPARSE_POINT',
-          message,
-          suggestion,
-        };
-      }
-    }
-  }
-
-  // A Main-returned canonical path under a symlinked workspace root may not be
-  // lexically inside `root`; compute the relative path from canonicalRoot in
-  // that case (and walk reparse components from the matching base).
-  const rel = relative(isPathInside(root, guarded.canonicalPath) ? root : canonicalRoot, guarded.canonicalPath);
+  const rel = relative(canonicalRoot, checked.canonicalPath);
   return {
     ok: true,
     rawPath: raw,
-    absolutePath: lexical,
-    canonicalPath: guarded.canonicalPath,
+    absolutePath: absolute,
+    canonicalPath: checked.canonicalPath,
     workspaceRoot: root,
     relativePath: rel ? rel.replace(/\\/g, '/') : '.',
   };
+}
+
+/** @deprecated Legacy wrapper; delegates to resolveAuthorizedReadPath and ignores root/skillsDir containment. */
+export async function resolveGuardedReadPath(
+  _root: string,
+  target: string,
+  _skillsDir?: string,
+  options: ResolveGuardedPathOptions = {},
+): Promise<GuardedReadPath> {
+  return resolveAuthorizedReadPath(resolve(target), { ...options, rejectReparse: true });
+}
+
+/** @deprecated Legacy wrapper; delegates to preflightToolPath and ignores legacy options. */
+export async function resolveWorkspacePath(
+  workspaceRoot: string,
+  rawPath: string,
+  _options: ResolveWorkspacePathOptions = {},
+): Promise<ResolvedWorkspacePath> {
+  return preflightToolPath(workspaceRoot, rawPath);
 }
 
 /**

@@ -8,16 +8,14 @@
  * COUNTERPART: agents/bid-writing/surface/standard-chat-bid.tsx
  * OWNER: tender-radar
  * LAST-SYNCED: 2026-12-01
- * ALLOWED-PARAMS: contextMarkers, detailLevel, disableSendReason, draft, emptySessionView, headerExtra, hideAttachments, hideSessionHeader, onDetailLevelChange, permissionMode, renderApprovalCard, renderAssistantMessage, sanitizeOutgoing, suggestions
+ * ALLOWED-PARAMS: contextMarkers, detailLevel, disableSendReason, draft, emptySessionView, headerExtra, hideAttachments, hideSessionHeader, onDetailLevelChange, renderAssistantMessage, sanitizeOutgoing, suggestions
  * （上面六个键由 test/chat-fork-allowlist.test.ts 校验：ALLOWED-PARAMS 必须与白名单里
  *  passedBy=radar|bid 的那组 prop 一致，所以这条注释不会烂成过期的自由文本。）
  *
- * Sync rule: when the platform chat gains a capability the radar panel needs (permission
- * mode, composer controls, approval UI), port it here deliberately and add a test; never
- * re-import the platform component. The platform PermissionModeSelect is intentionally not
- * forked: security/approval.yaml pins tender-radar to `allowedPermissionModes: [ask]`, and
- * profile-policy.test.ts asserts it. If that profile ever allows auto_review, add the
- * selector back here. Radar-specific additions: hideAttachments (the agent has no file
+ * Sync rule: when the platform chat gains a capability the radar panel needs (composer
+ * controls, approval UI), port it here deliberately and add a test; never re-import the
+ * platform component. Permission mode selection is retired in P0 and must not be forked
+ * here. Radar-specific additions: hideAttachments (the agent has no file
  * tools), disableSendReason (mock mode), sanitizeOutgoing (contact redaction),
  * suggestions (empty-state prompts) and hideSessionHeader (the host draws its own header).
  * 允许存在但只有对侧接线的 prop（headerExtra / permissionMode / draft / emptySessionView /

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createProposal, transition, canonicalJson, hashPayload, toPreviewLines } from '../src/proposal.js';
+import { DEFAULT_APPROVAL_TIMEOUT_MS, createProposal, transition, canonicalJson, hashPayload, toPreviewLines } from '../src/proposal.js';
 
 describe('proposal', () => {
   it('freezes payload hash at creation', () => {
@@ -42,6 +42,27 @@ describe('proposal', () => {
     );
     expect(p.requestId).toBe('r42');
     expect(p.payloadHash).toBe(hashPayload(payload));
+  });
+
+  it('copies P0 proposal metadata and parent links', () => {
+    const p = createProposal({
+      requestId: 'r1', toolName: 'write', targetSystem: 'platform:fs.write', summary: 'write',
+      payload: { path: 'a.txt' }, risk: 'write', executionMode: 'caller',
+      capability: 'fs.write', resourceKind: 'path', memoryEligible: null,
+      highRiskCategory: 'credentials', parentProposalId: 'p-parent', parentActionId: 'a-parent',
+      timeoutMs: 60_000,
+    }, { profileId: 'general', sessionId: 's1' });
+    expect(p).toMatchObject({
+      capability: 'fs.write',
+      resourceKind: 'path',
+      memoryEligible: null,
+      highRiskCategory: 'credentials',
+      parentProposalId: 'p-parent',
+      parentActionId: 'a-parent',
+      timeoutMs: 60_000,
+    });
+    expect(DEFAULT_APPROVAL_TIMEOUT_MS).toBe(300_000);
+    expect(hashPayload(p.payload)).toBe(p.payloadHash);
   });
 
   it('defaults execution to the proposal executor and supports caller execution', () => {

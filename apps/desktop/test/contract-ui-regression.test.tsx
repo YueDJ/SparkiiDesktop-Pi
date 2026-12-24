@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { ContractAgentSurface } from '../agents/contract-review/surface/index.js';
-import { validateExportFileName, exportDefaultFileName } from '../agents/contract-review/surface/state/contract-view-state.js';
+import { validateExportFileName, exportDefaultFileName, humanizeExportError, resultKnowledgeNotice } from '../agents/contract-review/surface/state/contract-view-state.js';
+import { CONTRACT_REVIEW_PROGRESS_EVENT } from '../shared/contract-review/runtime-types.js';
 import {
   DOCUMENT_NAME,
   DOCUMENT_PATH,
@@ -81,6 +82,11 @@ describe('W6 导出文件名拒绝式校验', () => {
       expect(res.ok, bad).toBe(false);
     }
     expect(validateExportFileName('软件委托开发合同_审查意见书.docx')).toEqual({ ok: true, fileName: '软件委托开发合同_审查意见书.docx' });
+    // 共享实现语义：拒绝首尾空白、首字符点等（旧 UI 本地实现会放过前导空白）
+    expect(validateExportFileName(' leading.docx').ok).toBe(false);
+    expect(validateExportFileName('.hidden.docx').ok).toBe(false);
+    expect(validateExportFileName('Trailing.docx ').ok).toBe(false);
+    expect(validateExportFileName('UPPER.DOCX')).toEqual({ ok: true, fileName: 'UPPER.docx' });
     expect(exportDefaultFileName('软件委托开发合同（2026-03）.docx', 'opinion')).toBe('软件委托开发合同（2026-03）_审查意见书.docx');
     expect(exportDefaultFileName('合同.pdf', 'revised')).toBe('合同_修订版.docx');
     expect(exportDefaultFileName('合同', 'clean')).toBe('合同_清洁版.docx');
@@ -388,7 +394,7 @@ describe('W6 否定断言与硬口径', () => {
     await screen.findByTestId('contract-progress');
     // 进度完成后查看结果（通过事件推送完成）
     act(() => {
-      ctx.emit('contract-progress', {
+      ctx.emit(CONTRACT_REVIEW_PROGRESS_EVENT, {
         reviewId: REVIEW_ID,
         progress: { ...makeRunningProgress(), status: 'completed', stages: makeRunningProgress().stages.map((s) => ({ ...s, state: 'done' })) },
       });
@@ -419,7 +425,7 @@ describe('W6 否定断言与硬口径', () => {
     await screen.findByTestId('contract-progress');
     expect(screen.getByTestId('contract-progress').textContent).toContain('核对原文');
     act(() => {
-      ctx.emit('contract-progress', {
+      ctx.emit(CONTRACT_REVIEW_PROGRESS_EVENT, {
         reviewId: REVIEW_ID,
         progress: {
           ...progress,
@@ -435,7 +441,7 @@ describe('W6 否定断言与硬口径', () => {
     });
     await waitFor(() => expect(screen.getByText('生成建议').closest('.cr-stage')?.className).toContain('active'));
     act(() => {
-      ctx.emit('contract-progress', {
+      ctx.emit(CONTRACT_REVIEW_PROGRESS_EVENT, {
         reviewId: REVIEW_ID,
         progress: {
           ...progress,
@@ -501,6 +507,32 @@ describe('W6 否定断言与硬口径', () => {
       },
     });
     expect(screen.getByTestId('result-knowledge-notice').textContent).toContain('企业未绑定知识库');
+  });
+
+  it('知识 gate 降级（local-only）与 W5 导出错误码人话映射', async () => {
+    // W4 gate 关闭：configured=true + degradedReason=not_configured，不能谎称未绑定
+    const notice = resultKnowledgeNotice({
+      knowledgeStatus: {
+        configured: true,
+        available: false,
+        datasetIds: ['kb-a'],
+        datasets: [{ id: 'kb-a', name: '合同商务', docCount: 1 }],
+        missingDatasetCount: 0,
+        datasetIdsEmptySemantics: 'none',
+        topK: 8,
+        similarityThreshold: 0.55,
+        retrievedChunks: 0,
+        degradedReason: 'not_configured',
+      },
+    } as any);
+    expect(notice).toContain('企业知识库未启用');
+    // W5 ContractExportResult.error.code 逐一映射人话，不把 path denied 误判为审批拒绝
+    expect(humanizeExportError({ code: 'EXPORT_APPROVAL_EXPIRED' }).title).toContain('审批已过期');
+    expect(humanizeExportError({ code: 'EXPORT_DENIED' }).title).toContain('审批被拒绝');
+    expect(humanizeExportError({ code: 'EXPORT_WORKSPACE_CHANGED' }).title).toContain('工作区已变更');
+    expect(humanizeExportError({ code: 'EXPORT_WRITE_FAILED' }).title).toContain('写入文件失败');
+    expect(humanizeExportError({ code: 'EXPORT_PATH_DENIED' }).title).toContain('保存位置不可用');
+    expect(humanizeExportError({ code: 'EXPORT_FILENAME_INVALID' }).title).toContain('文件名不合法');
   });
 
   it('业务线调整：未选 bim/software/procurement 时开始审核 input 不含专项业务线', async () => {
@@ -576,6 +608,50 @@ describe('W6 否定断言与硬口径', () => {
     await waitFor(() => expect(screen.queryByTestId('export-panel')).toBeNull());
   });
 
+  it('R6/跨账号 UI：最近审核列表只显示当前账号会话，切换账号后不出现另一账号合同', async () => {
+    const reviews = [
+      {
+        reviewId: 'rv_aaaaaaaa-1111-4111-8111-111111111111',
+        fileName: '账号A合同.docx',
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '企业清单 A',
+        updatedAt: '2026-12-24T03:00:00Z',
+        userKey: 'user-a',
+      },
+      {
+        reviewId: 'rv_bbbbbbbb-2222-4222-8222-222222222222',
+        fileName: '账号B合同.docx',
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklistLabel: '企业清单 B',
+        updatedAt: '2026-12-24T02:00:00Z',
+        userKey: 'user-b',
+      },
+    ];
+    const ctxA = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(enterpriseConfig({ userKey: 'user-a' })),
+      contractListReviews: vi.fn().mockResolvedValue({ reviews }),
+    });
+    await screen.findByTestId('recent-row');
+    expect(screen.getByTestId('recent-row').textContent).toContain('账号A合同.docx');
+    expect(document.body.textContent).not.toContain('账号B合同.docx');
+    ctxA.unmount();
+    cleanup();
+    clearSparkii();
+
+    const ctxB = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(enterpriseConfig({ userKey: 'user-b' })),
+      contractListReviews: vi.fn().mockResolvedValue({ reviews }),
+    });
+    await screen.findByTestId('recent-row');
+    expect(screen.getByTestId('recent-row').textContent).toContain('账号B合同.docx');
+    expect(document.body.textContent).not.toContain('账号A合同.docx');
+    ctxB.unmount();
+  });
+
   it('R6/legacy：本地范围显示旧版本地会话标记，企业登录态隐藏；旧会话走 LegacyView 并可用最新清单重新审核', async () => {
     // 1) 本地 builtin 显示 legacy 最近项
     const legacyItem = {
@@ -605,6 +681,18 @@ describe('W6 否定断言与硬口径', () => {
     await screen.findByTestId('recent-empty');
     expect(screen.queryByTestId('legacy-row')).toBeNull();
     expect(screen.queryByText('旧版本地会话')).toBeNull();
+    cleanup();
+    clearSparkii();
+
+    // 1b) 点击旧版记录打开原会话（focusSession）
+    const ctxOpen = renderSurface({
+      contractConfigState: vi.fn().mockResolvedValue(builtinConfig({ phase: 'auth-required' })),
+      contractListReviews: vi.fn().mockResolvedValue({ reviews: [legacyItem] }),
+    });
+    const openRow = await screen.findByTestId('legacy-row');
+    fireEvent.click(within(openRow).getByText('打开'));
+    expect(ctxOpen.actions.focusSession).toHaveBeenCalledWith('old-session');
+    ctxOpen.unmount();
     cleanup();
     clearSparkii();
 

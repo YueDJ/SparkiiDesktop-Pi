@@ -5,7 +5,6 @@ export type {
   ConnectorPublicConfig,
   ConnectorRequest,
   ConnectorRequestResult,
-  PermissionModeState,
   SparkiiApi,
   UpdateState,
   UpdateProgress,

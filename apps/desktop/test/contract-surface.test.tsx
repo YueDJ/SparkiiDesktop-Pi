@@ -387,8 +387,6 @@ describe('ContractAgentSurface', () => {
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
       getChatState: async () => ({}),
-      getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-      setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
       getChatSession: async () => ({}),
       setChatTitle,
       on: () => () => {},
@@ -411,8 +409,6 @@ describe('ContractAgentSurface', () => {
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
       getChatState: async () => ({}),
-      getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-      setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
       getChatSession: async () => ({}),
       setChatTitle,
       on: () => () => {},
@@ -437,8 +433,6 @@ describe('ContractAgentSurface', () => {
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
       getChatState: async () => ({}),
-      getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-      setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
       getChatSession: async () => ({}),
       setChatTitle,
       on: () => () => {},
@@ -462,8 +456,6 @@ describe('ContractAgentSurface', () => {
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
       getChatState: async () => ({}),
-      getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-      setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
       getChatSession: async () => ({}),
       setChatTitle,
       on: () => () => {},
@@ -754,8 +746,6 @@ describe('ContractAgentSurface', () => {
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
       getChatState: async () => ({}),
-      getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask', 'auto_review'], taskActive: false, hostShellAvailable: true, reviewerAvailable: true, limitations: [] }),
-      setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
       getChatSession: async () => ({}),
       setChatTitle,
       on: () => () => {},
@@ -1204,8 +1194,6 @@ describe('ContractAgentSurface — context state polling (F6)', () => {
         getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
         getChatState,
         getChatSession: async () => ({}),
-        getPermissionModeState: async () => ({ mode: 'ask', allowedModes: ['ask'], taskActive: false, hostShellAvailable: false, reviewerAvailable: false, limitations: [] }),
-        setChatPermissionMode: async (_id: string, mode: string) => ({ ok: true, mode }),
         on: (channel: string, cb: (p: any) => void) => { handlers[channel] = cb; return () => {}; },
       },
     };

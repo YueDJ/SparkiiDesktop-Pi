@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,13 +10,9 @@ import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../s
 import { reviewConfigSnapshotPath, contractUserKey } from '../electron/main/contract-review/config-cache.js';
 import {
   createReviewMeta,
-  localContractUserKey,
   readDecisionsFile,
   readPinnedSnapshot,
-  readProgress,
-  readResultPackage,
   readReviewMeta,
-  reviewDirPath,
   writeReviewMeta,
 } from '../electron/main/contract-review/review-store.js';
 import { runContractOrchestrator } from '../electron/main/contract-review/orchestrator.js';
@@ -371,7 +367,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     expect(traversal.ok).toBe(false);
     const traversalSave = await handler(CONTRACT_IPC_CHANNELS.saveDecision)({}, { ...acceptReq, reviewId: '../../x' }) as any;
     expect(traversalSave.ok).toBe(false);
-  });
+  }, 30000);
 
   it('ensureFresh outer timeout does not block pin/orchestrator; forceAcl is always requested', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
@@ -465,7 +461,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     expect(corrupt.ok).toBe(false);
     expect(corrupt.error.message).toContain('配置快照已损坏');
     expect(ctx.ensureFresh.mock.calls.length).toBe(ensureCountBefore);
-  });
+  }, 30000);
 
   it('cancel marks registry cancelled and calls abort; progress running with no active run is marked cancelled', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));

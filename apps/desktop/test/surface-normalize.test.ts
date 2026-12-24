@@ -107,6 +107,19 @@ describe('surface normalize', () => {
     expect(tool).toMatchObject({ kind: 'tool', toolName: 'bash', result: { content: [{ type: 'text', text: 'out' }] } });
   });
 
+  it('drops legacy approval custom rows instead of rendering pending approval cards', () => {
+    const out = normalizeSessionEntries([
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.ts' } }] } },
+      { type: 'custom', id: 'e1', customType: 'approval_required', data: { requestId: 'r1', toolName: 'write', toolCallId: 'c1' } },
+      { type: 'custom', id: 'e2', customType: 'approval_resolved', data: { requestId: 'r1', toolName: 'write', status: 'approved', toolCallId: 'c1' } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: 'ok' }] } },
+    ]);
+    expect(out.some((e) => e.kind === 'custom' && e.customType.startsWith('approval_'))).toBe(false);
+    const tool = out.find((e) => e.kind === 'tool') as any;
+    expect(tool.awaitingApproval).toBeFalsy();
+    expect(JSON.stringify(out)).not.toContain('等待审批');
+  });
+
   it('pairs toolResult across approval custom rows so history is one card', () => {
     const out = normalizeSessionEntries([
       { type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.ts' } }] } },

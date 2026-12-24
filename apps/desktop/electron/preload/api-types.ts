@@ -5,8 +5,6 @@ import type {
   ContractExportRequest,
   ContractExportResult,
   ContractPreflightRequest,
-  ContractPreflightResult,
-  ContractStartReviewRequest,
 } from '../../shared/contract-review/types-config.js';
 import type {
   ContractCancelReviewRequest,
@@ -15,8 +13,10 @@ import type {
   ContractGetReviewResult,
   ContractListReviewsRequest,
   ContractListReviewsResult,
+  ContractPreflightIpcResult,
   ContractSaveDecisionRequest,
   ContractSaveDecisionResult,
+  ContractStartReviewApiRequest,
   ContractStartReviewResult,
 } from '../../shared/contract-review/runtime-types.js';
 import type { DocumentStructure } from '@sparkii/connectors';
@@ -638,6 +638,11 @@ export interface PlatformStatusView {
   managedSince?: string;
   /** 托管标记落盘失败：界面必须能说「登录状态无法保存」，不能静默。 */
   managedSaveFailed?: boolean;
+  /**
+   * 平台 bootstrap 下发的 user.roles 只读副本（未登录/未 bootstrap 为 []）。
+   * 仅用于界面按角色显示管理员入口（Main 的 openPlatformContractSettings 仍独立校验）；不含票/秘密。
+   */
+  roles?: string[];
 }
 
 export type PlatformLoginErrorCode =
@@ -733,11 +738,6 @@ export interface SparkiiApi {
     /** 界面上被跳过的空章节（只有标题、没正文）：与「空章」同一类未完成态，导出要拦。 */
     emptyChapters?: string[];
   }): Promise<CompileDocxResult>;
-  getPermissionModeState(agentId: string, sessionId?: string | null): Promise<PermissionModeState>;
-  setChatPermissionMode(
-    sessionId: string,
-    mode: 'ask' | 'auto_review',
-  ): Promise<{ ok: boolean; mode?: 'ask' | 'auto_review'; error?: string }>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
@@ -877,7 +877,10 @@ export interface SparkiiApi {
   }>>;
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
-  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'task'): Promise<unknown>;
+  decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir'): Promise<unknown>;
+  listTrustedDirs(): Promise<TrustedDirView[]>;
+  addTrustedDir(path: string): Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
+  removeTrustedDir(path: string): Promise<{ ok: boolean }>;
   /**
    * 审计查询。不传 `limit` / `cursor` 时返回完整 `AuditEvent[]`（导出与旧调用方依赖这一点）；
    * 传了分页参数时返回 `AuditPage`（`{ rows, nextCursor, hasMore, total, facets }`）。
@@ -939,9 +942,9 @@ export interface SparkiiApi {
   /** 管理员打开平台合同审核设置（Main 校验角色与 server.base_url 同源同 http/https）。 */
   openPlatformContractSettings(): Promise<{ ok: boolean; error?: string }>;
   /** R3 审核前 preflight：确定性识别合同类型/我方身份 + 规则清单预览（不返回规则全文/clauses 原文）。 */
-  contractPreflight(req: ContractPreflightRequest): Promise<ContractPreflightResult>;
+  contractPreflight(req: ContractPreflightRequest): Promise<ContractPreflightIpcResult>;
   /** W4 开始审核（新审核）或唯一 resume 路径（resume:true + reviewId）。 */
-  contractStartReview(req: ContractStartReviewRequest): Promise<ContractStartReviewResult>;
+  contractStartReview(req: ContractStartReviewApiRequest): Promise<ContractStartReviewResult>;
   /** 取消进行中的审核（设取消标记 + abort；进度标 cancelled）。 */
   contractCancelReview(req: ContractCancelReviewRequest): Promise<ContractCancelReviewResult>;
   /** 读取审核记录/进度/结果/复核决策（校验 reviewId/session/user/owner）。 */
@@ -976,16 +979,9 @@ export interface SparkiiApi {
   resetInstallId(): Promise<UpdateActionResult>;
 }
 
-export interface PermissionModeState {
-  mode: 'ask' | 'auto_review';
-  allowedModes: Array<'ask' | 'auto_review'>;
-  taskActive: boolean;
-  hostShellAvailable: boolean;
-  reviewerAvailable: boolean;
-  limitations: string[];
-  lastReview?: {
-    decision: 'allow' | 'ask' | 'deny';
-    risk: string;
-    reason: string;
-  };
+export interface TrustedDirView {
+  path: string;
+  addedAt: number;
+  source: 'settings' | 'approval-card';
 }
+

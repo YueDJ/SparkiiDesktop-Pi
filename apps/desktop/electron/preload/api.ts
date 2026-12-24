@@ -34,8 +34,6 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     figureReconcile: (req) => invoke('figureReconcile', req) as ReturnType<SparkiiApi['figureReconcile']>,
     renderDiagram: (req) => invoke('renderDiagram', req) as ReturnType<SparkiiApi['renderDiagram']>,
     compileDocx: (req) => invoke('compileDocx', req) as ReturnType<SparkiiApi['compileDocx']>,
-    getPermissionModeState: (agentId, sessionId) => invoke('getPermissionModeState', agentId, sessionId) as ReturnType<SparkiiApi['getPermissionModeState']>,
-    setChatPermissionMode: (sessionId, mode) => invoke('setChatPermissionMode', sessionId, mode) as ReturnType<SparkiiApi['setChatPermissionMode']>,
     getLocalSubject: () => invoke('getLocalSubject') as Promise<{ userId: string; roles: string[] }>,
     chooseDocument: (opts) => invoke('chooseDocument', opts) as Promise<{ path?: string }>,
     readDocumentBytes: (path, sessionId) => invoke('readDocumentBytes', path, sessionId) as Promise<import('./api-types.js').ReadDocumentBytesResult>,
@@ -120,6 +118,9 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     listPendingApprovals: () => invoke('listPendingApprovals') as Promise<unknown[]>,
     decideApproval: (id, approved, note, approvalScope) =>
       invoke('decideApproval', id, approved, note, approvalScope),
+    listTrustedDirs: () => invoke('listTrustedDirs') as ReturnType<SparkiiApi['listTrustedDirs']>,
+    addTrustedDir: (path) => invoke('addTrustedDir', path) as ReturnType<SparkiiApi['addTrustedDir']>,
+    removeTrustedDir: (path) => invoke('removeTrustedDir', path) as ReturnType<SparkiiApi['removeTrustedDir']>,
     queryAudit: (filter) => invoke('queryAudit', filter) as Promise<unknown[]>,
     getSettings: () => invoke('getSettings'),
     saveSettings: (settings) => invoke('saveSettings', settings),
@@ -183,8 +184,11 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     resetInstallId: () => invoke('resetInstallId') as Promise<UpdateActionResult>,
     on: (channel, cb) => {
       const listener = (_e: unknown, payload: unknown) => cb(payload);
-      ipc.on(`sparkii:event:${channel}`, listener);
-      return () => ipc.removeListener(`sparkii:event:${channel}`, listener as any);
+      // 兼容两种调用：短名（'contract-config'，既有约定）与完整频道名（'sparkii:event:contract-config'，
+      // CONTRACT_IPC_CHANNELS.configEvent / CONTRACT_REVIEW_PROGRESS_EVENT）。
+      const fullChannel = channel.startsWith('sparkii:') ? channel : `sparkii:event:${channel}`;
+      ipc.on(fullChannel, listener);
+      return () => ipc.removeListener(fullChannel, listener as any);
     },
   };
 }

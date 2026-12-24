@@ -27,7 +27,10 @@ import type {
   ConfigSummaryTemplate,
   ContractConfigViewState,
 } from '../../../../shared/contract-review/types-config.js';
+import { suggestExportFileName, validateExportFileName } from '../../../../shared/contract-review/export/filename.js';
 import type { ReviewListItem } from './types.js';
+
+export { validateExportFileName };
 
 export type FindingFilter = 'all' | 'mustFix' | 'negotiate' | 'lowConfirm' | 'needsLegal';
 
@@ -518,6 +521,11 @@ export function knowledgeNotice(state: ContractConfigViewState): string | null {
 export function resultKnowledgeNotice(result: ReviewResultPackage): string | null {
   const ks = result.knowledgeStatus;
   if (!ks) return null;
+  // gate 降级（enabled=false / SPARKII_CONTRACT_KNOWLEDGE_DISABLED=1）→ local-only：
+  // 与 W4 返回一致（configured=true 但 degradedReason=not_configured），不谎称「未绑定」。
+  if (ks.degradedReason === 'not_configured') {
+    return ks.configured ? '企业知识库未启用（本次仅使用本地清单与法规库）' : '未绑定知识库';
+  }
   if (ks.degradedReason === 'no_binding' || (ks.configured && (ks.datasetIds?.length ?? 0) === 0 && (ks.missingDatasetCount ?? 0) === 0)) {
     return '企业未绑定知识库';
   }
@@ -525,7 +533,7 @@ export function resultKnowledgeNotice(result: ReviewResultPackage): string | nul
     return '绑定库均无权访问';
   }
   if ((ks.missingDatasetCount ?? 0) > 0) return `部分知识库你无权访问（${ks.missingDatasetCount} 个）`;
-  if (!ks.configured || ks.degradedReason === 'not_configured') return '未绑定知识库';
+  if (!ks.configured) return '未绑定知识库';
   if (!ks.available) {
     const reason = ks.degradedReason === 'offline'
       ? '离线'
@@ -713,41 +721,8 @@ export function stageSummary(progress: ContractProgress | null | undefined): {
 }
 
 export function exportDefaultFileName(fileName: string | undefined, kind: 'opinion' | 'revised' | 'clean'): string {
-  const base = (fileName ?? '合同审核').replace(/\.[^./\\]+$/, '').trim() || '合同审核';
-  const suffix = kind === 'opinion' ? '审查意见书' : kind === 'revised' ? '修订版' : '清洁版';
-  return `${base}_${suffix}.docx`;
-}
-
-const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-
-export function validateExportFileName(raw: string): { ok: true; fileName: string } | { ok: false; message: string } {
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return { ok: false, message: '文件名不能为空' };
-  }
-  if (/[\u0000-\u001f\u007f]/.test(raw)) {
-    return { ok: false, message: '文件名不能包含控制字符' };
-  }
-  if (raw === '.' || raw === '..' || raw.includes('..')) {
-    return { ok: false, message: '文件名不能包含 ..' };
-  }
-  if (/[/\\:*?"<>|]/.test(raw)) {
-    return { ok: false, message: '文件名不能包含 / \\ : * ? " < > |' };
-  }
-  if (/\s$/.test(raw) || /\.$/.test(raw)) {
-    return { ok: false, message: '文件名不能以空格或点结尾' };
-  }
-  if (raw.length > 120) {
-    return { ok: false, message: '文件名过长（不超过 120 个字符）' };
-  }
-  if (!/\.docx$/i.test(raw)) {
-    return { ok: false, message: '文件名必须以 .docx 结尾' };
-  }
-  const base = raw.replace(/\.docx$/i, '');
-  if (!base.trim()) return { ok: false, message: '文件名不能为空' };
-  if (WINDOWS_RESERVED.test(base)) {
-    return { ok: false, message: '文件名不能使用系统保留名（如 CON、PRN、NUL）' };
-  }
-  return { ok: true, fileName: raw };
+  // 与 W5 共享同一默认建议名生成（拒绝式校验仍是 validateExportFileName）。
+  return suggestExportFileName(fileName && fileName.trim() ? fileName : '合同审核', kind);
 }
 
 /** 服务端/异常信息不直接进 DOM：识别 JSON/stack 后退回人话。 */
@@ -767,22 +742,16 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
   const code = typeof rec.code === 'string' ? rec.code : '';
   const rawText = typeof error === 'string' ? error : '';
   const all = `${code} ${rawText}`.toLowerCase();
-  if (/approval[_-]?expired|approval[_-]?timeout|timeout/.test(all)) {
+  if (/approval[_-]?expired|approval[_-]?timeout|export_approval_expired|timeout/.test(all)) {
     return {
       title: '审批已过期或超时',
       detail: '审批被拒绝或已过期。请重试（如审批已过期，会再次提示），或联系审批人后重新提交。',
     };
   }
-  if (/approval[_-]?denied|denied|rejected|refused/.test(all)) {
+  if (/workspace[_-]?changed|export_workspace_changed/.test(all)) {
     return {
-      title: '审批被拒绝',
-      detail: '审批人拒绝了本次导出。可调整导出内容或文件名后重新提交，重试时仍需经过审批门。',
-    };
-  }
-  if (/busy|ebusy|eacces|eperm|locked|占用/.test(all)) {
-    return {
-      title: '导出失败：文件被占用',
-      detail: '无法写入目标文件。请关闭占用该文件的 Word 窗口后重试，或更换文件名后重试。',
+      title: '导出失败：工作区已变更',
+      detail: '会话工作区已变更，不能写入旧位置。请确认当前会话工作区后重新提交导出（重试仍需经过审批门）。',
     };
   }
   if (/invalid[_-]?filename|filename|文件名/.test(all)) {
@@ -791,10 +760,34 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
       detail: '请检查文件名（不能包含 / \\ : * ? " < > |，必须以 .docx 结尾），修改后重试。',
     };
   }
-  if (/workspace|path|fence|denied.*path/.test(all)) {
+  if (/export_write_failed|write[_-]?failed|导出文件写入失败/.test(all)) {
+    return {
+      title: '导出失败：写入文件失败',
+      detail: '文件未能写入当前工作区 output/contract-review/。请检查工作区是否可写后重试；重试仍需经过审批门。',
+    };
+  }
+  if (/export_path_denied|path[_-]?denied|fence|workspace|path/.test(all)) {
     return {
       title: '导出失败：保存位置不可用',
       detail: '文件只能导出到当前工作区 output/contract-review/。请确认工作区可用后重试。',
+    };
+  }
+  if (/busy|ebusy|eacces|eperm|locked|占用/.test(all)) {
+    return {
+      title: '导出失败：文件被占用',
+      detail: '无法写入目标文件。请关闭占用该文件的 Word 窗口后重试，或更换文件名后重试。',
+    };
+  }
+  if (/not[_-]?approved|export_not_approved/.test(all)) {
+    return {
+      title: '导出未获批准',
+      detail: '本次导出未通过审批门。请重试（会再次请求审批），或联系审批人后重新提交。',
+    };
+  }
+  if (/approval[_-]?denied|export_denied|denied|rejected|refused/.test(all)) {
+    return {
+      title: '审批被拒绝',
+      detail: '审批人拒绝了本次导出。可调整导出内容或文件名后重新提交，重试时仍需经过审批门。',
     };
   }
   return {

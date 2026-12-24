@@ -6,6 +6,7 @@ import {
   knowledgeNotice,
   lawLibraryFacts,
   reviewStatusLabel,
+  safeHumanMessage,
   stageSummary,
   templateDisplayFromSummary,
 } from '../state/contract-view-state.js';
@@ -55,7 +56,19 @@ export function ProgressView(props: ProgressViewProps) {
     setError(null);
     try {
       if (typeof api.contractCancelReview === 'function') {
-        await api.contractCancelReview({ sessionId: sessionId ?? undefined, reviewId: active.reviewId });
+        const res: any = await api.contractCancelReview({
+          sessionId: sessionId ?? active.sessionId ?? '',
+          reviewId: active.reviewId,
+        });
+        if (res && res.ok === false) {
+          setError(safeHumanMessage(res.error?.message, '取消审核失败，请稍后重试'));
+          return;
+        }
+        if (res && res.cancelled === false) {
+          // 主进程未找到进行中的审核（可能已完成/已取消）：不伪造 cancelled，交给轮询/结果页刷新。
+          setError('当前审核已结束或无法取消，请稍后查看结果');
+          return;
+        }
       }
       onStatusChanged('cancelled');
       onProgressChanged({
@@ -91,7 +104,7 @@ export function ProgressView(props: ProgressViewProps) {
         return;
       }
       const payload: any = {
-        sessionId: sessionId ?? '',
+        sessionId: sessionId ?? active.sessionId ?? '',
         resume: true,
         reviewId: active.reviewId,
         ...(active.documentPath ? { documentPath: active.documentPath } : {}),

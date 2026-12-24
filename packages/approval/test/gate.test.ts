@@ -24,6 +24,24 @@ describe('ApprovalGate', () => {
     expect(out.status).toBe('approved');
     expect((await audit.query({})).map((e) => e.action)).toEqual(expect.arrayContaining(['proposal.created', 'proposal.approved']));
   });
+  it('never writes payload text into proposal.created and fills timeoutMs from the profile policy', async () => {
+    const audit = new AuditStore(join(mkdtempSync(join(tmpdir(), 'g-timeout-')), 'a.db'));
+    stores.push(audit);
+    const gate = new ApprovalGate({ audit });
+    gate.configureProfile('general', {
+      policy: { requireApproval: [], timeoutMs: 300_000, highRiskDoubleConfirm: false },
+      rbac,
+    });
+    const p = await gate.submit({
+      requestId: 'r1', toolName: 'bash', targetSystem: 'platform:process.exec', summary: 'shell',
+      payload: { command: 'echo SECRET_TOKEN_VALUE' }, risk: 'write', executionMode: 'caller',
+    }, { profileId: 'general', sessionId: 's1', actor: 'u1' });
+    expect(p.timeoutMs).toBe(300_000);
+    const created = (await audit.query({ action: 'proposal.created' }))[0];
+    expect(created.payloadSummary).toBe(JSON.stringify({ toolName: 'bash', target: 'platform:process.exec' }));
+    expect(String(created.payloadSummary)).not.toContain('SECRET_TOKEN_VALUE');
+  });
+
   it('denies unauthorized approver', async () => {
     const audit = new AuditStore(join(mkdtempSync(join(tmpdir(), 'g-')), 'a.db'));
     stores.push(audit);

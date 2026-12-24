@@ -822,6 +822,8 @@ function summarizeTemplate(config: NormalizedContractConfig): ConfigSummaryTempl
   if (template.templateAccess === 'ok') {
     if (template.version) base.version = template.version;
     if (template.documentName) base.documentName = template.documentName;
+    // additive：合法 boolean 才透出；null（wire 缺失/非法）不 coercion 为 false。
+    if (typeof template.comparisonEnabled === 'boolean') base.comparisonEnabled = template.comparisonEnabled;
   }
   // forbidden/missing：仅 templateId/templateAccess/lockedCount/fillableCount，绝无 version/documentName。
   return base;

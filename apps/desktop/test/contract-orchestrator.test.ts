@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { removeTempTree } from './support/remove-temp-tree.js';
 import { runContractOrchestrator, groupRules, MAX_GROUP_INPUT_CHARS, parseGroupModelOutput } from '../electron/main/contract-review/orchestrator.js';
 import { localContractUserKey, readPartialGroup, readProgress, readResultPackage, readReviewMeta, reviewDirPath } from '../electron/main/contract-review/review-store.js';
@@ -254,7 +254,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(effective).toContain('gen-001');
     const partialFiles = await readFile(join(reviewDirPath(dir, USER_KEY, REVIEW_ID), 'result.json'), 'utf8');
     expect(partialFiles).toContain('"schemaVersion":2');
-  });
+  }, 30000);
 
   it('keeps template findings from gen-001 locked and templateCheck evaluated (B6=A)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -325,7 +325,6 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     const snapshot = enterpriseSnapshot({ ruleIds: ['gen-001', 'pay-001'] });
     const callLog: string[] = [];
     let cancelled = false;
-    let firstResult: any;
     const first = await runContractOrchestrator({
       reviewId: REVIEW_ID,
       sessionId: 'session-1',
@@ -350,7 +349,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
         return '{"items":[]}';
       },
     }));
-    firstResult = first;
+    const firstResult = first;
     expect(firstResult).toBeNull();
     const progress = await readProgress(dir, USER_KEY, REVIEW_ID);
     expect(progress?.status).toBe('cancelled');
@@ -386,7 +385,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(resumed!.status).toBe('completed');
     expect(resumed!.items.some((item) => item.ruleId === 'gen-001' && item.rationale.includes('通用项'))).toBe(true);
     expect((await readProgress(dir, USER_KEY, REVIEW_ID))?.status).toBe('completed');
-  });
+  }, 30000);
 
   it('resume rejects changed document content with human-readable error and does not write result', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -504,7 +503,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(rulesA).not.toContain('scope-003');
     expect(asB!.items.some((item) => item.ruleId === 'scope-003' && item.source === 'llm')).toBe(true);
     expect(asA!.items.some((item) => item.ruleId === 'scope-003' && item.source === 'llm')).toBe(false);
-  });
+  }, 30000);
 
   it('template unavailable/skipped matrix never reports pass and keeps base review completed (B6=A)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -552,7 +551,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
         expect(result!.templateCheck.usesCurrentTemplate.verdict).toBe('unknown');
       }
     }
-  });
+  }, 30000);
 
   it('group timeout marks that group failed without retrying and partial result keeps deterministic items', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));

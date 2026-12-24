@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { hashPayload, type ResourceRef, type SecurityAction, type TaskGrant, type WorkspacePathProbe } from '@sparkii/approval';
+import { evaluatePolicy, hashPayload, type ResourceRef, type SecurityAction, type TaskGrant, type WorkspacePathProbe } from '@sparkii/approval';
 import { createWorkspaceFileService } from '../electron/main/security/workspace-file-service.js';
 import { createWorkspaceExecutor } from '../electron/main/security/workspace-executor.js';
 import { createActionNormalizer, DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
@@ -99,7 +99,7 @@ describe('P0 .sparkii canonical fence', () => {
     expect((await service.execute('read', { sessionId: 's1', path: 'ordinary.txt' })).ok).toBe(true);
   });
 
-  it.each(['target', 'parent'] as const)('Main read normalization rejects a generic reparse %s', async (where) => {
+  it.each(['target', 'parent'] as const)('Main read normalization hard-denies a generic reparse %s', async (where) => {
     const root = mkdtempSync(join(tmpdir(), 'sparkii-reparse-read-'));
     roots.push(root);
     const workspace = join(root, 'workspace');
@@ -125,7 +125,34 @@ describe('P0 .sparkii canonical fence', () => {
       workspaceIdentity: `object:${key(workspace)}`, inputRoots: [], scratchRoot: join(root, 'scratch'),
       networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: Date.now() + 60_000,
     };
-    await expect(normalizer.authorizeRead(target, grant)).rejects.toMatchObject({ code: 'INVALID_TARGET' });
+    const resource = await normalizer.authorizeRead(target, grant);
+    expect(resource).toMatchObject({ scope: 'critical', hardDenyReason: 'reparse' });
+    const outcome = evaluatePolicy({
+      action: {
+        id: 'a-reparse',
+        subjectId: grant.actorId,
+        taskId: grant.taskId,
+        sessionId: grant.sessionId,
+        agentId: grant.agentId,
+        profileId: grant.profileId,
+        toolName: 'read',
+        capability: 'fs.read',
+        approvalClass: 'auto',
+        resources: [resource],
+        payload: { path: target },
+        payloadHash: 'h',
+        risk: 'read',
+        reason: 'read',
+      },
+      grant,
+      profilePolicy: {
+        requireApproval: [],
+        timeoutMs: 300_000,
+      },
+      platformReady: true,
+      now: Date.now(),
+    });
+    expect(outcome).toMatchObject({ decision: 'deny', ruleId: 'platform.critical-target' });
   });
 
   it('production WorkspaceExecutor rejects direct canonical .sparkii resources', async () => {
@@ -137,9 +164,13 @@ describe('P0 .sparkii canonical fence', () => {
       workspaceIdentity: `real:${key(canonical(workspace))}`, inputRoots: [], scratchRoot: join(root, 'scratch'),
       networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: Date.now() + 60_000,
     };
-    const executor = createWorkspaceExecutor({ probe: probe() });
-    await expect(executor.execute(executorAction('write', { path: target, content: 'changed' }, target, grant), grant))
-      .rejects.toMatchObject({ code: 'DENIED' });
+    const executor = createWorkspaceExecutor({ probe: probe(), dataDir: join(root, 'data') });
+    const action = executorAction('write', { path: target, content: 'changed' }, target, grant);
+    await expect(executor.execute(action, grant, {
+      approvedHighRisk: false,
+      actionId: action.id,
+      approvedPayloadHash: action.payloadHash,
+    })).rejects.toMatchObject({ code: 'DENIED' });
     expect(readFileSync(target, 'utf8')).toBe('{"secret":"memory"}');
   });
 });

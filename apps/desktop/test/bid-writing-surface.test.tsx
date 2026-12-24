@@ -186,9 +186,9 @@ describe('bid-writing surface (P1 skeleton)', () => {
     }
   });
 
-  it('固定审批方式常量就是工作区边界策略（不再跟着用户选择跑）', async () => {
+  it('does not export a retired fixed permission-mode constant', async () => {
     const mod = await import('../agents/bid-writing/surface/index.js');
-    expect(mod.BID_PERMISSION_MODE).toBe('auto_review');
+    expect('BID_PERMISSION_MODE' in mod).toBe(false);
   });
 
   it('renders the project list view with the new-project button', async () => {

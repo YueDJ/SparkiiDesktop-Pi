@@ -31,6 +31,7 @@ import { SettingsAppearancePane } from './SettingsAppearancePane.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './theme.js';
 import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
+import { SettingsPermissionsPane } from './SettingsPermissionsPane.js';
 import { redactSecret } from '../surface/export-feedback.js';
 import type {
   KnowledgeBackendId,
@@ -40,6 +41,7 @@ import type {
   PlatformStatusView,
   ProviderProbeOverrideInput,
   SparkiiApi,
+  TrustedDirView,
 } from '../../electron/preload/api-types.js';
 
 export interface ProviderEntry {
@@ -131,6 +133,10 @@ export interface SettingsApi {
   getUpdateSettings?: SparkiiApi['getUpdateSettings'];
   saveUpdateSettings?: SparkiiApi['saveUpdateSettings'];
   resetInstallId?: SparkiiApi['resetInstallId'];
+  listTrustedDirs?: () => Promise<TrustedDirView[]>;
+  addTrustedDir?: (path: string) => Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
+  removeTrustedDir?: (path: string) => Promise<{ ok: boolean }>;
+  chooseWorkspace?: (opts?: { defaultPath?: string }) => Promise<{ path?: string }>;
   on?: SparkiiApi['on'];
 }
 
@@ -173,7 +179,7 @@ export interface SettingsPaneRequest {
 const PANE_GROUPS = [
   { label: '账号与平台', panes: ['account'] as const },
   { label: '模型与知识', panes: ['llm', 'knowledge', 'memory', 'documentParse'] as const },
-  { label: '运行', panes: ['runtime', 'skills'] as const },
+  { label: '运行', panes: ['runtime', 'skills', 'permissions'] as const },
   { label: '记录与更新', panes: ['audit', 'update'] as const },
   { label: '外观与关于', panes: ['appearance', 'about'] as const },
 ];
@@ -189,6 +195,7 @@ const PANE_LABELS: Record<Pane, string> = {
   documentParse: '文档解析',
   runtime: '智能体与运行',
   skills: '技能',
+  permissions: '权限与审批',
   audit: '审计',
   update: '软件更新',
   appearance: '外观',
@@ -854,6 +861,8 @@ export function SettingsView(props: SettingsViewProps) {
       )}
 
       {pane === 'skills' && <SettingsSkillsPane api={api} />}
+
+      {pane === 'permissions' && <SettingsPermissionsPane api={api} />}
 
       {pane === 'appearance' && <SettingsAppearancePane choice={themeChoice} onChange={changeTheme} />}
 

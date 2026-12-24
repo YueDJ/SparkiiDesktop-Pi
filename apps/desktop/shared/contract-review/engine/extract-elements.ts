@@ -462,7 +462,9 @@ function lineSegments(structure: DocumentStructure, line: LineInfo): PaymentSegm
 function cleanPaymentCondition(segmentText: string, percentIndex: number): string {
   let before = segmentText.slice(0, percentIndex).trim();
   before = before.replace(/^\d+(?:\.\d+)*\s*/, '').replace(/^(?:付款节点|支付节点)\s*[:：]\s*/, '');
-  const payVerb = before.search(/支付|付/);
+  // 付款动词只匹配「支付」或真正的「付款/付」（排除「交付」「预付款」等名词/复合词），
+  // 避免把「需求规格确认并交付原型」截成「需求规格确认并交」、「预付款」截成「预」。
+  const payVerb = before.search(/支付|(?<![交预首])付款|(?<![交预首])付/);
   if (payVerb > 0) before = before.slice(0, payVerb);
   return before.replace(/[后时]\s*$/, '').replace(/[，,：:\s]+$/u, '').trim();
 }
