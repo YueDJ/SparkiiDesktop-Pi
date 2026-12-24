@@ -513,10 +513,13 @@ export async function runTool(
     return result;
   }
   const routeOwner = owner ?? rt.security?.taskLifecycle.owner?.(sessionId);
-  const d = await broker.route(connectorWriteProposal(toolName, args, {
-    requestId: randomUUID(),
-    risk: tool.sideEffect,
-  }), {
+  const d = await broker.route({
+    ...connectorWriteProposal(toolName, args, {
+      requestId: randomUUID(),
+      risk: tool.sideEffect,
+    }),
+    auditMode: 'engine-action',
+  }, {
     sessionId,
     profileId,
     taskId: routeOwner?.taskId,
@@ -687,7 +690,7 @@ export async function runWorkflow(
           }
         }
       };
-      const decision = await broker.route(req, { sessionId: sessionId!, profileId, taskId, admission }, assertOwner);
+      const decision = await broker.route({ ...req, auditMode: 'engine-action' }, { sessionId: sessionId!, profileId, taskId, admission }, assertOwner);
       assertOwner();
       return decision;
     });
@@ -871,7 +874,7 @@ async function runWorkflowLoop(
       }),
       requestApproval: async (req) => {
         assertBinding();
-        const d = await broker.route({ ...req, requestId: randomUUID() }, {
+        const d = await broker.route({ ...req, requestId: randomUUID(), auditMode: 'business-proposal' }, {
           sessionId,
           profileId,
           taskId: workflowTaskId,

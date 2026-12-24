@@ -38,6 +38,10 @@ type ToolAuditHandler = (
   event: ToolAuditEvent,
   context: PiRuntimeRequestContext,
 ) => Promise<void> | void;
+type ContentPolicyErrorHandler = (
+  error: { code: string; message: string },
+  context: PiRuntimeRequestContext,
+) => Promise<void> | void;
 
 const ORIGIN_REQUIRED = "Runtime request has no prompt-turn origin";
 
@@ -93,6 +97,7 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
     private onConnectorRead: ConnectorReadHandler,
     private onAction: ActionHandler,
     private onToolAudit: ToolAuditHandler,
+    private onContentPolicyError: ContentPolicyErrorHandler,
     private sendTimeoutMs = 300_000,
     private readinessTimeoutMs = 60_000,
   ) {
@@ -244,6 +249,17 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       }
       return;
     }
+    if ("contentPolicyError" in envelope) {
+      const sessionGeneration = envelope.sessionGeneration ?? 0;
+      if (sessionGeneration !== this.generation) return;
+      const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
+      try {
+        await this.onContentPolicyError(envelope.contentPolicyError, context);
+      } catch {
+        // Error-store forwarding must never affect session persistence.
+      }
+      return;
+    }
     if ("connectorRead" in envelope) {
       const sessionGeneration = envelope.sessionGeneration ?? 0;
       const request = envelope.connectorRead;
@@ -305,6 +321,7 @@ export class PiRuntimeSupervisor {
   private connectorReadCb: ConnectorReadHandler = async () => UNHANDLED_READ;
   private actionCb: ActionHandler = async (request) => UNHANDLED_ACTION(request);
   private toolAuditCb: ToolAuditHandler = async () => {};
+  private contentPolicyErrorCb: ContentPolicyErrorHandler = async () => {};
 
   constructor(
     private makeHandle: () => PiRuntimeHostHandle,
@@ -321,6 +338,7 @@ export class PiRuntimeSupervisor {
       (request, context) => this.connectorReadCb(request, context),
       (request, context) => this.actionCb(request, context),
       (event, context) => this.toolAuditCb(event, context),
+      (error, context) => this.contentPolicyErrorCb(error, context),
       this.opts.sendTimeoutMs,
       this.opts.readinessTimeoutMs,
     );
@@ -438,5 +456,9 @@ export class PiRuntimeSupervisor {
 
   onToolAudit(cb: ToolAuditHandler): void {
     this.toolAuditCb = cb;
+  }
+
+  onContentPolicyError(cb: ContentPolicyErrorHandler): void {
+    this.contentPolicyErrorCb = cb;
   }
 }

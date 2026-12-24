@@ -329,7 +329,7 @@ export async function relocateWorkspace(
   }
 
   // ── 12. 审计（allowed） ────────────────────────────────────────────────
-  await audit('allowed', 'workspace-file.allowed', `relocated to ${targetDir}`);
+  await audit('allowed', 'relocate.completed', `relocated to ${targetDir}`);
   // ── 13. 返回由调用方 handler 完成 ────────────────────────────────────────
   return { ok: true, workspacePath: targetDir };
 

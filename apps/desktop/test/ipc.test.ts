@@ -340,6 +340,9 @@ async function makeRuntime(opts: {
         (rt as unknown as { __onAction?: (req: unknown, originToken?: string) => Promise<unknown> }).__onAction = requestContext(cb);
         return () => {};
       },
+      onContentPolicyError: (cb: (error: unknown, context: unknown) => unknown) => {
+        (rt as unknown as { __onContentPolicyError?: (error: unknown, originToken?: string) => unknown }).__onContentPolicyError = requestContext(cb as never);
+      },
       onExit: (cb: (code: number | null) => void) => {
         opts.exitCbs?.push(cb);
         return () => {
@@ -2462,10 +2465,10 @@ describe('ipc provider handlers', () => {
       expect(h.rt.chatSessions.delete).toHaveBeenCalledWith(record.id);
       expect(h.rt.memory.markSourcesDeleted).toHaveBeenCalledWith(record.id, record.workspacePath);
       expect(h.notifications.filter((entry) => entry.channel === EVENT)).toHaveLength(0);
-      // 「先建后删」的物证：交接目录是 staging 真建出来的，回滚又通过 fenced delete 真删掉了。
-      // 只断言「不存在」会假绿（坏代码上本来就没建），所以这里看审计里的那一次 delete。
+      // P1：workspace-file allowed 审计退役；直接断言文件系统删除结果。
+      expect(existsSync(join(record.workspacePath, '.sparkii-attachments'))).toBe(false);
       expect(h.audits().some((event: any) => event.action === 'workspace-file.delete'
-        && event.decision === 'allowed' && String(event.resource).includes('.sparkii-attachments'))).toBe(true);
+        && event.decision === 'allowed')).toBe(false);
       // 失败正好一条 context.blocked（不是两条，也不因为回滚失败就不写）。
       expect(h.contextEvents.filter((entry) => entry.event === 'context.blocked')).toHaveLength(1);
       expect(h.contextEvents.filter((entry) => entry.event === 'context.opened')).toHaveLength(0);
@@ -2909,11 +2912,10 @@ describe('ipc provider handlers', () => {
       expect(freeAfter.source.snapshot).toEqual(freeBefore.source.snapshot);
       expect({ ...freeAfter, source: { ...freeAfter.source, accountId: undefined } })
         .toEqual({ ...freeBefore, source: { ...freeBefore.source, accountId: undefined } });
-      // no temp files left; audit kept; broadcast emitted; lookup now hits claimed project (title cache cleared)
+      // no temp files left; workspace-file allowed audit retired (P1); broadcast emitted; lookup now hits claimed project (title cache cleared)
       const leftovers = (await readdir(wsFree)).filter((name) => name.includes('.claim-') || name.endsWith('.tmp'));
       expect(leftovers).toEqual([]);
-      expect(h.audits().some((event: any) => event.action === 'workspace-file.claim' && event.decision === 'allowed')).toBe(true);
-      expect(h.audits().some((event: any) => event.action === 'workspace-file.read' && event.decision === 'allowed')).toBe(true);
+      expect(h.audits().some((event: any) => (event.action === 'workspace-file.claim' || event.action === 'workspace-file.read') && event.decision === 'allowed')).toBe(false);
       expect(h.notifications.filter((entry) => entry.channel === 'sparkii:event:project-changed').length)
         .toBeGreaterThan(okClaims.length);
       const lookup = handlers.get('sparkii:bidImportLookup')!;
@@ -4131,7 +4133,7 @@ describe('ipc provider handlers', () => {
     ]);
     const coldReads = listCalls().length;
     const coldInspects = inspects;
-    expect(coldReads).toBeLessThanOrEqual(10);
+    expect(coldReads).toBe(0);
 
     const startedWarm = Date.now();
     const second = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
@@ -4139,7 +4141,7 @@ describe('ipc provider handlers', () => {
     expect(second).toHaveLength(20);
     expect(second.map((row) => row.title)).toEqual(first.map((row) => row.title));
     // 缓存命中：一次 fenced 读都不再发生，探测次数也不增。
-    expect(listCalls().length).toBe(coldReads);
+    expect(listCalls()).toEqual([]);
     expect(inspects).toBe(coldInspects);
     expect(warmElapsed).toBeLessThan(300);
     console.log(`[session-list-perf] ipc listChatSessions 20 sessions / 10 workspaces: cold=${coldElapsed}ms (${coldReads} fenced reads), warm=${warmElapsed}ms (0 reads)`);
@@ -4155,7 +4157,7 @@ describe('ipc provider handlers', () => {
     const third = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
     expect(third.filter((row) => row.workspacePath === changedWorkspace).map((row) => row.title))
       .toEqual(['改名后的标书', '改名后的标书']);
-    expect(listCalls().length).toBe(coldReads + 1);
+    expect(listCalls()).toEqual([]);
 
     // 新增会话：目录指纹变了 → 重新解析，新行按同一工作区的缓存标题出现，不新增读。
     const newId = 'perf-new-session';
@@ -4176,7 +4178,7 @@ describe('ipc provider handlers', () => {
     const fourth = await handlers.get('sparkii:listChatSessions')!(null, 'bid-writing') as Array<Record<string, unknown>>;
     expect(fourth).toHaveLength(21);
     expect(fourth[0]).toMatchObject({ id: newId, title: '标书 1' });
-    expect(listCalls().length).toBe(coldReads + 1);
+    expect(listCalls()).toEqual([]);
   });
 
   it('getChatState does not acquire when a session has no lease', async () => {    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
@@ -5751,7 +5753,8 @@ describe('ipc provider handlers', () => {
     expect(appended).toHaveLength(1);
     const row = JSON.stringify(appended[0]);
     expect(row).toContain('ontology.query');
-    expect(row).toContain('SELECT ?s WHERE');
+    expect(row).toContain('querySha256:');
+    expect(row).not.toContain('SELECT ?s WHERE');
     expect(row).not.toContain('token-');
   });
 
@@ -7872,13 +7875,13 @@ describe('ipc user skill library', () => {
     }))).rejects.toThrow('合同审核工作区不可用');
     expect(existsSync(reparseTarget)).toBe(false);
 
-    // 5) 正规绝对路径仍成功创建，并写 workspace-file.mkdir allowed 审计
+    // 5) 正规绝对路径仍成功创建；按 P1 审计矩阵，区内成功 mkdir 不写 allowed 审计（仅失败/拒绝记）
     const created = await handlers.get('sparkii:createSession')!(null, {
       profileId: 'contract-review', workspacePath, workspaceKind: 'user',
     }) as { ok: boolean; sessionId?: string };
     expect(created).toMatchObject({ ok: true, sessionId });
     expect(existsSync(workspacePath)).toBe(true);
-    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'allowed' && e.resource === '.')).toBe(true);
+    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'allowed')).toBe(false);
 
     // 6) 旧/已有会话打开分支：记录里的 workspacePath 落到受保护根也拒绝且不创建
     const validRow = rows.get(sessionId)!;
@@ -8540,7 +8543,8 @@ describe('host shell IPC', () => {
       command: 'node --version',
     }));
     expect(executionOrder).toEqual(['ensure-workspace', 'shell-run']);
-    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.executed' }));
+    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.allowed', ruleId: 'shell.safe-command' }));
+    expect(auditEvents.some((event) => event.action === 'action.executed')).toBe(false);
     expect(JSON.stringify(result)).not.toMatch(/沙箱|sandbox/);
   });
 });
@@ -10299,7 +10303,7 @@ describe('approval execution canonical race regressions', () => {
       } else {
         const append = h.audit.append.getMockImplementation()!;
         h.audit.append.mockImplementation(async (event: any) => {
-          if (event.action === 'action.allowed') {
+          if (event.action === 'action.approved') {
             paused = true;
             await release.promise;
           }
@@ -10338,6 +10342,7 @@ describe('approval execution canonical race regressions', () => {
       const result = await routing;
       expect(result).toMatchObject({ status: 'denied', error: { code: 'APPROVAL_INVALIDATED' } });
       expect(h.workspaceHandler).not.toHaveBeenCalled();
+      expect(h.audit.append.mock.calls.some(([event]) => event.action === 'action.allowed')).toBe(false);
     },
   );
 });
@@ -10479,7 +10484,7 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     const filtered = (q: Record<string, unknown>) => ordered().filter((row) => matches(row, q));
     return {
       append: vi.fn(async (event: unknown) => event),
-      query: vi.fn(async () => rows),
+      query: vi.fn(async (q: Record<string, unknown> = {}) => filtered(q)),
       queryPage: vi.fn(async (q: Record<string, unknown> & { limit: number }) => {
         const all = filtered(q);
         const limit = Math.min(Math.max(Math.trunc(q.limit), 1), 500);
@@ -10620,6 +10625,18 @@ describe('sparkii:queryAudit paging at production audit volume', () => {
     const byResource = await queryAudit(null, { resource: 'docs/文件-1.md' }) as unknown[];
     expect(Array.isArray(byResource)).toBe(true);
   });
+
+  it('applies agent/eventType/result filters to non-paged export queries without derived fields', async () => {
+    const { queryAudit } = await runtimeWithAudit();
+    const filtered = await queryAudit(null, {
+      eventType: 'tool', result: 'executed', agent: 'bid-writing',
+    }) as Array<Record<string, unknown>>;
+    expect(Array.isArray(filtered)).toBe(true);
+    expect(filtered.length).toBeGreaterThan(0);
+    expect(filtered.every((row) => String(row.action).startsWith('tool.'))).toBe(true);
+    expect(filtered.every((row) => row.sessionId === 'sess-bid')).toBe(true);
+    expect(filtered.every((row) => row.agentId === undefined && row.agentName === undefined)).toBe(true);
+  });
 });
 
 describe('trusted dirs IPC', () => {
@@ -10740,5 +10757,113 @@ describe('approval memory IPC', () => {
     expect(await handlers.get('sparkii:deleteChatSession')!(null, 's1')).toEqual({ ok: true });
     expect(memory.allowsShell('s1')).toBe(false);
     expect(memory.allowsTool('s1', 'tool', 'r')).toBe(false);
+  });
+});
+
+describe('session content policy error forwarding', () => {
+  it('records content policy serialization errors in the Main error store', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const errors = { append: vi.fn() };
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => command.type === 'get_state'
+        ? { success: true, data: { sessionId: 's-policy', sessionFile: null, isStreaming: false } }
+        : { success: true, data: {} },
+    };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, errors,
+      profile: {
+        dir: join(dataDir, 'profiles', 'general'),
+        profile: {
+          manifest: { name: 'general', displayName: '通用智能体' },
+          agent: { tools: [], prompts: { system: 'test' } },
+          security: { approval: { requireApproval: [], timeoutMs: 60_000 } },
+        },
+        router: { resolve: () => undefined },
+      },
+    } as any);
+    const sessions = new Map<string, any>();
+    (rt as any).chatSessions.create = (rec: any) => { sessions.set(rec.id, rec); };
+    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    const handlers = await registeredHandlers();
+    const opened = await handlers.get('sparkii:promptSession')!(null, null, 'hi', undefined, [], {
+      profileId: 'general', workspaceKind: 'user', workspacePath: 'C:/ws',
+    });
+    expect(opened).toMatchObject({ ok: true });
+    const onContentPolicyError = (rt as any).__onContentPolicyError;
+    expect(typeof onContentPolicyError).toBe('function');
+    onContentPolicyError({ code: 'serialize-error', message: 'bad json' });
+    expect(errors.append).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'session-content-policy',
+      message: expect.stringContaining('bad json'),
+    }));
+  });
+});
+
+describe('historical session content scrub before open', () => {
+  it('openChatSession scrubs historical content before reading dead session entries', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(dataDir, 'slim-dead.jsonl');
+    const now = Date.now();
+    const oldTs = new Date(now - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(file, [
+      { type: 'session', version: 3, id: 'slim-dead', timestamp: new Date(now).toISOString(), cwd: dataDir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: new Date(now).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'IPC_WRITE_SECRET' } }] } },
+      { type: 'message', id: 'm2', parentId: 'm1', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: 'IPC_OLD_READ_SECRET' }] } },
+      { type: 'custom', id: 'c3', customType: 'approval_required', data: {} },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'general', model: null, piSessionFile: file },
+    });
+    const handlers = await registeredHandlers();
+    const opened = await handlers.get('sparkii:openChatSession')!(null, 'slim-dead') as { entries: unknown[] };
+    expect(opened.entries).toHaveLength(2);
+    const disk = await readFile(file, 'utf8');
+    expect(disk).not.toContain('IPC_WRITE_SECRET');
+    expect(disk).not.toContain('IPC_OLD_READ_SECRET');
+    expect(disk).not.toContain('approval_required');
+    expect(JSON.stringify(opened.entries)).not.toContain('IPC_OLD_READ_SECRET');
+    expect(JSON.stringify(opened.entries)).toContain('redacted');
+  });
+
+  it('ensureOpenSessionOwned scrubs the resume file before pool.acquire and skips active sessions', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-resume-scrub-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const file = join(dataDir, 'resume.jsonl');
+    const now = Date.now();
+    await writeFile(file, [
+      { type: 'session', version: 3, id: 'resume', timestamp: new Date(now).toISOString(), cwd: dataDir },
+      { type: 'message', id: 'm1', parentId: null, timestamp: new Date(now).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'RESUME_WRITE_SECRET' } }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    let diskAtSend = '';
+    const rt = await makeRuntime({
+      dataDir, piAgentDir,
+      client: {
+        onEvent: vi.fn(() => () => {}),
+        send: async (command: any) => {
+          if (command.type === 'append_workflow_entry') diskAtSend = await readFile(file, 'utf8');
+          return { success: true };
+        },
+      },
+      chatSession: { profileId: 'general', model: null, piSessionFile: file },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'start' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
+    expect(diskAtSend).not.toContain('RESUME_WRITE_SECRET');
+    expect(diskAtSend).toContain('redacted');
+    // 已有活跃 open session：再次 update 不重复 pool.acquire，也不再次重扫活跃文件。
+    await handlers.get('sparkii:updateWorkflowState')!(null, 'resume', { action: 'next' });
+    expect(rt.pool.acquire).toHaveBeenCalledTimes(1);
   });
 });

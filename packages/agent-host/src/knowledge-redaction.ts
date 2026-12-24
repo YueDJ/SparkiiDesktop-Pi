@@ -6,6 +6,12 @@
  */
 import { appendFileSync, closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  SERIALIZE_ERROR_NOTE,
+  redactSessionEntryForPersistence,
+  type SessionContentPolicyError,
+  type SessionContentPolicyResult,
+} from './session-content-policy.js';
 
 const KNOWLEDGE_TURN = 'knowledge_turn';
 const KNOWLEDGE_TOOL = 'knowledge.search';
@@ -197,18 +203,34 @@ export function scrubKnowledgeEntry(entry: unknown): boolean {
   return false;
 }
 
-/** 逐行处理一个 JSONL 文本；不可解析的行原样保留（崩溃残留不能把整份会话弄丢）。 */
-export function scrubKnowledgeSessionText(raw: string): { text: string; changed: boolean } {
+/** 逐行处理一个 JSONL 文本；知识/内容策略 + 旧审批移除；不可解析行原样保留。 */
+export function scrubKnowledgeSessionText(
+  raw: string,
+  now = Date.now(),
+  onPolicyError?: (error: SessionContentPolicyError) => void,
+): { text: string; changed: boolean } {
   let changed = false;
-  const lines = raw.split('\n');
-  const next = lines.map((line) => {
-    if (!line.trim()) return line;
+  const next: string[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) { next.push(line); continue; }
     let entry: unknown;
-    try { entry = JSON.parse(line); } catch { return line; }
-    if (!scrubKnowledgeEntry(entry)) return line;
-    changed = true;
-    return JSON.stringify(entry);
-  });
+    try { entry = JSON.parse(line); } catch { next.push(line); continue; }
+    const knowledgeChanged = scrubKnowledgeEntry(entry);
+    const policy = redactSessionEntryForPersistence(entry, now);
+    for (const error of policy.errors ?? (policy.error ? [policy.error] : [])) onPolicyError?.(error);
+    if (policy.remove) { changed = true; continue; }
+    if (knowledgeChanged || policy.changed) {
+      changed = true;
+      try {
+        next.push(JSON.stringify(policy.value));
+      } catch (error) {
+        onPolicyError?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
+        next.push(JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } }));
+      }
+      continue;
+    }
+    next.push(line);
+  }
   return { text: next.join('\n'), changed };
 }
 
@@ -247,8 +269,32 @@ export function redactKnowledgeEntryForSerialization(entry: unknown): { value: u
   return { value: entry, changed: false };
 }
 
-function serializeEntryForDisk(entry: unknown): string {
-  return `${JSON.stringify(redactKnowledgeEntryForSerialization(entry).value)}\n`;
+function applyPersistencePolicies(entry: unknown, now: number): SessionContentPolicyResult {
+  const knowledge = redactKnowledgeEntryForSerialization(entry);
+  const policy = redactSessionEntryForPersistence(knowledge.value, now);
+  if (policy.changed) return policy;
+  return {
+    value: knowledge.value,
+    changed: knowledge.changed,
+    ...(policy.error ? { error: policy.error } : {}),
+    ...(policy.errors ? { errors: policy.errors } : {}),
+  };
+}
+
+function serializeEntryForDisk(
+  entry: unknown,
+  now: number,
+  onError?: (error: SessionContentPolicyError) => void,
+): string | null {
+  const result = applyPersistencePolicies(entry, now);
+  for (const error of result.errors ?? (result.error ? [result.error] : [])) onError?.(error);
+  if (result.remove) return null;
+  try {
+    return `${JSON.stringify(result.value)}\n`;
+  } catch (error) {
+    onError?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
+    return `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`;
+  }
 }
 
 interface WrappableSessionManager {
@@ -274,12 +320,17 @@ const wrappedManagers = new WeakSet<object>();
  *    同时避免会话快照把正文带到 renderer。
  * 幂等（同一个 manager 只包一次）。
  */
-export function wrapSessionManagerPersistence<T extends { appendMessage(message: unknown): unknown }>(sessionManager: T): T {
+export function wrapSessionManagerPersistence<T extends { appendMessage(message: unknown): unknown }>(
+  sessionManager: T,
+  options: { now?: () => number; onError?: (error: SessionContentPolicyError) => void } = {},
+): T {
   if (wrappedManagers.has(sessionManager as object)) return sessionManager;
   wrappedManagers.add(sessionManager as object);
   const manager = sessionManager as unknown as WrappableSessionManager;
+  const currentNow = (): number => options.now?.() ?? Date.now();
   manager._persist = function persistRedacted(this: WrappableSessionManager, entry: unknown): void {
     if (!this.persist || !this.sessionFile) return;
+    const now = currentNow();
     if (!this.flushed) {
       if (this._hasConversation && !this._hasConversation()) return;
       // Pi 1.8+ 不再在打开会话时创建会话目录（延后到首次真正写文件）。
@@ -287,22 +338,30 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       mkdirSync(dirname(this.sessionFile), { recursive: true });
       const fd = openSync(this.sessionFile, 'wx');
       try {
-        for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));
+        for (const item of this.fileEntries ?? []) {
+          const line = serializeEntryForDisk(item, now, options.onError);
+          if (line !== null) writeFileSync(fd, line);
+        }
       } finally {
         closeSync(fd);
       }
       this.flushed = true;
     } else {
-      appendFileSync(this.sessionFile, serializeEntryForDisk(entry));
+      const line = serializeEntryForDisk(entry, now, options.onError);
+      if (line !== null) appendFileSync(this.sessionFile, line);
     }
   };
   manager._rewriteFile = function rewriteRedacted(this: WrappableSessionManager): void {
     if (!this.persist || !this.sessionFile) return;
+    const now = currentNow();
     // 同 _persist：Pi 1.8+ 用文件写入触发目录创建，这里覆盖了原实现，需要显式建目录。
     mkdirSync(dirname(this.sessionFile), { recursive: true });
     const fd = openSync(this.sessionFile, 'w');
     try {
-      for (const item of this.fileEntries ?? []) writeFileSync(fd, serializeEntryForDisk(item));
+      for (const item of this.fileEntries ?? []) {
+        const line = serializeEntryForDisk(item, now, options.onError);
+        if (line !== null) writeFileSync(fd, line);
+      }
     } finally {
       closeSync(fd);
     }
@@ -310,7 +369,15 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
   const originalGetBranch = manager.getBranch;
   if (typeof originalGetBranch === 'function') {
     manager.getBranch = function getBranchRedacted(this: WrappableSessionManager, fromId?: string): unknown[] {
-      return originalGetBranch.call(manager, fromId).map((entry) => redactKnowledgeEntryForSerialization(entry).value);
+      const now = currentNow();
+      const out: unknown[] = [];
+      for (const entry of originalGetBranch.call(manager, fromId)) {
+        const result = applyPersistencePolicies(entry, now);
+        for (const error of result.errors ?? (result.error ? [result.error] : [])) options.onError?.(error);
+        if (result.remove) continue;
+        out.push(result.value);
+      }
+      return out;
     };
   }
   return sessionManager;

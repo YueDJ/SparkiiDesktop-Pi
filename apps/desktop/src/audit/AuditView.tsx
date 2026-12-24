@@ -151,10 +151,19 @@ export function AuditView(props: AuditViewProps) {
     // 导出必须是完整集合：不带 limit / cursor 查询，主进程照旧返回整份 JSONL 数据源。
     queryAudit(filter)
       .then((response) => {
-        const full = isAuditPage(response)
+        // 无论主进程返回完整数组还是 AuditPage 形状，导出都必须按当前筛选再校一次并剥离派生字段。
+        // Main 已在无分页分支完成服务端语义筛选；有 agentId（旧测试/自定义 api）时再校完整 filter，
+        // 无 agentId 的 raw 行只校 eventType/result（agent 已由服务端 sessionIds 筛选）。
+        const raw = isAuditPage(response)
           ? response.rows
-          : filterAuditRows(Array.isArray(response) ? response as AuditQueryRow[] : [], filter);
-        props.onExport?.(full.map((row) => JSON.stringify(row)).join('\n'));
+          : Array.isArray(response) ? response as AuditQueryRow[] : [];
+        const hasAgentAttribution = raw.some((row) => row.agentId !== undefined);
+        const full = filterAuditRows(raw, hasAgentAttribution ? filter : { ...filter, agent: undefined });
+        const jsonl = full.map((row) => {
+          const { agentId: _agentId, agentName: _agentName, ...persisted } = row;
+          return JSON.stringify(persisted);
+        }).join('\n');
+        props.onExport?.(jsonl);
         setExportState('idle');
       })
       .catch((cause: unknown) => {

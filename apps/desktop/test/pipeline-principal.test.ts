@@ -52,7 +52,7 @@ function makeProbe(): WorkspacePathProbe {
 interface Fixture {
   workspace: string;
   order: string[];
-  audits: Array<{ decision?: string; ruleId?: string; actor?: string; action?: string; resource?: string; sessionId?: string }>;
+  audits: Array<{ decision?: string; ruleId?: string; actor?: string; action?: string; resource?: string; sessionId?: string; payloadSummary?: string; risk?: string; scope?: string }>;
   principal: ReturnType<typeof createPipelinePrincipal>;
   writeBoard(path: string): void;
 }
@@ -143,6 +143,12 @@ describe('principal 白名单与出处', () => {
     expect(audit.action).toBe('workspace-file.writeBytes');
     expect(audit.ruleId).toBe('workspace-file.pipeline-derived');
     expect(audit.sessionId).toBe('s1');
+    const provenance = JSON.parse(String(audit.payloadSummary));
+    expect(provenance).toMatchObject({ workspaceId: 'ws1', specPath: 'output/figures/x.json', specVersion: 'v1' });
+    expect(provenance.bytes).toBeGreaterThan(0);
+    expect(String(provenance.sha256)).toMatch(/^[0-9a-f]{64}$/);
+    expect(audit.risk).toBe('write');
+    expect(audit.scope).toBe('workspace');
     expect(existsSync(join(fixture.workspace, 'output/figures/x.png'))).toBe(true);
   });
 

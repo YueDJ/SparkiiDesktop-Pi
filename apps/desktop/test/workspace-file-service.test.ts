@@ -34,7 +34,7 @@ function makeProbe(reparse = new Set<string>()): WorkspacePathProbe {
   };
 }
 
-interface AuditCall { action: string; decision?: string; sessionId?: string; ruleId?: string; resource?: string }
+interface AuditCall { action: string; decision?: string; sessionId?: string; ruleId?: string; resource?: string; risk?: string; scope?: string }
 
 function setup(opts?: { reparse?: Set<string>; withWorkspace?: boolean }) {
   const base = mkdtempSync(join(tmpdir(), 'bid-wsfile-'));
@@ -59,15 +59,22 @@ function setup(opts?: { reparse?: Set<string>; withWorkspace?: boolean }) {
 }
 
 describe('workspace file service — P1 hard conditions (product §14 R1)', () => {
-  it('writes and reads a file inside the fixed workspace, auditing both', async () => {
+  it('writes and reads a file inside the fixed workspace without allowed audit rows', async () => {
     const { service, audits } = setup();
     const w = await service.execute('write', { sessionId: 's1', path: 'project.json', content: '{"name":"x"}' });
     expect(w.ok).toBe(true);
     const r = await service.execute('read', { sessionId: 's1', path: 'project.json' });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.content).toBe('{"name":"x"}');
-    expect(audits.length).toBe(2);
-    expect(audits.every((a) => a.decision === 'allowed' && a.sessionId === 's1')).toBe(true);
+    expect(audits).toEqual([]);
+  });
+
+  it('still records failed workspace-file rows with risk and scope', async () => {
+    const { service, audits } = setup();
+    const r = await service.execute('read', { sessionId: 's1', path: '../outside/secret.txt' });
+    expect(r.ok).toBe(false);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ action: 'workspace-file.read', decision: 'failed', risk: 'read', scope: 'workspace' });
   });
 
   it('rejects a read outside the workspace (.. escape) and records a failed audit', async () => {

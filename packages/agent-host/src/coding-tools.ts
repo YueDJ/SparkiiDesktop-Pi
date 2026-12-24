@@ -13,6 +13,7 @@ import type {
   ActionExecutionResult,
   RuntimeActionRequest,
 } from './runtime-actions.js';
+import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
 import {
   isPathInside,
   preflightToolPath,
@@ -321,8 +322,8 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   });
 
   return [
-    withBashOptionsAdapter(bash),
-    withWorkspacePathResolution(edit, ctx, executionMeta, mainReadAuthorized),
-    withWorkspacePathResolution(write, ctx, executionMeta, mainReadAuthorized),
+    withToolAnnotations(withBashOptionsAdapter(bash), TOOL_ANNOTATIONS.destructiveOpenWorld),
+    withToolAnnotations(withWorkspacePathResolution(edit, ctx, executionMeta, mainReadAuthorized), TOOL_ANNOTATIONS.write),
+    withToolAnnotations(withWorkspacePathResolution(write, ctx, executionMeta, mainReadAuthorized), TOOL_ANNOTATIONS.write),
   ].map(withToolCallScope);
 }

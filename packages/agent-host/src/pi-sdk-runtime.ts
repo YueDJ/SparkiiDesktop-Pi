@@ -20,11 +20,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import type { ToolDef } from "@sparkii/connectors";
-import { toolAuditEnvelope } from "./tool-audit.js";
+import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
+import { normalizeHistoryMessagesForProvider } from "./session-content-policy.js";
 import {
   connectorReadEnvelope,
+  contentPolicyErrorEnvelope,
   proposalEnvelope,
   type ConnectorReadResult,
   type ProposalDecision,
@@ -205,6 +207,7 @@ function systemPromptExtensionFactory(
   getSaddle: () => SessionSaddle | null,
   syncTools: (pi: ExtensionAPI) => void,
   onApi: (pi: ExtensionAPI) => void,
+  onToolExecutionEnd: (event: unknown) => void,
 ) {
   return (pi: ExtensionAPI) => {
     onApi(pi);
@@ -218,6 +221,15 @@ function systemPromptExtensionFactory(
         projectSaddlePromptInput(event, getSaddle()),
       );
     });
+    pi.on("context", (event: any) => {
+      const messages = Array.isArray(event?.messages) ? event.messages : undefined;
+      if (!messages) return undefined;
+      const normalized = normalizeHistoryMessagesForProvider(messages);
+      return normalized === messages ? undefined : { ...event, messages: normalized };
+    });
+    pi.on("tool_execution_end", (event: any) => {
+      onToolExecutionEnd(event);
+    });
   };
 }
 
@@ -226,6 +238,7 @@ export async function createPiSdkSessionHost(
 ): Promise<PiRuntimeSessionHost> {
   let pendingSaddle: SessionSaddle | null = null;
   let liveSession: any = null;
+  const enteredToolCalls = new Set<string>();
   // 上一次真正写进 Pi 工具注册表的鞍对象；同一个鞍重复 prompt 不重复注册。
   let appliedSaddle: SessionSaddle | null = null;
   // 当前会话对应的 ExtensionAPI（会话每次重建都会由扩展工厂重新给出）。
@@ -315,8 +328,8 @@ export async function createPiSdkSessionHost(
    * 按鞍装配工具定义。Pi 1.0 起工具必须经会话注册表（`customTools` / 扩展 `registerTool`）进入，
    * 直接写 `session.agent.state.tools` 会在下一个 prompt 被 loadout 过滤掉。
    */
-  const buildSaddleTools = (saddle: SessionSaddle): ToolDefinition[] =>
-    resolveToolDefinitions(saddle.tools, {
+  const buildSaddleTools = (saddle: SessionSaddle): ToolDefinition[] => {
+    const tools = resolveToolDefinitions(saddle.tools, {
       cwd: saddle.cwd ?? fallbackCwd,
       workspaceRoot: saddle.workspaceRoot ?? fallbackWorkspaceRoot,
       skillsDir: saddle.skillsDir,
@@ -335,6 +348,17 @@ export async function createPiSdkSessionHost(
         ));
       },
     });
+    return tools.map((def) => {
+      const original = def.execute.bind(def);
+      return {
+        ...def,
+        execute: (toolCallId: string, ...rest: any[]) => {
+          enteredToolCalls.add(toolCallId);
+          return (original as any)(toolCallId, ...rest);
+        },
+      } as ToolDefinition;
+    });
+  };
 
   /**
    * 把一批工具定义写进当前会话的注册表，并把激活集合**精确**设成这批工具。
@@ -436,7 +460,14 @@ export async function createPiSdkSessionHost(
     sessionStartEvent,
   }) => {
     // 知识检索正文只在本轮内存上下文里；写会话 JSONL 前先剥成元数据。
-    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown });
+    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
+      onError: (error) => {
+        options.transport.postMessage(contentPolicyErrorEnvelope(
+          error,
+          options.transport.sessionGeneration ?? 0,
+        ));
+      },
+    });
     const saddle = pendingSaddle;
     // 1.0：鞍工具必须在会话创建期进注册表（customTools）。这里**不能**用 `tools` 限定集合：
     // `tools` 会在创建时冻结 `_allowedToolNames`（`agent-session.js` 构造后无更新点），
@@ -461,6 +492,15 @@ export async function createPiSdkSessionHost(
             syncSaddleToolsOnPrompt,
             (api) => {
               extensionApi = api;
+            },
+            (event) => {
+              const auditEvent = handleToolExecutionEnd(event as any, enteredToolCalls);
+              if (!auditEvent) return;
+              options.transport.postMessage(toolAuditEnvelope(
+                auditEvent,
+                options.transport.sessionGeneration ?? 0,
+                currentPromptOriginToken() ?? undefined,
+              ));
             },
           ),
         ],

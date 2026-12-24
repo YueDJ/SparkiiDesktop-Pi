@@ -9,6 +9,7 @@ import {
   proposalDecisionEnvelope,
   readyEnvelope,
   connectorReadResultEnvelope,
+  contentPolicyErrorEnvelope,
   type PiRuntimeEnvelope,
   type PiRuntimeHostHandle,
 } from "../src/pi-runtime-transport.js";
@@ -136,6 +137,25 @@ describe("PiRuntimeSupervisor", () => {
       expect.objectContaining({ sessionGeneration: 0, originToken: 'origin-1' }),
     );
     expect(handle.sent).toEqual([]);
+  });
+
+  it("forwards content policy errors only for the current session generation", async () => {
+    const handle = new FakeHandle();
+    const sup = new PiRuntimeSupervisor(() => handle);
+    const onContentPolicyError = vi.fn();
+    sup.onContentPolicyError(onContentPolicyError);
+    const client = await sup.start();
+    expect(client).toBeTruthy();
+    handle.emit(contentPolicyErrorEnvelope({ code: 'serialize-error', message: 'bad json' }, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onContentPolicyError).toHaveBeenCalledWith(
+      { code: 'serialize-error', message: 'bad json' },
+      expect.objectContaining({ sessionGeneration: 0 }),
+    );
+    onContentPolicyError.mockClear();
+    handle.emit(contentPolicyErrorEnvelope({ code: 'serialize-error', message: 'stale' }, 7));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onContentPolicyError).not.toHaveBeenCalled();
   });
 
   it("routes connector_read to the handler and replies", async () => {

@@ -17,6 +17,7 @@ import {
   scrubKnowledgeEntry,
   scrubKnowledgeSessionText,
 } from '@sparkii/agent-host';
+import type { SessionContentPolicyError } from '@sparkii/agent-host';
 
 export { scrubKnowledgeEntry, scrubKnowledgeSessionText };
 
@@ -44,6 +45,8 @@ export interface ScrubFileOptions {
   /** 测试注入点：rename 失败后的等待（毫秒列表），默认 25/50/100/200ms。 */
   retryDelaysMs?: number[];
   sleep?: (ms: number) => Promise<void>;
+  now?: number;
+  onPolicyError?: (error: SessionContentPolicyError) => void;
 }
 
 /** 文件在我们读取后发生变化：外层重读并基于最新内容重做，绝不覆盖新追加的行。 */
@@ -168,7 +171,11 @@ export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOption
         const info = await stat(path);
         if (!info.isFile()) return { ok: false, changed: false, error: 'not a regular file' };
         const raw = await readFile(path, 'utf8');
-        const { text, changed } = scrubKnowledgeSessionText(raw);
+        const { text, changed } = scrubKnowledgeSessionText(
+          raw,
+          options.now ?? Date.now(),
+          options.onPolicyError,
+        );
         if (!changed) return { ok: true, changed: false };
         try {
           await writeAtomic(path, raw, text, options);
@@ -186,6 +193,36 @@ export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOption
       return { ok: false, changed: false, error: errorMessage(error) };
     }
   });
+}
+
+export async function scrubSessionFileBestEffort(
+  path: string,
+  options: {
+    now?: number;
+    scrubFile?: (path: string) => Promise<ScrubResult>;
+    log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
+    registerError?: (rec: { message: string; source: string }) => void;
+  } = {},
+): Promise<void> {
+  const reportPolicyError = (error: SessionContentPolicyError): void => {
+    options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
+    options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+  };
+  try {
+    const result = await (options.scrubFile
+      ?? ((target: string) => scrubKnowledgeSessionFile(target, {
+        ...(options.now !== undefined ? { now: options.now } : {}),
+        onPolicyError: reportPolicyError,
+      })))(path);
+    if (result.ok) return;
+    const error = result.error ?? 'unknown';
+    options.log?.('warn', 'session content scrub failed before read', { path, error });
+    options.registerError?.({ message: `会话内容清扫失败：${error}`, source: 'knowledge-scrub.open' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    options.log?.('warn', 'session content scrub failed before read', { path, error: message });
+    options.registerError?.({ message: `会话内容清扫失败：${message}`, source: 'knowledge-scrub.open' });
+  }
 }
 
 async function listJsonl(dir: string, depth = 0): Promise<string[]> {
@@ -209,6 +246,7 @@ export interface KnowledgeScrubberOptions {
   registerError?: (rec: { message: string; source: string }) => void;
   /** 测试注入点；生产用模块内的原子重写。 */
   scrubFile?: (path: string) => Promise<ScrubResult>;
+  now?: () => number;
 }
 
 /**
@@ -222,8 +260,16 @@ export class KnowledgeScrubber {
   async sweep(): Promise<SweepResult> {
     const files = [...new Set((await Promise.all(this.options.dirs.map((dir) => listJsonl(dir)))).flat())];
     const result: SweepResult = { scanned: files.length, scrubbed: 0, failed: [] };
+    const scrubFile = this.options.scrubFile
+      ?? ((path: string) => scrubKnowledgeSessionFile(path, {
+        ...(this.options.now ? { now: this.options.now() } : {}),
+        onPolicyError: (error) => {
+          this.options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
+          this.options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+        },
+      }));
     for (const file of files) {
-      const one = await (this.options.scrubFile ?? scrubKnowledgeSessionFile)(file);
+      const one = await scrubFile(file);
       if (!one.ok) {
         result.failed.push({ path: file, error: one.error ?? 'unknown' });
         this.options.log?.('warn', 'knowledge session scrub failed', { path: file, error: one.error });

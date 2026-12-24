@@ -9,7 +9,7 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
-import { scrubKnowledgeSessionFile } from './knowledge-scrub.js';
+import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
 import { runContractOrchestrator } from './contract-review/orchestrator.js';
@@ -673,6 +673,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           payload: action.payload,
           risk: outcome.risk ?? action.risk,
           executionMode: 'caller',
+          auditMode: 'engine-action',
           capability: action.capability,
           resourceKind: action.resources[0]?.kind,
           memoryEligible: outcome.memoryEligible ?? null,
@@ -825,7 +826,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           profileId: rec?.profileId ?? '',
           workspacePath: rec?.workspacePath ?? undefined,
           workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto',
-          propose: (proposal) => broker.route(proposal, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
+          propose: (proposal) => broker.route({ ...proposal, auditMode: 'engine-action' }, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
           proposalOf: (proposalId) => rt.gate.get(proposalId),
           assertOwner,
         });
@@ -865,7 +866,21 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           workspaceRoot: rec?.workspacePath,
           profileId: rec?.profileId,
           audit: rt.audit,
-          logger,
+        });
+      });
+    }
+    if (typeof slot.supervisor.onContentPolicyError === 'function') {
+      slot.supervisor.onContentPolicyError((error, context) => {
+        try {
+          assertRuntimeRequest(context, captured);
+        } catch {
+          return;
+        }
+        rt.errors.append({
+          id: `session-policy-${sessionId}-${Date.now()}`,
+          message: `会话内容序列化失败：${error.message}`,
+          source: 'session-content-policy',
+          createdAt: Date.now(),
         });
       });
     }
@@ -887,7 +902,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         assertRuntimeRequest(context, captured);
         assertTaskOwner(sessionId, owner, 'proposal');
       };
-      const decision = await broker.route(request, { sessionId, profileId, taskId, admission }, assertOwner);
+      const decision = await broker.route({ ...request, auditMode: 'engine-action' }, { sessionId, profileId, taskId, admission }, assertOwner);
       assertOwner();
       return decision;
     });
@@ -2215,6 +2230,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
     const rec = rt.chatSessions.get(sessionId);
     if (!rec) throw new Error('session not found');
+    let resumeSessionFile: string | undefined;
+    try { resumeSessionFile = rt.chatSessions.rawPiSessionFile(sessionId); } catch { resumeSessionFile = undefined; }
+    await scrubSessionFileBeforeOpen(resumeSessionFile, sessionId);
+    assertOpeningCurrent();
     let named: string | undefined;
     try {
       named = (await listPiSessions(join(rt.piAgentDir, 'sessions'))).find((s) => s.id === sessionId)?.name?.trim() || undefined;
@@ -2224,7 +2243,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertOpeningCurrent();
     const slot = await rt.pool.acquire(sessionId, {
       saddle: buildSaddle(rec.profileId, sessionId),
-      resumeSessionFile: rt.chatSessions.rawPiSessionFile(sessionId),
+      resumeSessionFile,
       meta: profilePoolMeta(rt, rec.profileId, named),
     });
     const acquiredLease = slot.lease;
@@ -2440,6 +2459,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   async function waitForSessionKnowledgeScrub(sessionId: string): Promise<void> {
     const pending = sessionKnowledgeScrubs.get(sessionId);
     if (pending) await pending.catch(() => undefined);
+  }
+
+  async function scrubSessionFileBeforeOpen(file: string | undefined, sessionId?: string): Promise<void> {
+    if (!file) return;
+    await scrubSessionFileBestEffort(file, {
+      log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
+      registerError: (rec) => {
+        rt.errors.append({
+          id: `scrub-open-${sessionId ?? 'file'}-${Date.now()}`,
+          message: rec.message,
+          source: rec.source,
+          createdAt: Date.now(),
+        });
+      },
+    });
   }
 
   async function scrubSessionKnowledge(sessionId: string): Promise<void> {
@@ -3543,6 +3577,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (open) {
       if (!rt.chatSessions.get(sessionId)) throw new Error('session not found');
       registerPrincipal(sessionId, event);
+      await scrubSessionFileBeforeOpen((() => {
+        try { return rt.chatSessions.rawPiSessionFile(sessionId); } catch { return undefined; }
+      })(), sessionId);
       // 进程还活着：起步 = getBranch() + streamingMessage。不读磁盘（首条 assistant 落盘前
       // 文件可能是空的，树上已有步骤行），也不用 get_messages 当时间线。
       const [entriesResp, stateResp] = await Promise.all([
@@ -3590,6 +3627,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       workspaceKind: (rec as { workspaceKind?: 'auto' | 'user' | null }).workspaceKind ?? null,
     });
     if (!file) return dead([]);
+    await scrubSessionFileBeforeOpen(file, sessionId);
     try {
       return dead(readPiSessionEntries(file));
     } catch (e) {
@@ -4779,10 +4817,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     };
     assertBinding();
     try {
-      const d = await broker.route(connectorWriteProposal('report.export', summary, {
-        requestId: randomUUID(),
-        risk: 'write',
-      }), { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
+      const d = await broker.route({
+        ...connectorWriteProposal('report.export', summary, {
+          requestId: randomUUID(),
+          risk: 'write',
+        }),
+        auditMode: 'business-proposal',
+      }, { sessionId, profileId: open.profileId, taskId: grant?.taskId, admission }, assertBinding);
       assertBinding();
       if (d.approved) {
         assertBinding();
@@ -5593,10 +5634,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:queryAudit', async (_e, rawFilter: unknown) => {
     const filter = (rawFilter && typeof rawFilter === 'object' ? rawFilter : {}) as AuditQueryFilter;
     const storeFilter = auditStoreFilter(filter);
-    if (filter.limit === undefined && filter.cursor === undefined) {
-      return await rt.audit.query(storeFilter) as AuditQueryRow[];
-    }
-    const limit = clampAuditLimit(filter.limit);
     // 审计表里没有 agent 列（不改表结构）：按 sessionId → 会话 profileId 解析成会话集合，
     // 再把「智能体」维度作为 session_id 谓词下推。必须用**原始** id（`profileBindings`），
     // 不能用会脱敏的 `list()`。会话库读不到时只是缺智能体维度，绝不因此让审计页整体失败。
@@ -5612,22 +5649,28 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       agentsBySession.clear();
       bindings = [];
     }
-    const query = {
+    const semanticQuery = {
       ...storeFilter,
       ...(filter.eventType && filter.eventType !== 'all' ? { eventType: filter.eventType } : {}),
       ...(filter.result === 'executed' || filter.result === 'not-executed' ? { result: filter.result } : {}),
       ...resolveAgentScope(typeof filter.agent === 'string' ? filter.agent : undefined, bindings),
     };
-    const page = await rt.audit.queryPage({ ...query, limit, cursor: filter.cursor });
+    if (filter.limit === undefined && filter.cursor === undefined) {
+      // 无分页导出路径同样走服务端语义筛选，但保持 raw 行契约（不带派生 agentId/agentName）。
+      return await rt.audit.query(semanticQuery) as AuditQueryRow[];
+    }
+    const limit = clampAuditLimit(filter.limit);
+    const page = await rt.audit.queryPage({ ...semanticQuery, limit, cursor: filter.cursor });
     // 分面：一次 SQL 聚合（真机 962 组），不在 JS 里遍历整表。
     const counts = await rt.audit.facetCounts();
     // 无筛选时总数就是分面的总数，省掉一次 count(*)；带筛选才走 SQL 计数。
-    const total = Object.keys(query).length > 0 ? await rt.audit.count(query) : counts.total;
+    const total = Object.keys(semanticQuery).length > 0 ? await rt.audit.count(semanticQuery) : counts.total;
+    const withOwner = (row: AuditQueryRow): AuditQueryRow => {
+      const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
+      return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
+    };
     return {
-      rows: page.rows.map((row) => {
-        const owner = row.sessionId ? agentsBySession.get(row.sessionId) : undefined;
-        return owner ? { ...row, agentId: owner.id, agentName: owner.name } : row;
-      }),
+      rows: page.rows.map(withOwner),
       nextCursor: page.nextCursor,
       hasMore: page.hasMore,
       total,
@@ -6286,7 +6329,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           return { approved: false, status: 'denied', proposalId: input.request.requestId };
         }
         try {
-          const decision = await broker.route(input.request, {
+          const decision = await broker.route({ ...input.request, auditMode: 'business-proposal' }, {
             sessionId: input.sessionId,
             profileId: rec.profileId,
             taskId: started.grant?.taskId,

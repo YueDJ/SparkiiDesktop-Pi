@@ -274,6 +274,8 @@ async function executeGrep(
   });
 }
 
+import { TOOL_ANNOTATIONS, withToolAnnotations } from './tool-annotations.js';
+
 export function createWorkspaceSearchToolDefinitions(cwd: string): ToolDefinition[] {
   const ls = createLsToolDefinition(cwd, {
     operations: {
@@ -291,9 +293,9 @@ export function createWorkspaceSearchToolDefinitions(cwd: string): ToolDefinitio
   });
   const grep = createGrepToolDefinition(cwd);
   return [
-    ls,
-    find,
-    {
+    withToolAnnotations(ls, TOOL_ANNOTATIONS.readOnly),
+    withToolAnnotations(find, TOOL_ANNOTATIONS.readOnly),
+    withToolAnnotations({
       ...grep,
       execute: async (
         _toolCallId: string,
@@ -306,6 +308,6 @@ export function createWorkspaceSearchToolDefinitions(cwd: string): ToolDefinitio
         const searchPath = typeof params.path === 'string' && params.path ? params.path : '.';
         return executeGrep(searchCwd, { ...params, path: searchPath }, signal);
       },
-    },
+    }, TOOL_ANNOTATIONS.readOnly),
   ] as ToolDefinition[];
 }

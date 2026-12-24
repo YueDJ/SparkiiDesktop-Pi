@@ -26,6 +26,8 @@ interface AuditSink {
     ruleId?: string;
     capability?: string;
     payloadHash?: string;
+    risk?: string;
+    scope?: string;
     platform?: string;
     sandboxVersion?: string;
     decision?: string;
@@ -98,6 +100,34 @@ function denied(
   };
 }
 
+const ZERO_AUDIT_ALLOW_RULES = new Set([
+  'workspace.read',
+  'workspace.crud',
+  'trusted.read',
+  'trusted.crud',
+  'task-grant',
+]);
+
+function auditScopeOf(action: SecurityAction): string {
+  if (action.resources.some((resource) => resource.highRiskReason !== undefined || resource.scope === 'high-risk')) {
+    return 'high-risk';
+  }
+  if (action.capability === 'process.exec') return 'system';
+  const scopes = action.resources.map((resource) => resource.scope);
+  if (scopes.includes('external')) return 'external';
+  if (scopes.includes('trusted')) return 'trusted';
+  if (scopes.includes('workspace')) return 'workspace';
+  if (scopes.includes('input')) return 'input';
+  if (scopes.includes('scratch')) return 'scratch';
+  if (scopes.includes('plugin')) return 'plugin';
+  if (scopes.includes('critical')) return 'system';
+  return 'system';
+}
+
+function sanitizeFailureReason(message: string): string {
+  return message.replace(/[\r\n]+/g, ' ').slice(0, 200);
+}
+
 export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
   const actor = options.actor ?? (() => 'agent');
 
@@ -107,6 +137,7 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
     detail: string,
     ruleId: string,
     decision?: string,
+    outcomeRisk?: PolicyOutcome['risk'],
   ): Promise<void> => {
     const payloadSummary = action.shellMeta
       ? JSON.stringify({ ruleId, reason: detail, ...action.shellMeta })
@@ -124,6 +155,8 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       payloadHash: action.payloadHash,
       platform: options.platformName,
       sandboxVersion: options.sandboxVersion,
+      risk: outcomeRisk ?? action.risk,
+      scope: auditScopeOf(action),
       ...(decision ? { decision } : {}),
     });
   };
@@ -195,7 +228,7 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
     // 只有 scope 校验与信任目录变更全部成功后才写 action.approved；
     // 审计失败 fail closed（不执行）并回滚本次新加的信任目录；会话记忆在两项审计都成功后才授予（不 clearSession 误伤旧记忆）。
     try {
-      await auditDecision(action, 'action.approved', `${outcome.ruleId}: approved`, outcome.ruleId, 'approved');
+      await auditDecision(action, 'action.approved', `${outcome.ruleId}: approved`, outcome.ruleId, 'approved', outcome.risk);
       if (approval.choice === 'session') {
         await auditDecision(action, 'approval.session-granted', `${outcome.ruleId}: session grant`, 'approval.session-granted', 'approved');
       }
@@ -405,16 +438,19 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       }
       try { assertTask(); } catch { return taskRevoked(outcome); }
 
-      try {
-        await auditDecision(action, 'action.allowed',
-          `${outcome.ruleId}: ${outcome.reason}`, outcome.ruleId);
-      } catch (error) {
-        try { assertTask(); } catch { return taskRevoked(outcome); }
-        await auditDenial(action, 'action.denied',
-          `allow audit failed: ${error instanceof Error ? error.message : String(error)}`,
-          'audit.failed', 'denied');
-        return denied(request.requestId, outcome, 'AUDIT_FAILED',
-          'Allow decision could not be audited');
+      const shouldRecordAllowed = approval === undefined && !ZERO_AUDIT_ALLOW_RULES.has(outcome.ruleId);
+      if (shouldRecordAllowed) {
+        try {
+          await auditDecision(action, 'action.allowed',
+            `${outcome.ruleId}: ${outcome.reason}`, outcome.ruleId, undefined, outcome.risk);
+        } catch (error) {
+          try { assertTask(); } catch { return taskRevoked(outcome); }
+          await auditDenial(action, 'action.denied',
+            `allow audit failed: ${error instanceof Error ? error.message : String(error)}`,
+            'audit.failed', 'denied');
+          return denied(request.requestId, outcome, 'AUDIT_FAILED',
+            'Allow decision could not be audited');
+        }
       }
       try { assertTask(); } catch { return taskRevoked(outcome); }
       let executionAction = action;
@@ -443,7 +479,6 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       };
       try {
         const execution = await options.execute(executionAction, grant, authorization);
-        await auditDecision(executionAction, 'action.executed', outcome.ruleId, outcome.ruleId);
         return {
           requestId: request.requestId,
           status: 'executed',
@@ -452,7 +487,18 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        await auditDecision(executionAction, 'action.failed', message, 'action.execution-failed');
+        try {
+          await auditDecision(
+            executionAction,
+            'action.failed',
+            JSON.stringify({ ruleId: 'action.execution-failed', reason: sanitizeFailureReason(message) }),
+            'action.execution-failed',
+            'failed',
+            outcome.risk,
+          );
+        } catch {
+          // 失败路径审计 best effort：不改变已返回的 failed 结果。
+        }
         return {
           requestId: request.requestId,
           status: 'failed',
