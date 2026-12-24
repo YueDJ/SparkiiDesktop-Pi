@@ -125,6 +125,22 @@ vi.mock('../electron/main/document-read.js', async (importOriginal) => {
   };
 });
 
+const workspaceAllocControl = vi.hoisted(() => ({
+  override: null as null | ((documents: string, agentId: string) => { workspaceKey: string; workspacePath: string }),
+}));
+
+vi.mock('../electron/main/workspace.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../electron/main/workspace.js')>();
+  return {
+    ...actual,
+    allocateAutoWorkspace: (documents: string, agentId: string) => (
+      workspaceAllocControl.override
+        ? workspaceAllocControl.override(documents, agentId)
+        : actual.allocateAutoWorkspace(documents, agentId)
+    ),
+  };
+});
+
 const randomUUIDControl = vi.hoisted(() => {
   const crypto = process.getBuiltinModule('node:crypto');
   const module = process.getBuiltinModule('node:module');
@@ -7901,6 +7917,41 @@ describe('ipc user skill library', () => {
     expect(failedRow?.workspacePath).toBeTruthy();
     expect(existsSync(failedRow.workspacePath)).toBe(false);
     expect(rows.has(failSessionId)).toBe(false);
+
+    // 8) BLOCK E：自动分配路径碰撞到既有目录（含哨兵文件）时，后续步骤失败绝不递归误删
+    const existingAuto = join(dataDir, 'existing-auto-workspace');
+    const sentinelFile = join(existingAuto, 'sentinel.txt');
+    await mkdir(existingAuto, { recursive: true });
+    await writeFile(sentinelFile, 'keep-me', 'utf8');
+    workspaceAllocControl.override = () => ({ workspaceKey: 'existing-auto', workspacePath: existingAuto });
+    try {
+      const collideSessionId = 'sess-ws-collide';
+      const collideFile = join(piAgentDir, 'sessions', `${collideSessionId}.jsonl`);
+      await writeFile(collideFile, JSON.stringify({ type: 'session', version: 3, id: collideSessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: '' }), 'utf8');
+      const collideClient = {
+        onEvent: () => () => {},
+        send: async (command: any) => {
+          if (command.type === 'new_session') return { success: true };
+          if (command.type === 'get_state') return { success: true, data: { sessionId: collideSessionId, sessionFile: collideFile } };
+          if (command.type === 'append_workflow_entry') return { success: false, error: 'owner write failed' };
+          return { success: true };
+        },
+      };
+      await makeRuntime({
+        dataDir, piAgentDir, client: collideClient, profile, chatSessions, audit,
+        platform: { ticket: () => null, contractUserKey: () => 'local-test-key' },
+        security,
+      });
+      const collideHandlers = await registeredHandlers();
+      await expect(Promise.resolve().then(() => collideHandlers.get('sparkii:createSession')!(null, {
+        profileId: 'contract-review', workspaceKind: 'auto',
+      }))).rejects.toThrow();
+      expect(existsSync(sentinelFile)).toBe(true);
+      expect(await readFile(sentinelFile, 'utf8')).toBe('keep-me');
+      expect(existsSync(existingAuto)).toBe(true);
+    } finally {
+      workspaceAllocControl.override = null;
+    }
   });
 
   it('R8-P0-2 privacy deletion stops the active task, extraction and Pi binding before memory cleanup', async () => {
