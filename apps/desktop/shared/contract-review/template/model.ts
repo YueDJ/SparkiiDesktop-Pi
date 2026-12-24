@@ -238,6 +238,10 @@ export function validateTemplateRequiredFields(template: TemplateModel): Templat
 
 /** B2 优先级 5：comparison_enabled=true 后校验 clauses/locked_clauses/fillable_fields 结构。 */
 export function validateTemplateClausesStructure(template: TemplateModel): TemplateModelValidation {
+  // B4：adapter 保留的原始结构非法标记优先拒绝（不得被默认 false/[] 洗成 evaluated）。
+  if (template.structureInvalid === true) {
+    return { valid: false, reason: 'clauses_invalid', detail: 'template clauses structure invalid' };
+  }
   const clauses = template.clauses as unknown;
   if (!Array.isArray(clauses) || clauses.length === 0) {
     return { valid: false, reason: 'clauses_invalid', detail: 'clauses missing/empty' };

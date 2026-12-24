@@ -17,7 +17,9 @@ import {
   type ContractPreflightRequest,
   type ContractStartReviewInput,
   type ContractStartReviewRequest,
+  type PinnedLawLibraryRef,
 } from '../../../shared/contract-review/types-config.js';
+import { bundledLawPointer } from './law-library-runtime.js';
 import type { ContractConfigService, ContractPlatformSession } from './config-service.js';
 import type { ContractExportService } from './export-service.js';
 import { registerContractExportIpc } from './export-ipc.js';
@@ -124,6 +126,9 @@ export interface ContractIpcContext {
   reviewRuntime?: ContractReviewRuntime;
   now?: () => number;
   reviewEnsureFreshTimeoutMs?: number;
+  /** N4：startReview pin 前解析法规库快照（复用 LawLibraryClient/ETag；失败不阻断）。 */
+  prepareLawSnapshot?: (pointer: PinnedLawLibraryRef) => Promise<void>;
+  reviewPrepareLawTimeoutMs?: number;
   contractRunRegistry?: ContractRunRegistry;
   /** W5：合同导出服务（Main 注入；缺省不注册导出通道，保持配置 IPC 测试兼容）。 */
   exportService?: ContractExportService;
@@ -373,6 +378,37 @@ async function boundedEnsureFresh(ctx: ContractIpcContext): Promise<void> {
   });
 }
 
+/** N4：pin 前在有限时间内解析法规库快照（失败/超时不阻断 pin，回退缓存/内置）。 */
+async function prepareLawBeforePin(ctx: ContractIpcContext): Promise<void> {
+  if (!ctx.prepareLawSnapshot) return;
+  const active = typeof ctx.configService.getActiveConfig === 'function'
+    ? ctx.configService.getActiveConfig()
+    : null;
+  const pointer: PinnedLawLibraryRef = active?.lawLibrary?.id
+    ? { id: active.lawLibrary.id, version: active.lawLibrary.version, checksum: active.lawLibrary.checksum }
+    : bundledLawPointer();
+  const timeoutMs = ctx.reviewPrepareLawTimeoutMs ?? 2000;
+  let promise: Promise<void>;
+  try {
+    promise = Promise.resolve(ctx.prepareLawSnapshot(pointer));
+  } catch {
+    return;
+  }
+  promise.catch(() => undefined);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    promise.then(finish, finish);
+  });
+}
+
 export function registerContractPreflightIpc(ctx: ContractIpcContext): void {
   ipcMain.handle(CONTRACT_IPC_CHANNELS.preflight, async (_event, rawReq: unknown) => {
     try {
@@ -502,8 +538,10 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
       const handle: ContractRunHandle = reserved.handle;
       registry.setCancelHandler(handle, () => { void runtime.cancelSession(sessionId).catch(() => undefined); });
       try {
-        // B15 启动时序：reviewId → ensureFresh(forceAcl:true, 外层 5s 上限) → pinForReview → 编排器
+        // B15 启动时序：reviewId → ensureFresh(forceAcl:true, 外层 5s 上限) →
+        // N4 法规库快照解析（复用实例/ETag，失败不阻断）→ pinForReview → 编排器
         await boundedEnsureFresh(ctx);
+        await prepareLawBeforePin(ctx);
         const snapshot = await ctx.configService.pinForReview(reviewId);
         if (!snapshot || snapshot.reviewId !== reviewId || snapshot.userKey !== userKey) {
           throw new Error('无法保存配置快照，请稍后重试');
@@ -561,7 +599,7 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
       }
       const w4 = requireW4Context(ctx);
       if (!w4) return failure('UNAVAILABLE', '合同审核服务尚未就绪');
-      const { dataDir, runtime, userKey, scopeKey } = w4;
+      const { dataDir, userKey, scopeKey } = w4;
       const metaRead = await readReviewMeta(dataDir, userKey, req.reviewId);
       if (!metaRead.ok) return failure(metaRead.code === 'MISSING' ? 'REVIEW_NOT_FOUND' : 'REVIEW_INVALID', metaRead.message);
       const meta = metaRead.meta;

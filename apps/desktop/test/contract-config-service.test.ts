@@ -161,6 +161,7 @@ interface SetupOptions {
   scheduleRetry?: RetryScheduler;
   platform?: FakePlatform;
   requestTimeoutMs?: number;
+  resolveLawSnapshot?: () => { id: string; version: string; checksum: string; source: 'platform' | 'cache' | 'bundled' | 'none' } | null;
 }
 
 async function setup(opts: SetupOptions) {
@@ -184,6 +185,7 @@ async function setup(opts: SetupOptions) {
     now: opts.now ?? (() => 1766500000000),
     retryDelaysMs: [2000, 10000, 30000],
     ...(opts.scheduleRetry ? { scheduleRetry: opts.scheduleRetry } : {}),
+    ...(opts.resolveLawSnapshot ? { resolveLawSnapshot: opts.resolveLawSnapshot } : {}),
     requestTimeoutMs: opts.requestTimeoutMs ?? 1000,
   });
   services.push(service);
@@ -1223,5 +1225,35 @@ describe('contract config service · transport failure & law library alignment v
     });
     // 不对齐仍可用本地有效快照（不阻断 ready）
     expect(state.configSummary.source).toBe('enterprise');
+  });
+
+  it('N4: resolveLawSnapshot 注入后视图/pin 反映 platform/cache 快照来源', async () => {
+    const data = publishedData();
+    const checksum = data.law_library.checksum as string;
+    let resolved: { id: string; version: string; checksum: string; source: 'platform' | 'cache' | 'bundled' | 'none' } = {
+      id: 'prc-contract-law', version: '2026.12', checksum, source: 'platform',
+    };
+    const { service } = await setup({
+      handler: () => fixtureResponse('config-published-v3-ok'),
+      resolveLawSnapshot: () => resolved,
+    });
+    const state = await service.ensureFresh({ forceAcl: true, reason: 'manual' });
+    expect(state.lawLibrary).toMatchObject({
+      configuredId: 'prc-contract-law',
+      configuredVersion: '2026.12',
+      configuredChecksum: checksum,
+      snapshotId: 'prc-contract-law',
+      snapshotVersion: '2026.12',
+      snapshotChecksum: checksum,
+      snapshotSource: 'platform',
+      versionAligned: true,
+      snapshotValid: true,
+    });
+    const pinned = await service.pinForReview(REVIEW_ID);
+    expect(pinned.lawSnapshotSource).toBe('platform');
+    expect(pinned.lawLibrary).toEqual({ id: 'prc-contract-law', version: '2026.12', checksum });
+
+    resolved = { id: 'prc-contract-law', version: '2026.12', checksum, source: 'cache' };
+    expect(service.getState().lawLibrary.snapshotSource).toBe('cache');
   });
 });

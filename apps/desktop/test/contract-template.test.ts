@@ -3,12 +3,14 @@ import { loadSeed } from '../shared/contract-review/seed/load.js';
 import { resolveEffectiveRules } from '../shared/contract-review/rules/resolve.js';
 import { evaluateContract } from '../shared/contract-review/engine/evaluate.js';
 import { normalizeTemplateText } from '../shared/contract-review/template/model.js';
+import { parseTemplateWire } from '../shared/contract-review/config/platform-adapter.js';
 import { runTemplateCheck } from '../shared/contract-review/template/check.js';
 import type { NormalizedReviewRule } from '../shared/contract-review/types-config.js';
 import {
   loadGoldenTemplate,
   loadGoldenText,
   loadTemplateFixture,
+  readFixtureJson,
   structureFromText,
   templateModelFromWire,
   type WireTemplate,
@@ -133,6 +135,32 @@ describe('template state machine (B2 priority)', () => {
     expect(outcome.summary.reason).toBe('clauses_invalid');
     expect(outcome.findings).toEqual([]);
     expect(outcome.diagnostics.templateChecksSkipped).toBe(true);
+  });
+
+  it('B4: ok 异常结构（缺 locked_clauses/fillable_fields、字符串代数组、clause 缺必填字段）经 adapter → skipped/clauses_invalid，绝不 evaluated/报通过', () => {
+    const base = (readFixtureJson<{ payload: WireTemplate }>('config/template-ok.json')).payload;
+    const cases: Array<[string, (p: any) => void]> = [
+      ['missing locked_clauses', (p) => { delete p.locked_clauses; }],
+      ['missing fillable_fields', (p) => { delete p.fillable_fields; }],
+      ['locked_clauses string', (p) => { p.locked_clauses = 'oops'; }],
+      ['clause missing locked', (p) => { delete p.clauses[0].locked; }],
+      ['clause missing fillable', (p) => { delete p.clauses[0].fillable; }],
+      ['clause missing fillable_fields', (p) => { delete p.clauses[0].fillable_fields; }],
+      ['clause fillable_fields string', (p) => { p.clauses[0].fillable_fields = 'party_a_name'; }],
+    ];
+    for (const [name, mutate] of cases) {
+      const payload = structuredClone(base);
+      mutate(payload);
+      const { template, diagnostics } = parseTemplateWire(payload);
+      expect(template, name).not.toBeNull();
+      expect(diagnostics.some((d) => d.code === 'template_clauses_invalid'), name).toBe(true);
+      const { outcome } = check('第1条 甲方、乙方的全称、统一社会信用代码、住所与法定代表人。\n第3条 合同总价为人民币（含税）1000000元，税率 6%，增值税专用发票。', template);
+      expect(outcome.summary.status, name).toBe('skipped');
+      expect(outcome.summary.reason, name).toBe('clauses_invalid');
+      expect(outcome.findings, name).toEqual([]);
+      expect(outcome.summary.usesCurrentTemplate.verdict, name).toBe('unknown');
+      expect(outcome.diagnostics.templateChecksSkipped, name).toBe(true);
+    }
   });
 
   it('gen-001 binding missing / match_text mismatch -> rule_missing (no fabricated severity)', () => {

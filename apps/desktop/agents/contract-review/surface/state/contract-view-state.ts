@@ -28,6 +28,7 @@ import type {
   ContractConfigViewState,
 } from '../../../../shared/contract-review/types-config.js';
 import { suggestExportFileName, validateExportFileName } from '../../../../shared/contract-review/export/filename.js';
+import { summarizeDecisions } from '../../../../shared/contract-review/decisions.js';
 import type { ReviewListItem } from './types.js';
 
 export { validateExportFileName };
@@ -76,34 +77,20 @@ export function deriveFindingCounts(
   items: readonly ReviewItem[],
   decisions: Record<string, ReviewDecision> | undefined,
 ): FindingCounts {
-  let mustFix = 0;
-  let negotiate = 0;
-  let lowConfirm = 0;
-  let needsLegal = 0;
-  let accepted = 0;
-  let ignored = 0;
-  for (const item of items) {
-    const { decision } = decisionFor(item, decisions);
-    const handled = decision.status === 'accepted' || decision.status === 'ignored';
-    if (!handled) {
-      if (item.severity === 'high') mustFix += 1;
-      else if (item.severity === 'medium') negotiate += 1;
-      else lowConfirm += 1;
-    }
-    if (decision.status === 'accepted') accepted += 1;
-    if (decision.status === 'ignored') ignored += 1;
-    if (decision.needsLegal) needsLegal += 1;
-  }
+  // N3：与 decisions.ts summarizeDecisions / IPC getReview·listReviews / 导出唯一同口径。
+  // 四计数（mustFix/negotiate/lowConfirm/needsLegal）按全部 items 随 decisions 重算；
+  // “已处理/待处理”另设 accepted/ignored/handled/pending，不用剩余数改四计数。
+  const summary = summarizeDecisions(items, decisions);
   return {
-    total: items.length,
-    mustFix,
-    negotiate,
-    lowConfirm,
-    needsLegal,
-    accepted,
-    ignored,
-    handled: accepted + ignored,
-    pending: items.length - accepted - ignored,
+    total: summary.total,
+    mustFix: summary.mustFix,
+    negotiate: summary.negotiate,
+    lowConfirm: summary.lowConfirm,
+    needsLegal: summary.needsLegal,
+    accepted: summary.accepted,
+    ignored: summary.ignored,
+    handled: summary.accepted + summary.ignored,
+    pending: summary.pending,
   };
 }
 
@@ -158,7 +145,7 @@ export function concludeSummary(counts: FindingCounts): string {
   if (counts.lowConfirm > 0) parts.push(`需确认 ${counts.lowConfirm}`);
   parts.push(`需法务确认 ${counts.needsLegal}`);
   if (counts.handled > 0) {
-    return `发现 ${counts.total} 处：已处理 ${counts.handled} 处，剩余${parts.join('、')}`;
+    return `发现 ${counts.total} 处：${parts.join('、')}；已处理 ${counts.handled} 处（待处理 ${counts.pending} 处）`;
   }
   return `发现 ${counts.total} 处：${parts.join('、')}`;
 }
@@ -214,7 +201,7 @@ export interface TemplateDisplay {
 }
 
 export function templateDisplayFromSummary(
-  template: (ConfigSummaryTemplate & { comparisonEnabled?: boolean | null; comparison_enabled?: boolean | null }) | null | undefined,
+  template: ConfigSummaryTemplate | null | undefined,
   opts: { preflightReason?: string } = {},
 ): TemplateDisplay {
   if (!template) {
@@ -232,7 +219,6 @@ export function templateDisplayFromSummary(
     ? template.templateAccess
     : 'none';
   const comparisonDisabled = template.comparisonEnabled === false
-    || template.comparison_enabled === false
     || opts.preflightReason === 'comparison_disabled';
   const lockedCount = typeof template.lockedCount === 'number' ? template.lockedCount : 0;
   const fillableCount = typeof template.fillableCount === 'number' ? template.fillableCount : 0;
@@ -435,21 +421,8 @@ export interface ConfigNotice {
 export function deriveConfigNotice(state: ContractConfigViewState): ConfigNotice | null {
   const cached = hasCachedEnterprise(state);
   const version = state.active?.configVersion;
-  if (state.phase === 'stale' || state.lastError) {
-    const kind = state.lastError?.kind ?? 'server';
-    let title = '配置同步失败：平台暂时不可用';
-    if (kind === 'bootstrap-partial') title = '配置同步异常：平台返回配置不完整';
-    else if (kind === 'invalid') title = '配置同步失败：平台配置格式异常';
-    else if (kind === 'regression') title = '配置同步失败：平台版本回退已忽略';
-    else if (kind === 'forbidden') title = '企业配置不可用：当前账号无权限';
-    else if (kind === 'network') title = '配置同步失败：网络连接异常';
-    else if (kind === 'platform-unsupported') title = '平台暂不支持企业配置';
-    else if (kind === 'auth') title = '登录已失效，请重新登录';
-    const detail = cached
-      ? `${kind === 'bootstrap-partial' ? '登录状态正常，本机审核记录不受影响。当前继续使用本机缓存的企业配置' : '登录状态正常，本机审核记录不受影响。当前继续使用上次同步的企业配置'} v${version}${state.active?.publishedAt ? `（${formatDateTime(state.active.publishedAt)} 发布）` : ''}；平台恢复后可重试，审核会固定使用 v${version}。`
-      : '登录状态正常，本机审核记录不受影响。当前使用通用内置清单，可继续审核；平台恢复后可重试。';
-    return { tone: 'error', title, detail, showRetry: true, testId: 'contract-config-error' };
-  }
+  // N5：终态回退分支先于通用 stale/lastError 判定，避免被 lastError 抢走不可达；
+  // acl_not_ready（phase=ready + source=builtin + lastError.message=权限未就绪）单独文案。
   if (state.phase === 'platform-unsupported') {
     return {
       tone: 'warn',
@@ -467,6 +440,30 @@ export function deriveConfigNotice(state: ContractConfigViewState): ConfigNotice
       showRetry: false,
       testId: 'contract-config-fallback',
     };
+  }
+  if (state.lastError && /权限未就绪/.test(state.lastError.message)) {
+    return {
+      tone: 'warn',
+      title: '权限未就绪，已使用通用内置清单',
+      detail: '当前账号暂时无法读取企业配置（权限未就绪）；企业清单、模板与知识库不可用，你仍然可以直接审核。',
+      showRetry: false,
+      testId: 'contract-config-fallback',
+    };
+  }
+  if (state.phase === 'stale' || state.lastError) {
+    const kind = state.lastError?.kind ?? 'server';
+    let title = '配置同步失败：平台暂时不可用';
+    if (kind === 'bootstrap-partial') title = '配置同步异常：平台返回配置不完整';
+    else if (kind === 'invalid') title = '配置同步失败：平台配置格式异常';
+    else if (kind === 'regression') title = '配置同步失败：平台版本回退已忽略';
+    else if (kind === 'forbidden') title = '企业配置不可用：当前账号无权限';
+    else if (kind === 'network') title = '配置同步失败：网络连接异常';
+    else if (kind === 'platform-unsupported') title = '平台暂不支持企业配置';
+    else if (kind === 'auth') title = '登录已失效，请重新登录';
+    const detail = cached
+      ? `${kind === 'bootstrap-partial' ? '登录状态正常，本机审核记录不受影响。当前继续使用本机缓存的企业配置' : '登录状态正常，本机审核记录不受影响。当前继续使用上次同步的企业配置'} v${version}${state.active?.publishedAt ? `（${formatDateTime(state.active.publishedAt)} 发布）` : ''}；平台恢复后可重试，审核会固定使用 v${version}。`
+      : '登录状态正常，本机审核记录不受影响。当前使用通用内置清单，可继续审核；平台恢复后可重试。';
+    return { tone: 'error', title, detail, showRetry: true, testId: 'contract-config-error' };
   }
   if (state.phase === 'auth-required') {
     return {

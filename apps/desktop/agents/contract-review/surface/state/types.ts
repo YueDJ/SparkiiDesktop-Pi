@@ -388,8 +388,8 @@ export function normalizeReviewListResult(
       status,
       configVersion: typeof rec.configVersion === 'number'
         ? rec.configVersion
-        : (typeof rec.config_version === 'number' ? rec.config_version : (typeof meta?.configVersion === 'number' ? meta.configVersion : null)),
-      configSource: (rec.configSource ?? rec.config_source ?? meta?.configSource) === 'enterprise' ? 'enterprise' : 'builtin',
+        : (typeof meta?.configVersion === 'number' ? meta.configVersion : null),
+      configSource: (rec.configSource ?? meta?.configSource) === 'enterprise' ? 'enterprise' : 'builtin',
       checklistLabel: pickString(rec.checklistLabel, rec.checklist_label, meta?.checklistLabel, result?.input?.checklistLabel, rec.configSource === 'enterprise' ? undefined : '通用内置清单') ?? '通用内置清单',
       ...(pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) ? { updatedAt: pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) } : {}),
       ...(pickString(rec.createdAt, rec.created_at, meta?.createdAt) ? { createdAt: pickString(rec.createdAt, rec.created_at, meta?.createdAt) } : {}),

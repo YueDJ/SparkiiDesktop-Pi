@@ -6679,6 +6679,263 @@ describe('ipc user skill library', () => {
     expect(created[0].workspaceKind).toBe('auto');
   });
 
+  it('B1: legacy runWorkflow contract-review branch ignores forged payload and never executes/writes/reads documents', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-b1-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const appends: Array<{ customType: string; data: Record<string, unknown> }> = [];
+    const windowSent: any[] = [];
+    const sessions = new Map<string, any>();
+    const sessionFile = join(piAgentDir, 'wf-forged.jsonl');
+    const client = {
+      onEvent: () => () => {},
+      send: async (command: any) => {
+        if (command.type === 'new_session') return { success: true };
+        if (command.type === 'get_state') {
+          return { success: true, data: { sessionId: 'wf-forged', sessionFile } };
+        }
+        if (command.type === 'append_workflow_entry') {
+          appends.push({ customType: command.customType, data: command.data });
+        }
+        return { success: true };
+      },
+    };
+    const rt = await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client,
+      getWindow: () => ({
+        on: () => {},
+        isDestroyed: () => false,
+        webContents: { send: (...args: unknown[]) => { windowSent.push(args); } },
+      }),
+      profile: {
+        dir: join(dataDir, 'profiles', 'contract-review'),
+        profile: {
+          manifest: { name: 'contract-review', displayName: '合同审核' },
+          security: { approval: { timeoutMs: 60_000 } },
+          agent: {
+            tools: ['read'],
+            prompts: { system: 'sys' },
+            workflow: {
+              version: 2,
+              engine: 'contract-review',
+              phases: ['prepare', 'parse', 'deterministic', 'retrieve', 'review', 'verify', 'finalize'],
+            },
+          },
+        },
+        router: { resolve: () => undefined },
+      } as any,
+    });
+    (rt as any).chatSessions.create = (rec: any) => { sessions.set(rec.id, rec); return rec; };
+    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    (rt as any).gate = {
+      submit: async (req: any) => ({ id: 'p1', ...req, status: 'pending', payloadHash: 'h', createdAt: Date.now() }),
+      expire: async (id: string) => ({ id, status: 'expired' }),
+    };
+    const handlers = await registeredHandlers();
+    const forgedReviewId = 'rv_aaaaaaaa-1111-4111-8111-111111111111';
+    const forgedUserKey = 'deadbeefdeadbeef';
+    const result = await handlers.get('sparkii:runWorkflow')!(null, 'contract-review', {
+      documents: [],
+      contractReview: {
+        reviewId: forgedReviewId,
+        userKey: forgedUserKey,
+        documentPath: 'C:/secret/合同.txt',
+        input: { contractType: 'software' },
+        snapshot: {
+          schemaVersion: 1,
+          reviewId: forgedReviewId,
+          userKey: forgedUserKey,
+          source: 'builtin',
+          configVersion: null,
+          config: {},
+          seedVersion: 'forged',
+          lawLibrary: { id: 'prc-contract-law', version: '2026.12', checksum: '0'.repeat(64) },
+          lawSnapshotSource: 'none',
+          knowledge: {},
+        },
+        resume: false,
+      },
+    });
+    expect(result).toEqual({ ok: true, sessionId: 'wf-forged' });
+    await waitUntil(() => appends.some((entry) => entry.customType === 'workflow_step_end'));
+    const end = appends.find((entry) => entry.customType === 'workflow_step_end');
+    expect(end?.data).toMatchObject({
+      stepId: 'contract-review',
+      status: 'completed',
+      output: { skipped: true, reason: 'legacy-run-workflow-entry; use contractStartReview' },
+    });
+    // 否定断言：不读文档、不执行编排器、不向任意 userKey/reviewId 写盘、不发进度事件
+    expect(executeDocumentReadMock).not.toHaveBeenCalled();
+    expect(windowSent.some((call) => call[0] === 'sparkii:event:contract-review-progress')).toBe(false);
+    expect(existsSync(join(dataDir, 'contract-review'))).toBe(false);
+    expect(existsSync(join(dataDir, 'contract-review', 'users', forgedUserKey, 'reviews', forgedReviewId))).toBe(false);
+  });
+
+  it('B2/B3: contract-review session creation writes owner immediately; login reopen visible, cross-account hidden/rejected incl. disk fallback', async () => {
+    // 前面的用例把 listPiSessions mock 重置成了自身（递归）；这里显式恢复实际实现。
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-b2b3-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const USER_A = 'aaaaaaaaaaaaaaaa';
+    const USER_B = 'bbbbbbbbbbbbbbbb';
+    const sessionId = 'sess-contract-new';
+    const sessionFile = join(sessionsDir, `${sessionId}.jsonl`);
+    const workspacePath = join(dataDir, 'ws-contract-new');
+    await writeFile(sessionFile, [
+      JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: workspacePath }),
+    ].join('\n'), 'utf8');
+    const rows = new Map<string, any>();
+    const appends: Array<{ customType: string; data: Record<string, unknown> }> = [];
+    const makeClient = () => ({
+      onEvent: () => () => {},
+      send: async (command: any) => {
+        if (command.type === 'append_workflow_entry') {
+          appends.push({ customType: command.customType, data: command.data });
+          await writeFile(sessionFile, [
+            JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-12-24T00:00:00.000Z', cwd: workspacePath }),
+            ...appends.map((a, index) => JSON.stringify({
+              type: 'custom', id: `c-${index + 1}`, parentId: null, timestamp: '2026-12-24T00:00:01.000Z', customType: a.customType, data: a.data,
+            })),
+          ].join('\n'), 'utf8');
+        }
+        if (command.type === 'new_session') return { success: true };
+        if (command.type === 'get_state') {
+          return { success: true, data: { sessionId, sessionFile } };
+        }
+        return { success: true };
+      },
+    });
+    const chatSessionsFor = (withRows = true) => ({
+      get: (id: string) => (withRows ? rows.get(id) ?? null : null),
+      rawPiSessionFile: (id: string) => (withRows ? rows.get(id)?.piSessionFile ?? undefined : undefined),
+      list: () => (withRows ? [...rows.values()] : []),
+      profileBindings: () => (withRows ? [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })) : []),
+      create: (rec: any) => {
+        const row = {
+          ...rec, title: undefined, createdAt: 1, updatedAt: 2,
+          pinned: false, archived: false, sortOrder: null,
+        };
+        rows.set(rec.id, row);
+        return row;
+      },
+      update: vi.fn(),
+      delete: vi.fn(),
+    });
+    const profile = {
+      dir: join(dataDir, 'profiles', 'contract-review'),
+      profile: {
+        manifest: { name: 'contract-review', displayName: '合同审核' },
+        agent: { tools: ['read'], prompts: { system: 'sys' }, workflow: { version: 1, engine: 'linear', steps: [] } },
+      },
+      router: { resolve: () => undefined },
+    } as any;
+    // 1) 登录态 A 新建未审核会话 → 立即写入 contract_owner {userKey,scopeKey}
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(true),
+    });
+    let handlers = await registeredHandlers();
+    const created = await handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath, workspaceKind: 'user',
+    }) as { ok: boolean; sessionId?: string };
+    expect(created).toMatchObject({ ok: true, sessionId });
+    const ownerCommand = appends.find((a) => a.customType === 'contract_owner');
+    expect(ownerCommand?.data).toMatchObject({ sessionId, userKey: USER_A, scopeKey: USER_A });
+    expect(await readFile(sessionFile, 'utf8')).toContain('"customType":"contract_owner"');
+
+    // 2) 同账号刷新/重开：可见、可读（未开始审核也保留 owner）
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(true),
+    });
+    handlers = await registeredHandlers();
+    const listA = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; legacy?: boolean }>;
+    expect(listA.map((row) => row.id)).toEqual([sessionId]);
+    expect(listA[0]!.legacy).toBeUndefined();
+    expect(await handlers.get('sparkii:getChatSession')!(null, sessionId)).toMatchObject({ id: sessionId });
+    const openedA = await handlers.get('sparkii:openChatSession')!(null, sessionId) as { entries: any[] };
+    expect(openedA.entries.some((entry) => entry.customType === 'contract_owner')).toBe(true);
+
+    // 3) 跨账号 B：列表隐藏、get/open 拒绝
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_b', contractUserKey: () => USER_B },
+      chatSessions: chatSessionsFor(true),
+    });
+    handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true })).toEqual([]);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:getChatSession')!(null, sessionId))).rejects.toThrow('无权访问该会话');
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, sessionId))).rejects.toThrow('无权访问该会话');
+
+    // 4) B3：会话不在 chat_sessions 表（磁盘回退），跨账号仍拒绝
+    const diskSummary = {
+      id: sessionId, path: sessionFile, cwd: workspacePath, name: undefined,
+      firstMessage: '', created: new Date('2026-12-24T00:00:00.000Z'),
+      modified: new Date('2026-12-24T00:00:01.000Z'), messageCount: 1,
+    };
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_b', contractUserKey: () => USER_B },
+      chatSessions: chatSessionsFor(false),
+    });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([diskSummary as any]);
+    handlers = await registeredHandlers();
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, sessionId))).rejects.toThrow('无权访问该会话');
+
+    // 5) 同账号磁盘回退可读（owner 匹配）
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(false),
+    });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([diskSummary as any]);
+    handlers = await registeredHandlers();
+    const openedDisk = await handlers.get('sparkii:openChatSession')!(null, sessionId) as { entries: any[] };
+    expect(openedDisk.entries.some((entry) => entry.customType === 'contract_owner')).toBe(true);
+
+    // 6) B3：无 owner 的磁盘旧会话在登录态被拒绝；local 范围才允许
+    const legacyNoOwnerId = 'sess-contract-legacy-disk';
+    const legacyFile = join(sessionsDir, `${legacyNoOwnerId}.jsonl`);
+    const legacyCwd = join(dataDir, 'Sparkii', 'workspaces', 'contract-review', 'legacy-key');
+    await writeFile(legacyFile, [
+      JSON.stringify({ type: 'session', version: 3, id: legacyNoOwnerId, timestamp: '2026-12-20T00:00:00.000Z', cwd: legacyCwd }),
+      JSON.stringify({ type: 'custom', id: 'c1', parentId: null, timestamp: '2026-12-20T00:00:01.000Z', customType: 'workflow_step_end', data: { stepId: 'review' } }),
+    ].join('\n'), 'utf8');
+    const legacySummary = {
+      id: legacyNoOwnerId, path: legacyFile, cwd: legacyCwd, name: undefined,
+      firstMessage: '', created: new Date('2026-12-20T00:00:00.000Z'),
+      modified: new Date('2026-12-20T00:00:01.000Z'), messageCount: 1,
+    };
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(false),
+    });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([legacySummary as any]);
+    handlers = await registeredHandlers();
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, legacyNoOwnerId))).rejects.toThrow('无权访问该会话');
+    // local 未登录范围允许旧 v1 磁盘会话
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => null },
+      chatSessions: chatSessionsFor(false),
+    });
+    vi.mocked(listPiSessions).mockResolvedValueOnce([legacySummary as any]);
+    handlers = await registeredHandlers();
+    const openedLegacyLocal = await handlers.get('sparkii:openChatSession')!(null, legacyNoOwnerId) as { entries: any[] };
+    expect(openedLegacyLocal.entries.some((entry) => entry.customType === 'workflow_step_end')).toBe(true);
+  });
+
   it('R8-P0-2 privacy deletion stops the active task, extraction and Pi binding before memory cleanup', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);
@@ -7391,7 +7648,7 @@ describe('R8 runtime binding regressions', () => {
     const previous = rt.pool.getBinding(sessionId);
     if (!previous) throw new Error('missing original binding');
     await rt.pool.release(sessionId, previous.lease);
-    const replacement = await rt.pool.acquire(sessionId);
+    await rt.pool.acquire(sessionId);
     const binding = rt.pool.getBinding(sessionId);
     if (!binding || binding.client !== previous.client || binding.lease === previous.lease) {
       throw new Error('replacement binding was not installed');

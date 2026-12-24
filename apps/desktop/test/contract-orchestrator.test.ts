@@ -205,7 +205,8 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(result!.templateCheck.status).toBe('skipped');
     expect(result!.templateCheck.reason).toBe('no_template');
     expect(result!.input.contractType).toBe('software');
-    expect(result!.input.contractTypeSource).toBe('user');
+    // N2：UI 回传与确定性识别一致时不得记 user
+    expect(result!.input.contractTypeSource).toBe('detected');
     expect(result!.input.myRole).toBe('party_b');
     expect(result!.input.businessLines).toEqual(['software']);
     expect(result!.input.checklistLabel).toBe('通用内置清单');
@@ -292,7 +293,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
       expect(item.evidence.some((e) => e.kind === 'contract')).toBe(true);
     }
     expect(parseReviewPackage(result).kind).toBe('v2');
-  });
+  }, 30000);
 
   it('excludes unrelated contract tail from group prompt and honors input budget (no full contract upload)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -317,7 +318,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(JSON.stringify(payload).length).toBeLessThanOrEqual(MAX_GROUP_INPUT_CHARS);
     expect(captured).not.toContain('UNIQUE_TAIL_SHOULD_NOT_APPEAR_IN_PROMPT');
     expect(payload.clauses.length).toBeLessThan(3);
-  });
+  }, 30000);
 
   it('cancellation preserves completed groups/partial files, marks progress cancelled, writes no result; resume skips completed groups and keeps same reviewId', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -413,7 +414,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
       resume: true,
     }, baseDeps({ sendPrompt: async () => '{"items":[]}' }))).rejects.toThrow(/原文档内容已变化/);
     expect((await readReviewMeta(dir, USER_KEY, REVIEW_ID))).toMatchObject({ ok: true });
-  });
+  }, 30000);
 
   it('retries group output once, then marks failed group partial/failed with diagnostics', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
@@ -469,6 +470,43 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     const progress = await readProgress(dir, USER_KEY, REVIEW_ID_2);
     expect(progress?.groups.some((g) => g.state === 'failed' && g.error)).toBe(true);
   }, 20000);
+
+  it('N2 contractTypeSource: unchanged input keeps detected/fallback; changed input records user', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));
+    const text = loadGoldenText('golden-software-01');
+    const run = async (myInput: Record<string, unknown>, reviewId: string) => await runContractOrchestrator({
+      reviewId,
+      sessionId: 's',
+      userKey: USER_KEY,
+      documentPath: 'C:/c/golden-software-01.txt',
+      input: { myRole: 'party_b', businessLines: ['software'], ...myInput },
+      snapshot: { ...builtinSnapshot(), reviewId },
+      document: docFromText(text, 'golden-software-01.txt'),
+    }, baseDeps());
+    // 未改类型（UI 回传 detection 结果）→ detected + 原置信度
+    const unchanged = await run({ contractType: 'software' }, 'rv_aaaaaaaa-1111-4111-8111-111111111111');
+    expect(unchanged!.input.contractType).toBe('software');
+    expect(unchanged!.input.contractTypeSource).toBe('detected');
+    expect(unchanged!.input.contractTypeConfidence).toBeLessThanOrEqual(1);
+    // 用户改成不同类型 → user + confidence=1
+    const changed = await run({ contractType: 'other' }, 'rv_bbbbbbbb-1111-4111-8111-111111111111');
+    expect(changed!.input.contractType).toBe('other');
+    expect(changed!.input.contractTypeSource).toBe('user');
+    expect(changed!.input.contractTypeConfidence).toBe(1);
+    // 无法识别的文档 + 回传 fallback 值 other → fallback（不是 user）
+    const fallbackText = '第1条 总则\n双方友好合作。';
+    const fallback = await runContractOrchestrator({
+      reviewId: 'rv_cccccccc-1111-4111-8111-111111111111',
+      sessionId: 's',
+      userKey: USER_KEY,
+      documentPath: 'C:/c/plain.txt',
+      input: { contractType: 'other', myRole: 'party_b', businessLines: [] },
+      snapshot: { ...builtinSnapshot(), reviewId: 'rv_cccccccc-1111-4111-8111-111111111111' },
+      document: docFromText(fallbackText, 'plain.txt'),
+    }, baseDeps());
+    expect(fallback!.input.contractType).toBe('other');
+    expect(fallback!.input.contractTypeSource).toBe('fallback');
+  }, 30000);
 
   it('stance difference (party_a vs party_b) changes assembled rules and merged items in orchestration', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-orch-'));

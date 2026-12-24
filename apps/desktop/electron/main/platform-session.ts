@@ -21,6 +21,7 @@ import { loadSettings, updateSettings, type AppSettings } from './settings.js';
 import { pruneStaleRagBindings } from './rag-settings.js';
 import type { BootstrapContractSlice } from '../../shared/contract-review/types-config.js';
 import { contractUserKey } from './contract-review/config-cache.js';
+import { parseBootstrapContractSlice } from '../../shared/contract-review/config/platform-adapter.js';
 import {
   isValidPlatformUserId, normalizeUserIdBinding, resolveAccount as resolveRadarAccount, ticketFingerprint,
   type PlatformUserIdBinding, type RadarAccountResolution,
@@ -1441,40 +1442,6 @@ function defaultDeviceName(): string {
   return joined.slice(0, 255) || 'Sparkii Desktop';
 }
 
-function parseContractAppConfig(tenant: Record<string, unknown>): BootstrapContractSlice['appConfig'] {
-  const appConfigs = object(tenant.app_configs);
-  if (!appConfigs || !Object.prototype.hasOwnProperty.call(appConfigs, 'contract_review')) {
-    return undefined;
-  }
-  const raw = appConfigs.contract_review;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  if (rec.status === 'none') return { status: 'none' };
-  if (rec.status === 'published') {
-    const version = Number(rec.config_version);
-    const updatedAt = str(rec.updated_at, 64);
-    if (Number.isInteger(version) && version >= 1 && updatedAt) {
-      return { status: 'published', configVersion: version, updatedAt };
-    }
-    return null;
-  }
-  return null;
-}
-
-function parseContractBootstrapSlice(
-  tenant: Record<string, unknown>,
-  roles: string[],
-): BootstrapContractSlice {
-  const features = object(tenant.features) ?? {};
-  const appConfig = parseContractAppConfig(tenant);
-  return {
-    featureEnabled: features.contractReview === true,
-    ...(appConfig !== undefined ? { appConfig } : {}),
-    partial: tenant.partial === true,
-    roles: [...roles],
-  };
-}
-
 function cloneContractSlice(slice: BootstrapContractSlice): BootstrapContractSlice {
   return {
     featureEnabled: slice.featureEnabled,
@@ -1524,7 +1491,7 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
       // 平台 code 0 但知识库读取失败会带 tenant.partial=true；缺字段/非数组同样按不完整处理。
       partial: tenant.partial === true || !datasetsListed,
       contractPartial: tenant.partial === true,
-      contractSlice: parseContractBootstrapSlice(tenant, roles),
+      contractSlice: parseBootstrapContractSlice(tenant, roles),
     },
     session: {
       ...(str(session.session_id, 128) ? { sessionId: str(session.session_id, 128) } : {}),
