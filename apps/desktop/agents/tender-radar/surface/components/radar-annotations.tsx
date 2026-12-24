@@ -181,9 +181,13 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRestoredRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
-  useEffect(() => () => {
-    mountedRef.current = false;
-    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+  useEffect(() => {
+    // StrictMode remounts effects (setup -> cleanup -> setup) in development; re-arm on every setup.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    };
   }, []);
   const latestAnnotationsRef = useRef<Annotation[]>([]);
   latestAnnotationsRef.current = annotations;

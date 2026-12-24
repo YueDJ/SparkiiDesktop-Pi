@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TenderRadarMockTransport, type TenderRadarTransport, type TenderRadarTransportRequest, type TenderRadarTransportResponse,
@@ -1947,6 +1947,135 @@ describe('P1-7 closeout — read-403 keeps local notes, closable shared feedback
     const modal = await screen.findByTestId('annotation-publish-modal');
     expect(modal.textContent).toContain('李工');
     expect(modal.textContent).not.toContain('当前登录账号');
+  });
+});
+
+describe('P1-7 R3 review — StrictMode mount guard and true unmount guards', () => {
+  function props(fixture: ReturnType<typeof createUiFixture>, extra: Partial<RadarAnnotationsProps> = {}): RadarAnnotationsProps {
+    return {
+      item: { ...TENDER, revision: 5 }, notes: [], allNotes: {}, manualTenderIds: [], draft: undefined,
+      capabilities: readyCapabilities(),
+      client: new RadarApi({}, fixture.transport as TenderRadarTransport).client,
+      store: fixture.store,
+      onDraftChange: vi.fn(), onNotesChange: vi.fn(), onTenderPatch: vi.fn(),
+      ...extra,
+    };
+  }
+
+  it('StrictMode effect cleanup/remount still executes fetch, draft save, write and import with rendered results', async () => {
+    const fixture = createUiFixture();
+    const localNote = { id: 'n-strict', tenderId: 'T1', text: '严格模式本机批注', createdAt: '2026-12-24T10:00:00Z', basedOn: 0 };
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [ann('A1', { body: '正文 A1' })], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/tenders/T1/annotations') {
+        return {
+          status: 201, headers: {},
+          data: { ...ann('A-strict', { body: '严格模式发布' }), revision: 6, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null },
+        };
+      }
+      if (request.method === 'POST' && request.path === '/v1/annotations/import') {
+        return {
+          status: 200, headers: {},
+          data: {
+            imported: 1,
+            importedItems: [{ sourceLocalId: 'n-strict', tenderId: 'T1', id: 'ann_strict_import' }],
+            skipped: [],
+            tenderRevisions: [{ tenderId: 'T1', revision: 7 }],
+            revision: 7,
+          },
+        };
+      }
+      return undefined;
+    };
+    const onDraftChange = vi.fn();
+    const onNotesChange = vi.fn();
+    const onTenderPatch = vi.fn();
+    render(<StrictMode><RadarAnnotations {...props(fixture, {
+      notes: [localNote], allNotes: { T1: [localNote] }, onDraftChange, onNotesChange, onTenderPatch,
+    })} /></StrictMode>);
+
+    // Fetch: StrictMode's fake cleanup must not leave mountedRef=false and drop the GET response.
+    expect(await screen.findByText('正文 A1')).toBeTruthy();
+    await waitForCalls(fixture.transport, (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations', 1);
+    expect(screen.getByTestId('annotation-team-zone')).toBeTruthy();
+
+    // Draft: the debounced save callback must still run and call onDraftChange after StrictMode remount.
+    const composer = await screen.findByRole('textbox', { name: '团队批注' }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: '严格模式草稿' } });
+    await waitFor(() => {
+      expect(fixture.connectorLocalAction.mock.calls.some((call) => call[1] === 'radar.annotation.draft.save')).toBe(true);
+      expect(onDraftChange).toHaveBeenCalledWith('T1', expect.objectContaining({ body: '严格模式草稿' }));
+    }, { timeout: 2500 });
+
+    // Write: publish request goes out and the created annotation renders (no early return after await).
+    fireEvent.click(screen.getByTestId('annotation-publish'));
+    const publishDialog = await screen.findByRole('dialog', { name: '发布团队批注' });
+    fireEvent.click(within(publishDialog).getByRole('button', { name: '发布给团队' }));
+    await screen.findByText('批注已发布');
+    expect(await screen.findByText('严格模式发布')).toBeTruthy();
+    expect(fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/tenders/T1/annotations')).toHaveLength(1);
+    expect(onTenderPatch).toHaveBeenCalledWith('T1', expect.objectContaining({ revision: 6 }));
+    await waitFor(() => expect(onDraftChange).toHaveBeenCalledWith('T1', undefined));
+
+    // Import: request goes out, result card renders and parent callbacks still fire after StrictMode remount.
+    fireEvent.click(screen.getByTestId('annotation-import-open'));
+    const importDialog = await screen.findByRole('dialog', { name: '导入本机批注到团队' });
+    fireEvent.click(within(importDialog).getByRole('button', { name: '导入到团队' }));
+    const resultCard = await screen.findByTestId('annotation-import-result-card');
+    expect(resultCard.textContent).toContain('已导入 1 条；跳过 0 条');
+    const importPosts = fixture.transport.requests.filter((request) => request.method === 'POST' && request.path === '/v1/annotations/import');
+    expect(importPosts).toHaveLength(1);
+    expect((importPosts[0]!.json as { items: Array<{ sourceLocalId: string }> }).items[0]!.sourceLocalId).toBe('n-strict');
+    expect(onNotesChange).toHaveBeenCalled();
+    const importedNotes = onNotesChange.mock.calls.at(-1)![0] as { T1?: Array<{ id: string; platformNoteId?: string }> };
+    expect(importedNotes.T1?.find((note) => note.id === 'n-strict')?.platformNoteId).toBe('ann_strict_import');
+  }, 20_000);
+
+  it('true unmount: late GET 403 and late write 409 never call parent forbidden/conflict callbacks', async () => {
+    const readFixture = createUiFixture();
+    let resolveGet!: (value: TenderRadarTransportResponse<unknown>) => void;
+    readFixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return new Promise((resolve) => { resolveGet = resolve; });
+      }
+      return undefined;
+    };
+    const onReadForbidden = vi.fn();
+    const readView = render(<RadarAnnotations {...props(readFixture, { onReadForbidden })} />);
+    await waitFor(() => expect(resolveGet).toBeTruthy());
+    readView.unmount();
+    act(() => { resolveGet({ status: 403, headers: {}, data: { error: { code: 'FORBIDDEN', message: '无权读取' } } }); });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(onReadForbidden).not.toHaveBeenCalled();
+    expect(readFixture.cacheReplaceCalls).toHaveLength(0);
+
+    const writeFixture = createUiFixture();
+    let resolveCreate!: (value: TenderRadarTransportResponse<unknown>) => void;
+    writeFixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [], page: { hasMore: false } } };
+      }
+      if (request.method === 'POST' && request.path === '/v1/tenders/T1/annotations') {
+        return new Promise((resolve) => { resolveCreate = resolve; });
+      }
+      return undefined;
+    };
+    const onWriteConflict = vi.fn();
+    const onTenderPatch = vi.fn();
+    const writeView = render(<RadarAnnotations {...props(writeFixture, { onWriteConflict, onTenderPatch })} />);
+    const composer = await screen.findByRole('textbox', { name: '团队批注' });
+    fireEvent.change(composer, { target: { value: '卸载后迟到冲突' } });
+    fireEvent.click(screen.getByTestId('annotation-publish'));
+    const dialog = await screen.findByRole('dialog', { name: '发布团队批注' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '发布给团队' }));
+    await waitFor(() => expect(resolveCreate).toBeTruthy());
+    writeView.unmount();
+    act(() => { resolveCreate({ status: 409, headers: {}, data: { error: { code: 'TENDER_ARCHIVED', message: '已归档' } } }); });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(onWriteConflict).not.toHaveBeenCalled();
+    expect(onTenderPatch).not.toHaveBeenCalled();
   });
 });
 
