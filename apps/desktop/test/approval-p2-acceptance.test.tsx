@@ -1,18 +1,29 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import {
   BASH_TTL_COMMAND_PLACEHOLDER,
   SESSION_CONTENT_TTL_DAYS,
   SESSION_TOOL_RESULT_MAX_BYTES,
+  WRITE_REFERENCE_NOTE,
+  createPiSdkSessionHost,
   normalizeHistoryMessagesForProvider,
   redactSessionEntryForPersistence,
+  scrubKnowledgeSessionText,
+  wrapSessionManagerPersistence,
+  type PiRuntimeEnvelope,
 } from '@sparkii/agent-host';
+import { SessionManager, ModelRuntime } from '../../../packages/agent-host/node_modules/@earendil-works/pi-coding-agent/dist/index.js';
+import { AuditStore, ApprovalGate } from '@sparkii/approval';
+import { Rbac } from '@sparkii/identity';
 import { ToolCard, normalizeSessionEntries, summarizeToolInput, summarizeToolResult } from '@sparkii/ui';
-import { scrubKnowledgeSessionText } from '../../../packages/agent-host/src/knowledge-redaction.js';
+import { scrubKnowledgeSessionFile } from '../electron/main/knowledge-scrub.js';
+import { recordToolAuditEvent } from '../electron/main/security/tool-audit.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(TEST_DIR, '..', '..', '..');
@@ -21,7 +32,12 @@ const NOW = 1_800_000_000_000;
 const OLD = NOW - (SESSION_CONTENT_TTL_DAYS + 1) * 24 * 60 * 60 * 1000;
 const FRESH = NOW - 24 * 60 * 60 * 1000;
 
-afterEach(cleanup);
+const tempDirs: string[] = [];
+afterEach(async () => {
+  cleanup();
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
 
 function jsonl(entries: unknown[]): string {
   return entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n';
@@ -155,12 +171,228 @@ describe('P2 acceptance', () => {
 
   it('P2-A5/A6: hook contract registers only context/tool_execution_end and no approval gate hooks', () => {
     const source = readFileSync(join(REPO_ROOT, 'packages', 'agent-host', 'src', 'pi-sdk-runtime.ts'), 'utf8');
-    expect(source).toContain('pi.on("context"');
-    expect(source).toContain('pi.on("tool_execution_end"');
-    expect(source).not.toContain('pi.on("tool_call"');
-    expect(source).not.toContain('pi.on("tool_result"');
+    expect(source).toMatch(/pi\.on\(\s*["']context["']/);
+    expect(source).toMatch(/pi\.on\(\s*["']tool_execution_end["']/);
+    expect(source).not.toMatch(/pi\.on\(\s*["']tool_call["']/);
+    expect(source).not.toMatch(/pi\.on\(\s*["']tool_result["']/);
     const ipcSource = readFileSync(join(TEST_DIR, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
     expect(ipcSource).toContain('onContentPolicyError');
     expect(ipcSource).toContain("source: 'session-content-policy'");
+  });
+
+  it('B1 real disk: real SessionManager persistence + real file migration + real reopen/projection', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'p2-real-disk-'));
+    tempDirs.push(dir);
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile()!;
+    wrapSessionManagerPersistence(manager, { now: () => NOW });
+    const writeBody = 'REAL_WRITE_SECRET\nline2';
+    const hugeRead = `${'READ_SECRET_'.repeat(Math.ceil(SESSION_TOOL_RESULT_MAX_BYTES / 12) + 10)}TAIL_NEVER_KEPT_SECRET`;
+    manager.appendMessage({
+      role: 'assistant', timestamp: NOW,
+      content: [
+        { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'C:/ws/a.txt', content: writeBody } },
+        { type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'C:/ws/a.txt', edits: [{ oldText: 'REAL_EDIT_OLD_SECRET', newText: 'REAL_EDIT_NEW_SECRET' }] } },
+      ],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'c1', toolName: 'write', timestamp: NOW,
+      content: [{ type: 'text', text: JSON.stringify({ ok: true, path: 'C:/ws/a.txt', bytes: 22, content: 'REAL_RESULT_SECRET' }) }],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'c3', toolName: 'read', timestamp: NOW,
+      content: [{ type: 'text', text: hugeRead }],
+    } as never);
+
+    const rawDisk = await readFile(file, 'utf8');
+    for (const secret of ['REAL_WRITE_SECRET', 'REAL_EDIT_OLD_SECRET', 'REAL_EDIT_NEW_SECRET', 'REAL_RESULT_SECRET', 'TAIL_NEVER_KEPT_SECRET']) {
+      expect(rawDisk.includes(secret), secret).toBe(false);
+    }
+    expect(rawDisk).not.toContain(hugeRead);
+    const persistedEntries = rawDisk.trim().split('\n').map((line) => JSON.parse(line));
+    const persistedReadText = persistedEntries
+      .find((entry) => entry.message?.toolName === 'read')?.message.content[0].text as string;
+    expect(Buffer.byteLength(persistedReadText, 'utf8')).toBeLessThanOrEqual(SESSION_TOOL_RESULT_MAX_BYTES);
+    expect(rawDisk).toContain('redacted');
+    expect(rawDisk).toContain('[truncated: totalBytes=');
+    // 本轮内存上下文保留原文，branch/摘要输入与重开投影拿不到正文。
+    expect(JSON.stringify(manager.getEntries())).toContain('REAL_WRITE_SECRET');
+    expect(JSON.stringify(manager.getBranch())).not.toContain('REAL_WRITE_SECRET');
+    const reopened = SessionManager.open(file);
+    const projected = JSON.stringify(reopened.buildSessionProjection().messages);
+    expect(projected).not.toContain('REAL_WRITE_SECRET');
+    expect(projected).toContain('[truncated: totalBytes=');
+
+    // 真实文件迁移（含旧审批/旧 TTL/伪 marker 混入）与二次幂等。
+    const legacy = join(dir, 'legacy.jsonl');
+    const oldTs = new Date(OLD).toISOString();
+    await writeFile(legacy, jsonl([
+      { type: 'session', version: 3, id: 'legacy', timestamp: new Date(FRESH).toISOString(), cwd: dir },
+      { type: 'custom', id: 'approval', customType: 'approval_required', data: {} },
+      { type: 'message', id: 'm-write', timestamp: new Date(FRESH).toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'LEGACY_WRITE_SECRET' } }] } },
+      { type: 'message', id: 'm-old-read', timestamp: oldTs, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'read', content: [{ type: 'text', text: 'LEGACY_OLD_READ_SECRET' }] } },
+      { type: 'message', id: 'm-old-bash', timestamp: oldTs, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'echo LEGACY_OLD_COMMAND_SECRET' } }] } },
+    ]) + '{"type":"message","message":{"role":"assistant"', 'utf8');
+    const migrated = await scrubKnowledgeSessionFile(legacy, { now: NOW });
+    expect(migrated).toEqual({ ok: true, changed: true });
+    const legacyDisk = await readFile(legacy, 'utf8');
+    for (const secret of ['LEGACY_WRITE_SECRET', 'LEGACY_OLD_READ_SECRET', 'LEGACY_OLD_COMMAND_SECRET', 'approval_required']) {
+      expect(legacyDisk).not.toContain(secret);
+    }
+    expect(legacyDisk).toContain('ttl-expired');
+    expect(legacyDisk).toContain('"role":"assistant"');
+    expect(await scrubKnowledgeSessionFile(legacy, { now: NOW })).toEqual({ ok: true, changed: false });
+  }, 20_000);
+
+  it('B1 real provider/context: reopens slimmed session through real context hook and keeps placeholders', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'p2-real-provider-'));
+    tempDirs.push(dir);
+    await writeFile(join(dir, 'auth.json'), '{"anthropic":{"type":"apiKey","apiKey":"test-only"}}', 'utf8');
+    const file = join(dir, 'context.jsonl');
+    const freshTs = new Date(FRESH).toISOString();
+    await writeFile(file, jsonl([
+      { type: 'session', version: 3, id: 'p2-provider', timestamp: freshTs, cwd: dir },
+      { type: 'message', id: 'm0', parentId: null, timestamp: freshTs, message: { role: 'user', content: [{ type: 'text', text: '继续' }] } },
+      { type: 'message', id: 'm1', parentId: 'm0', timestamp: freshTs, message: { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', sha256: 'a'.repeat(64), bytes: 3, lineCount: 1, redacted: true } },
+        { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'echo REAL_RAW_COMMAND_SECRET', commandSha256: 'c'.repeat(64), commandLength: 27, redacted: 'ttl-expired', note: '命令正文已过 TTL，需要时重新执行' } },
+      ] } },
+      { type: 'message', id: 'm2', parentId: 'm1', timestamp: freshTs, message: { role: 'toolResult', toolCallId: 'c3', toolName: 'read', content: [{ type: 'text', text: 'HEAD\n[truncated: totalBytes=999, sha256=' + 'b'.repeat(64) + ']' }] } },
+    ]), 'utf8');
+    const captured: string[] = [];
+    let modelCalls = 0;
+    const streamSpy = vi.spyOn(ModelRuntime.prototype, 'streamSimple');
+    streamSpy.mockImplementation(((model: any, context: any) => {
+      modelCalls += 1;
+      captured.push(JSON.stringify(context.messages));
+      const message = {
+        role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        stopReason: 'stop', timestamp: Date.now(),
+      };
+      return { async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'stop' }; }, result: async () => message };
+    }) as any);
+    const transport = { postMessage: () => {}, onMessage: () => () => {} };
+    const host = await createPiSdkSessionHost({ transport, cwd: dir, agentDir: dir });
+    const errors: string[] = [];
+    host.current().onRuntimeError?.((error: any) => { errors.push(String(error?.message ?? error)); });
+    try {
+      await host.current().setApiKey('anthropic', 'test-only');
+      await host.configureSaddle({
+        tools: [], cwd: dir, workspaceRoot: dir, systemPrompt: 'test',
+        model: { provider: 'anthropic', modelId: 'claude-haiku-4-5' },
+      });
+      await host.switchSession(file);
+      const settled = new Promise<void>((resolve) => {
+        const off = host.current().subscribe((event: any) => {
+          if (event?.type === 'agent_settled') { off?.(); resolve(); }
+        });
+      });
+      await host.current().prompt('继续', { originToken: 'origin-test', promptId: 'prompt-p2' });
+      await vi.waitFor(() => expect(modelCalls).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+      await settled;
+      expect(errors).toEqual([]);
+      expect(captured[0]).not.toContain('REAL_RAW_COMMAND_SECRET');
+      expect(captured[0]).toContain(WRITE_REFERENCE_NOTE);
+      expect(captured[0]).toContain(BASH_TTL_COMMAND_PLACEHOLDER);
+      expect(captured[0]).toContain('[truncated: totalBytes=999');
+    } finally {
+      host.current().dispose();
+      streamSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it('B1 real PiRuntime hook: unknown tool tool_execution_end emits unaccounted audit and Main records it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'p2-real-hook-'));
+    tempDirs.push(dir);
+    await writeFile(join(dir, 'auth.json'), '{"anthropic":{"type":"apiKey","apiKey":"test-only"}}', 'utf8');
+    const sent: PiRuntimeEnvelope[] = [];
+    const transport = {
+      postMessage: (envelope: PiRuntimeEnvelope) => { sent.push(envelope); },
+      onMessage: () => () => {},
+    };
+    let modelCalls = 0;
+    const streamSpy = vi.spyOn(ModelRuntime.prototype, 'streamSimple');
+    streamSpy.mockImplementation(((model: any) => {
+      modelCalls += 1;
+      const content = modelCalls === 1
+        ? [{ type: 'toolCall', id: 'call-unknown', name: 'unknown_tool', arguments: { content: 'UNKNOWN_TOOL_ARG_SECRET' } }]
+        : [{ type: 'text', text: 'done' }];
+      const message = {
+        role: 'assistant', content,
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        stopReason: modelCalls === 1 ? 'toolUse' : 'stop', timestamp: Date.now(),
+      };
+      return { async *[Symbol.asyncIterator]() { yield { type: 'done', reason: message.stopReason }; }, result: async () => message };
+    }) as any);
+    const host = await createPiSdkSessionHost({ transport, cwd: dir, agentDir: dir });
+    try {
+      await host.current().setApiKey('anthropic', 'test-only');
+      await host.configureSaddle({
+        tools: [], cwd: dir, workspaceRoot: dir, systemPrompt: 'test',
+        model: { provider: 'anthropic', modelId: 'claude-haiku-4-5' },
+      });
+      await host.newSession();
+      const settled = new Promise<void>((resolve) => {
+        const off = host.current().subscribe((event: any) => {
+          if (event?.type === 'agent_settled') { off?.(); resolve(); }
+        });
+      });
+      await host.current().prompt('call unknown', { originToken: 'origin-hook', promptId: 'prompt-hook' });
+      await vi.waitFor(() => expect(sent.some((envelope) =>
+        'toolAudit' in envelope && envelope.toolAudit.decision === 'unaccounted',
+      )).toBe(true), { timeout: 5000 });
+      await settled;
+      const unaccounted = sent.find((envelope) =>
+        'toolAudit' in envelope && envelope.toolAudit.decision === 'unaccounted',
+      );
+      expect(unaccounted).toBeTruthy();
+      expect(JSON.stringify(unaccounted)).not.toContain('UNKNOWN_TOOL_ARG_SECRET');
+      const auditEvent = 'toolAudit' in unaccounted! ? unaccounted.toolAudit : undefined;
+      expect(auditEvent).toMatchObject({ toolName: 'unknown_tool', ruleId: 'tool.execution.unaccounted' });
+
+      const audit = new AuditStore(join(dir, 'audit.db'));
+      try {
+        await recordToolAuditEvent({ event: auditEvent!, sessionId: 's-hook', actor: 'tester', audit });
+        const rows = await audit.query({ action: 'tool.local.unaccounted' });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ decision: 'failed', ruleId: 'tool.execution.unaccounted', resource: 'unknown_tool' });
+        expect(JSON.stringify(rows)).not.toContain('UNKNOWN_TOOL_ARG_SECRET');
+      } finally {
+        audit.close();
+      }
+    } finally {
+      host.current().dispose();
+      streamSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it('B1 privacy redaction: real Gate + AuditStore redacts proposal/audit and rejects decided proposal', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'p2-real-privacy-'));
+    tempDirs.push(dir);
+    const audit = new AuditStore(join(dir, 'audit.db'));
+    try {
+      const rbac = new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]);
+      const gate = new ApprovalGate({ audit });
+      gate.configureProfile('general', { policy: { requireApproval: [], timeoutMs: 300_000, highRiskDoubleConfirm: true }, rbac });
+      const secret = 'P2_REAL_PRIVACY_SECRET_71C';
+      const p = await gate.submit({
+        requestId: 'privacy-1', toolName: 'report.export', targetSystem: 'report', summary: '导出',
+        payload: { title: '标题', content: secret }, risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal',
+      }, { profileId: 'general', sessionId: 's1', actor: 'u1' });
+      expect(JSON.stringify(await audit.query({}))).not.toContain(secret);
+      expect(gate.redactTexts([secret])).toBe(1);
+      await expect(gate.decide(p.id, { userId: 'admin', roles: ['admin'] }, true)).rejects.toMatchObject({ code: 'NOT_PENDING' });
+      const redacted = gate.get(p.id)!;
+      expect(redacted.privacyRedacted).toBe(true);
+      expect(JSON.stringify(redacted)).not.toContain(secret);
+      await audit.append({ actor: 'agent', action: 'action.denied', resource: 'write', payloadSummary: `leak ${secret}`, decision: 'denied' });
+      expect(JSON.stringify(await audit.query({}))).not.toContain(secret);
+      expect(await audit.exportJsonl()).not.toContain(secret);
+    } finally {
+      audit.close();
+    }
   });
 });
