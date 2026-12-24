@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup, within, waitFor } from '@testing-library/react';
 import { App } from '../src/App.js';
 
 afterEach(cleanup);
@@ -93,16 +93,17 @@ describe('App approval shell', () => {
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
   });
 
-  it('does not open the panel when 详情 is clicked on a high-risk item', async () => {
+  it('keeps only the high-risk modal when the approvals entry is clicked (no ApprovalCenter page)', async () => {
     const { channels } = makeApi();
     render(<App />);
     await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](highProposal()); });
-    fireEvent.click(screen.getByRole('button', { name: /审批/ }));
-    await screen.findByRole('heading', { name: '审批中心' });
-    fireEvent.click(screen.getByText('详情'));
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
+    // Shell 顶部「审批」入口改为打开抽屉；不再有 ApprovalCenter 页面。
+    fireEvent.click(screen.getByRole('button', { name: /^审批/ }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '审批中心' })).toBeNull());
     expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
   });
 
   it('closes the drawer when only high-risk remains', async () => {

@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { RuntimePoolSummary } from '@sparkii/ui';
-import { Button, Countdown, RiskBadge, SearchIcon, useCommandPalette } from '@sparkii/ui';
+import { Button, SearchIcon, useCommandPalette } from '@sparkii/ui';
 import type { ShellAgent, ShellSession, ScreenId } from '../shell/Shell.js';
 import type { ApprovalProposalLike } from '../trust/types.js';
-import { present } from '../trust/present.js';
 import {
   collectWorkItems,
   formatDateLabel,
@@ -32,13 +31,13 @@ export interface HomeViewProps {
    * 看起来像「没有工作」。缺省视为已加载，不改变别的调用方。
    */
   sessionsLoaded?: boolean;
-  timeoutMs?: number;
   /** 测试注入的「现在」；缺省用本机时间。 */
   now?: number;
   onNavigate(screen: ScreenId): void;
   onOpenSession?(agentId: string, sessionId: string): void;
   /** 「查看全部」：聚焦左栏会话搜索，不新造页面。 */
   onFocusSessionSearch?(): void;
+  onOpenApprovals?(): void;
   /** 没有 Shell 上下文时的退路（单测）；真实界面用 Shell 提供的同一个面板。 */
   onOpenCommandPalette?(): void;
 }
@@ -50,7 +49,7 @@ const RECENT_LIMIT = 5;
  * 组件只组合区块，选择逻辑全部来自 home-model.ts 的纯函数。
  */
 export function HomeView(props: HomeViewProps) {
-  const { userName, agents, sessions = {}, sessionsLoaded = true, runtimePool, pendingApprovals, timeoutMs = 120000, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch, onOpenCommandPalette } = props;
+  const { userName, agents, sessions = {}, sessionsLoaded = true, runtimePool, pendingApprovals, now = Date.now(), onNavigate, onOpenSession, onFocusSessionSearch, onOpenApprovals, onOpenCommandPalette } = props;
   const sessionsLoading = sessionsLoaded === false;
 
   const work = useMemo(() => collectWorkItems(sessions, agents), [sessions, agents]);
@@ -181,31 +180,19 @@ export function HomeView(props: HomeViewProps) {
 
         <section className="home-card home-pending" aria-label="待你处理">
           <div className="home-card-head">
-            <h2 className="home-card-title">
-              待你处理
-              {pendingCount > 0 && <span className="home-count">{pendingCount}</span>}
-            </h2>
+            <h2 className="home-card-title">待你处理</h2>
           </div>
           {pendingCount === 0 ? (
             <p className="home-empty">没有待你处理的事项</p>
           ) : (
             <div className="home-pending-list">
-              {pendingApprovals.map((proposal) => {
-                const vm = present(proposal);
-                return (
-                  <button key={proposal.id} type="button" className="home-pending-row" onClick={() => onNavigate('approvals')}>
-                    <span className={`home-pending-icon${proposal.risk === 'high-risk' ? ' is-risk' : ''}`} aria-hidden="true">审</span>
-                    <span className="home-pending-copy">
-                      <span className="home-pending-name" title={vm.title}>{vm.title}</span>
-                      <span className="home-pending-sub">{vm.subtitle ?? '待审批'}</span>
-                    </span>
-                    <span className="home-pending-meta">
-                      {vm.chrome.showRisk && <RiskBadge risk={proposal.risk} />}
-                      {vm.chrome.showCountdown && <Countdown until={proposal.createdAt + timeoutMs} className="home-countdown" />}
-                    </span>
-                  </button>
-                );
-              })}
+              <button type="button" className="home-pending-row" onClick={() => onOpenApprovals?.()}>
+                <span className="home-pending-icon" aria-hidden="true">审</span>
+                <span className="home-pending-copy">
+                  <span className="home-pending-name">待你处理 {pendingCount} 项</span>
+                  <span className="home-pending-sub">打开审批抽屉查看并处理</span>
+                </span>
+              </button>
               {queue.map((item) => (
                 <div key={item.queueId} className="home-pending-row is-static">
                   <span className="home-pending-icon" aria-hidden="true">排</span>
