@@ -264,15 +264,11 @@ try {
     attach('feedback write (no analysis sample found)', false, 'no tender with analysisSummary.analysisId');
   }
 
-  // Restore archived sample: archive again -> archived/manual/override=false.
-  const archive = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-archive-${ts}` });
-  const archiveData = archive.body?.data ?? {};
-  attach('admin archive restore: archived + override=false + revision bump', platformCode(archive) === 0 && archiveData.archiveState === 'archived' && archiveData.archiveReason === 'manual' && archiveData.archiveOverride === false && archiveData.revision > rev, { http: archive.status, code: platformCode(archive), revisionBefore: rev, revisionAfter: archiveData.revision, archiveOverride: archiveData.archiveOverride });
-  if (typeof archiveData.revision === 'number') rev = archiveData.revision;
-  mutations.archive.push({ id: SAMPLE_ARCHIVED, action: 'archive-restore', beforeRevision: archiveData.revision ? archiveData.revision - 1 : null, afterRevision: rev });
-
+  // Leave the sample active after unarchive (archiveOverride=true is the contract semantics of
+  // unarchive; do NOT archive it again — that was a P1-7 acceptance-script mistake corrected after
+  // PlatformOwner review).
   const finalDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
-  attach('archived sample restored to archived/override=false', finalDetail.body?.archiveState === 'archived' && finalDetail.body?.archiveOverride === false && finalDetail.body?.archivedAt, { revision: finalDetail.body?.revision, archiveState: finalDetail.body?.archiveState, archiveOverride: finalDetail.body?.archiveOverride });
+  attach('sample left active after unarchive (override=true, reason/archivedAt cleared)', finalDetail.body?.archiveState === 'active' && finalDetail.body?.archiveOverride === true && finalDetail.body?.archiveReason == null && finalDetail.body?.archivedAt == null, { revision: finalDetail.body?.revision, archiveState: finalDetail.body?.archiveState, archiveOverride: finalDetail.body?.archiveOverride });
   mutations.tenderRevisions[SAMPLE_ARCHIVED] = { initial: initialArchived.revision, final: finalDetail.body?.revision };
   mutations.tenderRevisions[SAMPLE_ATTACH] = { initial: detailActive.body?.revision, final: claimFinal.body?.revision };
 
@@ -282,8 +278,9 @@ try {
   const annEvents = events.filter((event) => event.kind === 'annotation' && ann.id && event.id === `annotation-${ann.id}`);
   const auditIds = timelineAuditIds(events).slice(-4);
   const archiveAudit = events.filter((event) => (event.kind === 'archived' || event.kind === 'restored') && event.id?.startsWith('audit-')).slice(0, 2);
-  attach('final timeline has annotation deleted payload + restored/archived audit ids', annEvents.some((event) => event.payload?.deleted === true) && archiveAudit.length >= 2 && kinds.includes('archived') && kinds.includes('restored'), { kinds, annotationDeleted: annEvents.some((event) => event.payload?.deleted === true), archiveAuditIds: archiveAudit.map((event) => event.id) });
-  mutations.archive[mutations.archive.length - 1].auditId = archiveAudit.find((event) => event.kind === 'archived')?.id ?? mutations.archive.at(-1)?.auditId ?? null;
+  attach('final timeline has annotation deleted payload + restored audit id', annEvents.some((event) => event.payload?.deleted === true) && archiveAudit.some((event) => event.kind === 'restored') && kinds.includes('restored'), { kinds, annotationDeleted: annEvents.some((event) => event.payload?.deleted === true), archiveAuditIds: archiveAudit.map((event) => event.id) });
+  const unarchiveMutation = mutations.archive.find((entry) => entry.action === 'unarchive');
+  if (unarchiveMutation) unarchiveMutation.auditId = archiveAudit.find((event) => event.kind === 'restored')?.id ?? unarchiveMutation.auditId ?? null;
   mutations.archiveAuditIds = archiveAudit.map((event) => event.id);
   mutations.timelineAuditIdsTail = auditIds;
 
@@ -305,7 +302,7 @@ try {
     failed: failed.map((check) => check.name),
     checks,
     mutations,
-    note: 'No credentials or tokens are included. Soft-deleted annotations/feedback rows require DB cleanup by owner using the ids above; sample archived tender restored to archived/override=false.',
+    note: 'No credentials or tokens are included. Soft-deleted annotations/feedback rows require DB cleanup by owner using the ids above; archived sample is left active (archiveOverride=true) after unarchive.',
   };
   console.log(JSON.stringify(summary, null, 2));
   process.exitCode = failed.length ? 1 : 0;
