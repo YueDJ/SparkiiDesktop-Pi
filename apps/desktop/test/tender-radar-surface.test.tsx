@@ -409,6 +409,24 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(sparkii.promptSession).not.toHaveBeenCalled();
   });
+  it('keeps cached team rows visible on 5xx sync failure instead of falling back to manual-only', async () => {
+    const fixture = new TenderRadarMockTransport();
+    let fail = false;
+    const transport: TenderRadarTransport = {
+      request: async (req) => fail && req.path === '/v1/tenders'
+        ? { status: 503, headers: {}, data: { error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } } }
+        : fixture.request(req),
+      subscribe: fixture.subscribe.bind(fixture),
+    };
+    const { store } = memoryStore();
+    const sparkii = mockWindow();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, transport)} personalStore={store} />);
+    await screen.findByText('[演示] 某园区直饮水设备采购');
+    fail = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText('[演示] 某园区直饮水设备采购')).toBeTruthy();
+  });
   it('recovers a persisted revocation tombstone and allows a fresh session', async () => {
     const fixture = new TenderRadarMockTransport();
     const transport: TenderRadarTransport = { request: fixture.request.bind(fixture), subscribe: fixture.subscribe.bind(fixture) };

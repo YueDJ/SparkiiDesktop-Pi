@@ -523,7 +523,7 @@ describe('P-TR3 request boundary, retries and cancellation', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('retries GET and idempotent writes with one key, but not non-idempotent writes', async () => {
+  it('never auto-retries writes (even 429/5xx/Idempotency-Key); non-sync GET retries at most 1+2 HTTP', async () => {
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(json({ error: true }, { status: 503, headers: { 'retry-after': '0' } }))
       .mockResolvedValueOnce(json({ error: true }, { status: 429, headers: { 'retry-after': '0' } }))
@@ -532,14 +532,22 @@ describe('P-TR3 request boundary, retries and cancellation', () => {
     await configure(hub);
     vi.mocked(fetchImpl).mockClear();
     const request: ConnectorRequest = { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: { status: 'following' }, idempotencyKey: 'action-1' };
-    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: true });
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(vi.mocked(fetchImpl).mock.calls.map(([, init]) => new Headers(init?.headers).get('idempotency-key'))).toEqual(['action-1', 'action-1', 'action-1']);
-
-    vi.mocked(fetchImpl).mockClear();
-    vi.mocked(fetchImpl).mockResolvedValue(json({ error: true }, { status: 500 }));
-    expect(await hub.request('session:a', 'radar', { method: 'POST', path: '/v1/tenders/T-1/status', action: 'test.write', json: {} })).toMatchObject({ ok: false });
+    // N6: writes (including Idempotency-Key/old endpoints) auto-retry 0 times: exactly 1 HTTP.
+    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: false });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(new Headers(vi.mocked(fetchImpl).mock.calls[0]?.[1]?.headers).get('idempotency-key')).toBe('action-1');
+
+    // 429 on a write is also not replayed.
+    vi.mocked(fetchImpl).mockReset();
+    vi.mocked(fetchImpl).mockImplementation(async () => json({ error: { code: 'RATE_LIMITED', message: 'slow' } }, { status: 429, headers: { 'retry-after': '0' } }));
+    expect(await hub.request('session:a', 'radar', request)).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    // Non-sync GET retries in the transport single layer: 1 initial + 2 retries = 3 HTTP max.
+    vi.mocked(fetchImpl).mockReset();
+    vi.mocked(fetchImpl).mockImplementation(async () => json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }, { status: 503, headers: { 'retry-after': '0' } }));
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders/T-1' })).toMatchObject({ ok: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it('honors Retry-After before retrying', async () => {

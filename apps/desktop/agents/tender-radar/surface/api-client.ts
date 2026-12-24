@@ -281,14 +281,16 @@ export class RadarApi {
     this.injectedTransport = transport;
     const wire = transport ?? new ConnectorTransport(api);
     this.wire = wire instanceof ConnectorTransport ? wire : undefined;
-    this.client = new TenderRadarClient({ transport: wire });
+    // Main transport owns retry budgets (sync GET maxRetries=0, non-sync GET single-layer <=1+2, writes 0).
+    // Renderer must never stack a second retry layer on top.
+    this.client = new TenderRadarClient({ transport: wire, maxRetries: 0 });
   }
   /** Explicit mock config or fixture injection only; a live failure never reaches this branch. */
   async initialize(injectedMock?: TenderRadarMockTransport): Promise<'mock' | 'live'> {
     this.error = null;
     if (injectedMock ?? (this.injectedTransport instanceof TenderRadarMockTransport ? this.injectedTransport : undefined)) {
       const transport = injectedMock ?? this.injectedTransport!;
-      this.mode = 'mock'; this.configured = true; this.config = { ok: true, configured: true, mode: 'mock' }; this.client = new TenderRadarClient({ transport }); return 'mock';
+      this.mode = 'mock'; this.configured = true; this.config = { ok: true, configured: true, mode: 'mock' }; this.client = new TenderRadarClient({ transport, maxRetries: 0 }); return 'mock';
     }
     if (typeof this.api.connectorGetConfig !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '连接器配置暂不可用');
     const config = await this.api.connectorGetConfig(SERVICE);
