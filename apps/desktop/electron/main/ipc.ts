@@ -2937,6 +2937,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       bindRuntimeActions(open.slot, sessionId);
       bindConnectorRead(open.slot, open.profileId);
       const rec = rt.chatSessions.get(sessionId);
+      // 合同审核的导出/工作区文件操作都要求会话工作区目录真实存在；旧会话（或上一版未建目录的会话）
+      // 重新打开时补齐目录，避免后续报 WORKSPACE_MISSING/保存位置不可用。
+      if (rec?.profileId === 'contract-review' && typeof rec.workspacePath === 'string' && rec.workspacePath.trim()) {
+        await ensureWorkspaceDir(rec.workspacePath);
+      }
       const settings = await loadSettings(rt.dataDir);
       assertOpenBinding(sessionId, open);
       const target = rec?.model
@@ -3033,6 +3038,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         permissionMode: 'ask',
       });
       createdRecord = true;
+      // 合同审核会话自动分配/指定的工作区必须落盘为真实目录（createSession 其它 agent 仍保持
+      // 不自动建目录的既有约定，避免影响 bid-writing 的零残留/骨架测试）。
+      if (profileId === 'contract-review') await ensureWorkspaceDir(workspacePath);
       rt.memory?.ensureProject(workspacePath, workspaceKind);
       if (target) {
         const apiKey = await rt.keyFor(target.provider);

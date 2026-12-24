@@ -7584,13 +7584,23 @@ describe('ipc user skill library', () => {
       chatSessions: chatSessionsFor(true),
     });
     let handlers = await registeredHandlers();
+    expect(existsSync(workspacePath)).toBe(false);
     const created = await handlers.get('sparkii:createSession')!(null, {
       profileId: 'contract-review', workspacePath, workspaceKind: 'user',
     }) as { ok: boolean; sessionId?: string };
     expect(created).toMatchObject({ ok: true, sessionId });
+    // 合同审核会话创建时必须把工作区目录落盘（导出/文件围栏依赖真实目录）。
+    expect(existsSync(workspacePath)).toBe(true);
     const ownerCommand = appends.find((a) => a.customType === 'contract_owner');
     expect(ownerCommand?.data).toMatchObject({ sessionId, userKey: USER_A, scopeKey: USER_A });
     expect(await readFile(sessionFile, 'utf8')).toContain('"customType":"contract_owner"');
+    // 1b) 旧/已有合同审核会话工作区目录缺失：重新 open（promptSession 走 openOrCreateSession(existing)）补建目录
+    await rm(workspacePath, { recursive: true, force: true });
+    expect(existsSync(workspacePath)).toBe(false);
+    await handlers.get('sparkii:promptSession')!(
+      null, sessionId, 'hi', undefined, undefined, { allowDegradedKnowledge: true },
+    );
+    expect(existsSync(workspacePath)).toBe(true);
 
     // 2) 同账号刷新/重开：可见、可读（未开始审核也保留 owner）
     await makeRuntime({

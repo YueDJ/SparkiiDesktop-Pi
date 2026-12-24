@@ -178,30 +178,56 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const startingRef = useRef(false);
   const choosingRef = useRef(false);
   const mountedRef = useRef(true);
-
-  // 合同审核工作面在壳层是 workflow 草稿态（sessionId 初始为 null）。preflight/startReview 都要求
-  // 真实会话（服务端事件、pin 快照、导出工作区都按 sessionId 归属），所以首次选择文件/开始审核前
-  // 懒创建一条空会话并绑定到当前草稿；已有会话时直接复用，不重复建。
   const sessionIdRef = useRef<string | null>(sessionId);
+  const sessionPromiseRef = useRef<Promise<string> | null>(null);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  const ensureWorkspaceReady = async (sid: string): Promise<void> => {
+    const mkdir = api.workspaceMkdir;
+    if (typeof mkdir !== 'function') return;
+    let res: { ok?: boolean } | undefined;
+    try {
+      res = await mkdir({ sessionId: sid, path: 'output/contract-review' });
+    } catch {
+      throw new Error('无法准备审核工作区，请稍后重试');
+    }
+    if (!res || res.ok !== true) throw new Error('无法准备审核工作区，请稍后重试');
+  };
+
+  // 合同审核工作面在壳层是 workflow 草稿态（sessionId 初始为 null）。preflight/startReview/导出都要求
+  // 真实会话与工作区目录，所以首次上传/审核前懒创建并绑定一条空会话；并发调用共享同一 Promise，
+  // 已有会话复用同一 sessionId（并重新确保工作区目录存在，覆盖旧会话缺目录的场景）。
   const ensureSessionId = async (): Promise<string> => {
     const existing = sessionIdRef.current;
-    if (existing) return existing;
-    const create = (api as any).createSession;
-    if (typeof create !== 'function') throw new Error('当前版本暂不支持创建审核会话，请更新应用后重试');
-    const res = await create({ profileId: 'contract-review' });
-    const sid = res && typeof res === 'object' && typeof (res as any).sessionId === 'string' ? (res as any).sessionId : '';
-    if (!sid) throw new Error('创建审核会话失败，请稍后重试');
-    sessionIdRef.current = sid;
-    try { actions.openSession(sid); } catch { /* noop */ }
-    // createSession 只建会话记录，不建工作区目录骨架；导出要求当前工作区真实存在，这里通过
-    // fenced workspaceMkdir 先落 output/contract-review（递归建根目录，可重复调用）。
-    const mkdir = (api as any).workspaceMkdir;
-    if (typeof mkdir === 'function') {
-      try { await mkdir({ sessionId: sid, path: 'output/contract-review' }); } catch { /* export will retry */ }
+    if (existing) {
+      await ensureWorkspaceReady(existing);
+      return existing;
     }
-    return sid;
-  };  useEffect(() => () => { mountedRef.current = false; }, []);
+    if (sessionPromiseRef.current) return sessionPromiseRef.current;
+    const task = (async (): Promise<string> => {
+      const create = api.createSession;
+      if (typeof create !== 'function') throw new Error('当前版本暂不支持创建审核会话，请更新应用后重试');
+      let res: { ok?: boolean; sessionId?: string } | undefined;
+      try {
+        res = await create({ profileId: 'contract-review' });
+      } catch {
+        throw new Error('创建审核会话失败，请稍后重试');
+      }
+      const sid = res && res.ok !== false && typeof res.sessionId === 'string' ? res.sessionId : '';
+      if (!sid) throw new Error('创建审核会话失败，请稍后重试');
+      sessionIdRef.current = sid;
+      try { actions.openSession(sid); } catch { /* noop */ }
+      await ensureWorkspaceReady(sid);
+      return sid;
+    })();
+    sessionPromiseRef.current = task;
+    try {
+      return await task;
+    } finally {
+      if (sessionPromiseRef.current === task) sessionPromiseRef.current = null;
+    }
+  };
 
   const sourceIsBuiltin = configState.configSummary?.source === 'builtin' || !configState.active?.configVersion || configState.phase === 'auth-required';
   const knowledgeText = knowledgeNotice(configState);
@@ -244,8 +270,16 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       }
       return;
     }
+    let sid: string;
     try {
-      const sid = await ensureSessionId();
+      sid = await ensureSessionId();
+    } catch (error) {
+      if (!mountedRef.current || preflightSeq.current !== seq) return;
+      setPreflightLoading(false);
+      setPreflightError(error instanceof Error && error.message ? error.message : '无法创建审核会话，请稍后重试');
+      return;
+    }
+    try {
       const res = await api.contractPreflight({ sessionId: sid, documentPath: path });
       if (!mountedRef.current || preflightSeq.current !== seq) return;
       if (!res || (res as any).ok === false || (res as any).error) {
@@ -343,8 +377,16 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       businessLines: [...next.businessLines],
       ...(next.templateId ? { templateId: next.templateId } : {}),
     };
+    let sid: string;
     try {
-      const sid = await ensureSessionId();
+      sid = await ensureSessionId();
+    } catch (error) {
+      if (!mountedRef.current || draftSeq.current !== seq) return;
+      setDraftLoading(false);
+      setDraftError(error instanceof Error && error.message ? error.message : '无法准备审核会话，请稍后重试');
+      return;
+    }
+    try {
       const res = await api.contractPreflight({
         sessionId: sid,
         documentPath: selectedPath,
@@ -399,8 +441,17 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       businessLines: [...draft.businessLines],
       ...(draft.templateId ? { templateId: draft.templateId } : {}),
     };
+    let sid: string;
     try {
-      const sid = await ensureSessionId();
+      sid = await ensureSessionId();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      startingRef.current = false;
+      setStarting(false);
+      setStartError(error instanceof Error && error.message ? error.message : '创建审核会话失败，请稍后重试');
+      return;
+    }
+    try {
       const raw = await api.contractStartReview({
         sessionId: sid,
         documentPath: selectedPath,

@@ -209,6 +209,27 @@ describe('W6 否定断言与硬口径', () => {
     cleanup();
     clearSparkii();
 
+    // template_invalid 且 comparisonEnabled=false（templateAccess=none）不能被误判成「模板检查未启用」
+    const invalidDisabledCtx = await openResult({}, {}, {
+      templateCheck: {
+        template: null,
+        templateAccess: 'none',
+        comparisonEnabled: false,
+        status: 'skipped',
+        reason: 'template_invalid',
+        lockedClauseCount: 0,
+        fillableFieldCount: 0,
+        usesCurrentTemplate: { verdict: 'unknown', threshold: 0.6 },
+        locked: { total: 0, passed: 0, changed: 0, missing: 0 },
+        fillable: { total: 0, filled: 0, missing: 0 },
+      },
+    });
+    expect(screen.getByTestId('template-status').textContent).toContain('模板配置异常');
+    expect(screen.getByTestId('template-status').textContent).not.toContain('模板检查未启用');
+    invalidDisabledCtx.unmount();
+    cleanup();
+    clearSparkii();
+
     // 缺 count 字段不崩溃（受限形状缺省 0）
     await openResult({}, {}, {
       templateCheck: {
@@ -554,6 +575,8 @@ describe('W6 否定断言与硬口径', () => {
     expect(humanizeExportError({ code: 'EXPORT_WORKSPACE_CHANGED' }).title).toContain('工作区已变更');
     expect(humanizeExportError({ code: 'EXPORT_WRITE_FAILED' }).title).toContain('写入文件失败');
     expect(humanizeExportError({ code: 'EXPORT_PATH_DENIED' }).title).toContain('保存位置不可用');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).title).toContain('工作区不存在');
+    expect(humanizeExportError({ code: 'WORKSPACE_MISSING' }).detail).toContain('重新选择工作区或重新发起审核');
     expect(humanizeExportError({ code: 'EXPORT_FILENAME_INVALID' }).title).toContain('文件名不合法');
   });
 
