@@ -236,10 +236,11 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     setRecentLoading(true);
     try {
       if (typeof api.contractListReviews === 'function') {
-        const raw = await api.contractListReviews({ sessionId: sessionId ?? undefined });
+        // 最近审核按当前用户维度拉取（不按当前草稿 session 过滤），否则绑定新会话后列表只剩新会话。
+        const raw = await api.contractListReviews();
         if (!mountedRef.current) return;
         const currentUserKey = configState.configSummary?.source === 'enterprise' ? configState.userKey : undefined;
-        const list = sortReviewList(normalizeReviewListResult(raw, currentUserKey, sessionId ?? undefined));
+        const list = sortReviewList(normalizeReviewListResult(raw, currentUserKey));
         const localScope = isLocalScope(configState);
         const visible = list.filter((item) => !item.legacy || localScope);
         setRecent(visible.filter((item) => !item.legacy));
@@ -281,7 +282,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     } finally {
       if (mountedRef.current) setRecentLoading(false);
     }
-  }, [api, sessionId, configState.userKey, configState.configSummary?.source, configState.phase]);
+  }, [api, configState.userKey, configState.configSummary?.source, configState.phase]);
 
   useEffect(() => {
     if (!configLoaded) return;
@@ -310,7 +311,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       });
     }
     if (typeof api.contractGetReview === 'function') {
-      void api.contractGetReview({ sessionId: sessionId ?? '', reviewId: targetId }).then((raw) => {
+      void api.contractGetReview({ sessionId: runningItem?.sessionId ?? sessionId ?? '', reviewId: targetId }).then((raw) => {
         if (!mountedRef.current) return;
         const loaded = normalizeLoadedReview(raw, targetId);
         const status = loaded.status ?? loaded.progress?.status ?? (runningItem?.status ?? 'running');
@@ -372,7 +373,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       if (pollBusyRef.current || cancelled) return;
       pollBusyRef.current = true;
       try {
-        const raw = await getReview({ sessionId: sessionId ?? '', reviewId: runningReviewId });
+        const raw = await getReview({ sessionId: activeProgress?.sessionId ?? sessionId ?? '', reviewId: runningReviewId });
         if (cancelled || !mountedRef.current) return;
         const loaded = normalizeLoadedReview(raw, runningReviewId);
         const nextStatus = (loaded.progress?.status ?? loaded.status ?? 'running') as ActiveProgressInfo['status'];
@@ -402,7 +403,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       cancelled = true;
       clearInterval(interval);
     };
-  }, [runningReviewId, api, sessionId, view, loadedReview?.reviewId]);
+  }, [runningReviewId, api, sessionId, activeProgress?.sessionId, view, loadedReview?.reviewId]);
 
   const noticeCandidate: ConfigNotice | null = useMemo(() => {
     if (actionError) return actionError;
@@ -452,8 +453,9 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     setReviewLoadError(null);
     try {
       let loaded: LoadedReview;
+      const requestSessionId = fallbackItem?.sessionId ?? sessionId ?? '';
       if (typeof api.contractGetReview === 'function' && !reviewId.startsWith('legacy:')) {
-        const raw: any = await api.contractGetReview({ sessionId: sessionId ?? '', reviewId });
+        const raw: any = await api.contractGetReview({ sessionId: requestSessionId, reviewId });
         if (raw && typeof raw === 'object' && raw.ok === false) {
           if (!mountedRef.current) return;
           setReviewLoadError(safeHumanMessage(raw.error?.message, '审核记录读取失败，请返回工作台重试'));
@@ -473,6 +475,14 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
           decisions: {},
         };
       }
+      let loadedSessionId: string | undefined;
+      if (fallbackItem?.sessionId) loadedSessionId = fallbackItem.sessionId;
+      else if (sessionId) loadedSessionId = sessionId;
+      else if (typeof loaded.meta?.sessionId === 'string' && loaded.meta.sessionId) loadedSessionId = loaded.meta.sessionId;
+      loaded = {
+        ...loaded,
+        ...(loadedSessionId ? { sessionId: loadedSessionId } : {}),
+      };
       if (!loaded.fileName && fallbackItem) loaded = { ...loaded, fileName: fallbackItem.fileName };
       if (!loaded.documentPath && fallbackItem?.documentPath) loaded = { ...loaded, documentPath: fallbackItem.documentPath };
       if (!mountedRef.current) return;
@@ -555,8 +565,9 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     const latest = activeProgress;
     setReviewLoading(true);
     setReviewLoadError(null);
+    const activeSessionId = latest.sessionId ?? sessionId ?? '';
     const fetchReview = typeof api.contractGetReview === 'function'
-      ? api.contractGetReview({ sessionId: sessionId ?? '', reviewId: latest.reviewId })
+      ? api.contractGetReview({ sessionId: activeSessionId, reviewId: latest.reviewId })
       : Promise.resolve(null);
     void fetchReview.then((raw) => {
       if (!mountedRef.current) return;
@@ -572,6 +583,8 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
           fileName: latest.fileName,
         } as LoadedReview;
       if (!loaded.fileName) loaded = { ...loaded, fileName: latest.fileName };
+      const resolvedActiveSessionId = latest.sessionId ?? sessionId ?? (typeof loaded.meta?.sessionId === 'string' ? loaded.meta.sessionId : undefined);
+      if (resolvedActiveSessionId) loaded = { ...loaded, sessionId: resolvedActiveSessionId };
       setLoadedReview(loaded);
       setDecisions(loaded.decisions);
       setView('result');
@@ -580,6 +593,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       setReviewLoadError('审核结果读取失败，请稍后重试');
       setLoadedReview({
         reviewId: latest.reviewId,
+        ...(latest.sessionId ? { sessionId: latest.sessionId } : {}),
         meta: null,
         result: null,
         progress: latest.progress,
@@ -628,7 +642,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     return (
       <ProgressView
         api={api}
-        sessionId={sessionId}
+        sessionId={activeProgress.sessionId ?? sessionId}
         active={activeProgress}
         configState={configState}
         onBack={() => { setView('workbench'); void loadRecent(); }}
@@ -668,11 +682,14 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       );
     }
     if (loadedReview) {
+      const loadedSessionId = loadedReview.sessionId
+        ?? (typeof loadedReview.meta?.sessionId === 'string' ? loadedReview.meta.sessionId : undefined)
+        ?? sessionId;
       return (
         <ResultView
           api={api}
           actions={actions}
-          sessionId={sessionId}
+          sessionId={loadedSessionId}
           configState={configState}
           review={loadedReview}
           decisions={decisions}
