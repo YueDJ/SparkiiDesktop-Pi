@@ -181,7 +181,7 @@ function decodeAuditCursorValue(cursor?: string): { ts: number; id: string } | n
 const TEXT_COLUMNS = [
   'actor', 'action', 'resource', 'payload_summary', 'decision', 'model_route',
   'session_id', 'task_id', 'action_id', 'rule_id', 'capability', 'payload_hash',
-  'platform', 'sandbox_version',
+  'risk', 'scope', 'platform', 'sandbox_version',
 ] as const;
 
 function fingerprint(value: string): string {
@@ -518,6 +518,8 @@ export class AuditStore {
       ...(event.ruleId !== undefined ? { ruleId: r(event.ruleId) } : {}),
       ...(event.capability !== undefined ? { capability: r(event.capability) } : {}),
       ...(event.payloadHash !== undefined ? { payloadHash: r(event.payloadHash) } : {}),
+      ...(event.risk !== undefined ? { risk: r(event.risk) } : {}),
+      ...(event.scope !== undefined ? { scope: r(event.scope) } : {}),
       ...(event.platform !== undefined ? { platform: r(event.platform) } : {}),
       ...(event.sandboxVersion !== undefined ? { sandboxVersion: r(event.sandboxVersion) } : {}),
     };

@@ -132,7 +132,10 @@ describe('P10 relocateWorkspace — ordered 13-step flow', () => {
     if (result.ok) expect(result.workspacePath.replace(/\\/g, '/')).toBe('C:/target/ws-new');
     expect(h.calls).toEqual(['cp', 'txn', 'rebind:s1', 'rm:source']);
     expect(h.sessions.get('s1')!.workspacePath.replace(/\\/g, '/')).toBe('C:/target/ws-new');
-    expect(h.auditEvents.some((e) => e.decision === 'allowed')).toBe(true);
+    expect(h.auditEvents.find((e) => e.decision === 'allowed')).toMatchObject({
+      action: 'workspace.relocate', ruleId: 'relocate.completed',
+    });
+    expect(h.auditEvents.some((e) => e.ruleId === 'workspace-file.allowed')).toBe(false);
   });
 
   it('rejects when session missing / relative path / same path / source missing', async () => {
