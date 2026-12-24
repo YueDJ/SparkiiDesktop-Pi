@@ -409,6 +409,28 @@ describe('合同审核 P0 集成（真实 preload → Main handlers → W6 UI）
       configSource: 'enterprise',
       summary: { total: 5, mustFix: 2, negotiate: 1, lowConfirm: 2, needsLegal: 1 },
     });
+
+    // N1 残留：UI 只消费 camelCase 字段，忽略 snake_case 旧字段（不散落迁移兜底）
+    const snakeOnly = normalizeReviewListResult({
+      ok: true,
+      reviews: [{
+        reviewId: 'rv_22222222-2222-4222-8222-222222222222',
+        sessionId: SESSION_ID,
+        fileName: '旧合同.txt',
+        status: 'completed',
+        configVersion: 3,
+        configSource: 'enterprise',
+        checklist_label: 'SNAKE_CHECKLIST_SHOULD_NOT_LEAK',
+        updated_at: '2000-01-01T00:00:00.000Z',
+        created_at: '1999-01-01T00:00:00.000Z',
+        document_path: 'C:/snake/should-not-leak.txt',
+      }],
+    });
+    expect(snakeOnly).toHaveLength(1);
+    expect(snakeOnly[0]!.checklistLabel).not.toContain('SNAKE_CHECKLIST');
+    expect(snakeOnly[0]!.updatedAt).toBeUndefined();
+    expect(snakeOnly[0]!.createdAt).toBeUndefined();
+    expect(snakeOnly[0]!.documentPath).toBeUndefined();
   });
   it('配置状态/只读设置管理员入口（真实 openPlatformContractSettings）→ preflight → start → 进度事件跨页 → getReview → saveDecision → export 全链路', async () => {
     const ctx = await setupIntegration({ roles: ['admin'] });

@@ -390,10 +390,10 @@ export function normalizeReviewListResult(
         ? rec.configVersion
         : (typeof meta?.configVersion === 'number' ? meta.configVersion : null),
       configSource: (rec.configSource ?? meta?.configSource) === 'enterprise' ? 'enterprise' : 'builtin',
-      checklistLabel: pickString(rec.checklistLabel, rec.checklist_label, meta?.checklistLabel, result?.input?.checklistLabel, rec.configSource === 'enterprise' ? undefined : '通用内置清单') ?? '通用内置清单',
-      ...(pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) ? { updatedAt: pickString(rec.updatedAt, rec.updated_at, meta?.updatedAt) } : {}),
-      ...(pickString(rec.createdAt, rec.created_at, meta?.createdAt) ? { createdAt: pickString(rec.createdAt, rec.created_at, meta?.createdAt) } : {}),
-      ...(pickString(rec.documentPath, rec.document_path, meta?.document?.path) ? { documentPath: pickString(rec.documentPath, rec.document_path, meta?.document?.path) } : {}),
+      checklistLabel: pickString(rec.checklistLabel, meta?.checklistLabel, result?.input?.checklistLabel, rec.configSource === 'enterprise' ? undefined : '通用内置清单') ?? '通用内置清单',
+      ...(pickString(rec.updatedAt, meta?.updatedAt) ? { updatedAt: pickString(rec.updatedAt, meta?.updatedAt) } : {}),
+      ...(pickString(rec.createdAt, meta?.createdAt) ? { createdAt: pickString(rec.createdAt, meta?.createdAt) } : {}),
+      ...(pickString(rec.documentPath, meta?.document?.path) ? { documentPath: pickString(rec.documentPath, meta?.document?.path) } : {}),
       summary: summaryRaw || Object.values(flatSummary).some((v) => typeof v === 'number') ? {
         total: typeof summaryRaw?.total === 'number' ? summaryRaw.total : flatSummary.total,
         mustFix: typeof summaryRaw?.mustFix === 'number' ? summaryRaw.mustFix : flatSummary.mustFix,

@@ -19,7 +19,7 @@ import {
   type SecurityAction,
   type WorkspaceSandboxAdapter,
 } from "@sparkii/approval";
-import { PiRuntimePool, PiRuntimeSupervisor, type PiRuntimeClient } from "@sparkii/agent-host";
+import { PiRuntimePool, type PiRuntimeClient } from "@sparkii/agent-host";
 import { knowledgeConnector } from "@sparkii/connectors";
 import { createUtilityHostHandle, createForkHostHandle } from "../pi-runtime/transports.js";
 import { registerConnectorHandlers } from "./connector-registry.js";
@@ -35,7 +35,7 @@ import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
 import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
 import { handleRadarAccountChange } from "./tender-radar-account-change.js";
 import { ContractConfigService } from "./contract-review/config-service.js";
-import { ContractLawLibraryRuntime, bundledLawPointer } from "./contract-review/law-library-runtime.js";
+import { ContractLawLibraryRuntime, bundledLawPointer, DEFAULT_LAW_LIBRARY_TIMEOUT_MS } from "./contract-review/law-library-runtime.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
@@ -423,6 +423,7 @@ export async function assemble(opts: {
   const contractLaw = new ContractLawLibraryRuntime({
     dataDir: opts.dataDir,
     platform,
+    timeoutMs: DEFAULT_LAW_LIBRARY_TIMEOUT_MS,
   });
   contractLawRef.current = contractLaw;
   const contractConfig = new ContractConfigService({

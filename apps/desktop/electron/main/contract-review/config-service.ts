@@ -1232,13 +1232,20 @@ export class ContractConfigService {
     await this.ensureIdentityCache(identity);
     const active = this.state.active;
     const law = this.resolveLawSnapshot?.();
-    const lawRef = law && law.source !== 'none'
+    const resolvedLawRef = law && law.source !== 'none'
       ? { id: law.id, version: law.version, checksum: law.checksum }
       : { id: BUNDLED_LAW_POINTER.id, version: BUNDLED_LAW_POINTER.version, checksum: BUNDLED_LAW_POINTER.checksum };
+    // N4b：pin 顶层 lawLibrary 保留配置 pointer（不是已解析本地快照指针），否则 orchestrator 二次
+    // resolve 会把「配置 pointer ≠ 本地快照」误判为 aligned，丢失 D4「快照版本 ≠ 平台版本」。
+    const configured = active?.config.lawLibrary;
+    const configuredPointer = configured && configured.id && configured.version && configured.checksum
+      ? { id: configured.id, version: configured.version, checksum: configured.checksum }
+      : null;
+    const lawRef = active ? (configuredPointer ?? resolvedLawRef) : resolvedLawRef;
     const lawSnapshotSource = law && law.source !== 'none' ? law.source : 'bundled';
     const builtin = createBuiltinConfig(
-      lawRef.id
-        ? { id: lawRef.id, version: lawRef.version, updatedAt: BUNDLED_LAW_POINTER.updatedAt, checksum: lawRef.checksum, entryCount: BUNDLED_LAW_POINTER.entryCount }
+      resolvedLawRef.id
+        ? { id: resolvedLawRef.id, version: resolvedLawRef.version, updatedAt: BUNDLED_LAW_POINTER.updatedAt, checksum: resolvedLawRef.checksum, entryCount: BUNDLED_LAW_POINTER.entryCount }
         : undefined,
     );
     const snapshot: PinnedConfigSnapshot = {

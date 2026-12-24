@@ -23,7 +23,7 @@ import {
   lawCacheFilePath,
   type LawLibraryFs,
 } from '../electron/main/contract-review/law-library-client.js';
-import { ContractLawLibraryRuntime } from '../electron/main/contract-review/law-library-runtime.js';
+import { ContractLawLibraryRuntime, DEFAULT_LAW_LIBRARY_TIMEOUT_MS } from '../electron/main/contract-review/law-library-runtime.js';
 import { FIXTURES_ROOT } from './contract-fixture-helpers.js';
 
 function makeEntry(entryId: string, lawName: string, articleNo: string, text: string): LawEntry {
@@ -687,6 +687,38 @@ describe('law-library-client (N6 error semantics / ETag / cache / D4)', () => {
     await runtime.resolve(pointer);
     expect(calls).toHaveLength(3);
     expect(calls[2]!.headers['If-None-Match']).toBe(etag);
+  });
+
+  it('N4a: ContractLawLibraryRuntime 默认 timeout=5000（可注入）；fetch 挂起时界内失败并回退内置，不永久卡审核', async () => {
+    expect(DEFAULT_LAW_LIBRARY_TIMEOUT_MS).toBe(5000);
+    let fetchCalls = 0;
+    const runtime = new ContractLawLibraryRuntime({
+      dataDir: '/data',
+      platform: {
+        knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_test' }),
+        handleAuthFailure: () => {},
+        contractUserKey: () => 'u1',
+      },
+      fs: memoryFs(),
+      timeoutMs: 25,
+      fetchImpl: (async (_url: string, init: any) => {
+        fetchCalls++;
+        return await new Promise((_resolve, reject) => {
+          const fail = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          if (init?.signal?.aborted) fail();
+          else init?.signal?.addEventListener('abort', fail);
+        });
+      }) as unknown as typeof fetch,
+    });
+    const started = Date.now();
+    const result = await runtime.resolve({ id: 'prc-contract-law', version: '2026.12', checksum: snapA.checksum });
+    expect(fetchCalls).toBe(1);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.error?.kind).toBe('network');
+    expect(result.source).toBe('bundled');
+    expect(result.snapshotValid).toBe(true);
+    expect(result.citationAllowed).toBe(true);
+    expect(result.versionAligned).toBe(false);
   });
 
   it('200 with id mismatch is rejected (invalid) and falls back', async () => {

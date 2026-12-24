@@ -31,6 +31,7 @@ import {
   contractExportRelPath,
   validateExportFileName,
 } from '../../../shared/contract-review/export/filename.js';
+import { summarizeDecisions } from '../../../shared/contract-review/decisions.js';
 import { assertSafeContractUserKey, contractUserDir } from './config-cache.js';
 import type { WorkspaceFileFence } from '../security/workspace-file-service.js';
 import { buildContractExportDocx } from './export-docx.js';
@@ -285,10 +286,10 @@ export function buildExportPresentation(input: {
   const kindLabel = input.kind === 'opinion' ? '审查意见书' : input.kind === 'revised' ? '修订版' : '清洁版';
   const contractName = input.result.document.fileName || '合同';
   const counts = input.result.summary;
-  const decisionNeedsLegal = input.result.items.filter((item) => {
-    const decision = input.decisions?.decisions?.[item.reviewPointId];
-    return decision ? decision.needsLegal === true : item.legalConfirmDefault;
-  }).length;
+  const decisionNeedsLegal = summarizeDecisions(
+    input.result.items,
+    input.decisions?.decisions ?? null,
+  ).needsLegal;
   const summary = `导出${kindLabel}：${contractName} → ${input.fileName}（必改 ${counts.mustFix} / 建议争取 ${counts.negotiate} / 需确认 ${counts.lowConfirm} / 需法务 ${decisionNeedsLegal}）`;
   const details = [
     `导出位置：当前工作区 ${CONTRACT_EXPORT_REL_DIR}/${input.fileName}`,
@@ -569,6 +570,8 @@ export class ContractExportService {
       fileName,
       decisions: loaded.decisions,
     });
+    // N3：审批 payload 与 presentation / 列表 / UI 同口径（按 decisions 重算 needsLegal 等四计数）。
+    const decisionSummary = summarizeDecisions(loaded.result.items, loaded.decisions?.decisions ?? null);
     const contractReviewPayload = {
       reviewId,
       sessionId,
@@ -581,11 +584,11 @@ export class ContractExportService {
       decisionsDigest: loaded.decisionsDigest,
       resultDigest: loaded.resultDigest,
       counts: {
-        total: loaded.result.summary.total,
-        mustFix: loaded.result.summary.mustFix,
-        negotiate: loaded.result.summary.negotiate,
-        lowConfirm: loaded.result.summary.lowConfirm,
-        needsLegal: loaded.result.summary.needsLegal,
+        total: decisionSummary.total,
+        mustFix: decisionSummary.mustFix,
+        negotiate: decisionSummary.negotiate,
+        lowConfirm: decisionSummary.lowConfirm,
+        needsLegal: decisionSummary.needsLegal,
       },
     };
     const proposalArgs = {

@@ -6934,6 +6934,44 @@ describe('ipc user skill library', () => {
     handlers = await registeredHandlers();
     const openedLegacyLocal = await handlers.get('sparkii:openChatSession')!(null, legacyNoOwnerId) as { entries: any[] };
     expect(openedLegacyLocal.entries.some((entry) => entry.customType === 'workflow_step_end')).toBe(true);
+
+    // 6b) B3 修复条件过宽：合同 metadata 可判定为 contract-review（无 owner/非 local 仍拒绝）
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile,
+      platform: { ticket: () => 'spk_b', contractUserKey: () => USER_B },
+      chatSessions: chatSessionsFor(false),
+    });
+    const metaOnlyId = 'sess-contract-meta-noowner';
+    const metaOnlyFile = join(sessionsDir, `${metaOnlyId}.jsonl`);
+    const userChosenCwd = join(dataDir, 'user-chosen-workspace');
+    await writeFile(metaOnlyFile, [
+      JSON.stringify({ type: 'session', version: 3, id: metaOnlyId, timestamp: '2026-12-21T00:00:00.000Z', cwd: userChosenCwd }),
+      JSON.stringify({ type: 'custom', id: 'c1', parentId: null, timestamp: '2026-12-21T00:00:01.000Z', customType: 'contract_progress', data: { reviewId: 'rv_bbbbbbbb-2222-4222-8222-222222222222' } }),
+    ].join('\n'), 'utf8');
+    vi.mocked(listPiSessions).mockResolvedValueOnce([{
+      id: metaOnlyId, path: metaOnlyFile, cwd: userChosenCwd, name: undefined,
+      firstMessage: '', created: new Date('2026-12-21T00:00:00.000Z'),
+      modified: new Date('2026-12-21T00:00:01.000Z'), messageCount: 1,
+    } as any]);
+    handlers = await registeredHandlers();
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, metaOnlyId))).rejects.toThrow('无权访问该会话');
+
+    // 7) 非合同 agent 磁盘孤儿会话（登录态、无 owner、用户自选工作区、无合同 metadata）仍可打开
+    const generalId = 'sess-general-orphan';
+    const generalFile = join(sessionsDir, `${generalId}.jsonl`);
+    await writeFile(generalFile, [
+      JSON.stringify({ type: 'session', version: 3, id: generalId, timestamp: '2026-12-21T00:00:00.000Z', cwd: userChosenCwd }),
+      JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-21T00:00:01.000Z', message: { role: 'user', content: '你好' } }),
+      JSON.stringify({ type: 'custom', id: 'c1', parentId: 'm1', timestamp: '2026-12-21T00:00:02.000Z', customType: 'workflow_state', data: { action: 'evaluation' } }),
+    ].join('\n'), 'utf8');
+    vi.mocked(listPiSessions).mockResolvedValueOnce([{
+      id: generalId, path: generalFile, cwd: userChosenCwd, name: undefined,
+      firstMessage: '你好', created: new Date('2026-12-21T00:00:00.000Z'),
+      modified: new Date('2026-12-21T00:00:02.000Z'), messageCount: 1,
+    } as any]);
+    handlers = await registeredHandlers();
+    const openedGeneral = await handlers.get('sparkii:openChatSession')!(null, generalId) as { entries: any[] };
+    expect(openedGeneral.entries.some((entry) => entry.type === 'message')).toBe(true);
   });
 
   it('R8-P0-2 privacy deletion stops the active task, extraction and Pi binding before memory cleanup', async () => {
