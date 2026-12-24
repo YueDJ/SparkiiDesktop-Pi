@@ -500,3 +500,35 @@ describe('evaluatePolicy', () => {
     })).toMatchObject({ decision: 'allow', ruleId: 'task-grant' });
   });
 });
+
+describe('P0b policy rules', () => {
+  const p0bGrant: TaskGrant = { taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', actorId: 'u1', unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: 'C:/ws', workspaceIdentity: 'ws', inputRoots: [], scratchRoot: 'C:/scratch', networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: 9_999_999_999_999 };
+  const baseAction = (over: Partial<SecurityAction>): SecurityAction => ({ id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'x', capability: 'connector.invoke', approvalClass: 'auto', resources: [], payload: {}, payloadHash: 'h', risk: 'read', reason: 'r', ...over });
+  const evalPolicy = (action: SecurityAction, over: Partial<PolicyInput> = {}) => evaluatePolicy({ action, grant: p0bGrant, profilePolicy: {}, platformReady: true, ...over });
+
+  it('allows connector reads and denies empty resources; human_required asks with session-tool except sessionMemoryExcluded', () => {
+    const read = baseAction({ resources: [{ kind: 'connector', value: 'knowledge.search', scope: 'external' }] });
+    expect(evalPolicy(read)).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    expect(evalPolicy(baseAction({ resources: [] }))).toMatchObject({ decision: 'deny', ruleId: 'platform.capability-not-granted' });
+    const write = baseAction({ toolName: 'tender.status', approvalClass: 'human_required', risk: 'write', resources: [{ kind: 'connector-target', value: 'connector-target:T-1', scope: 'plugin' }] });
+    expect(evalPolicy(write)).toMatchObject({ decision: 'ask', ruleId: 'platform.human-required', memoryEligible: 'session-tool' });
+    const exportAction = baseAction({ toolName: 'report.export', approvalClass: 'human_required', risk: 'write', sessionMemoryExcluded: true, resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }] });
+    expect(evalPolicy(exportAction)).toMatchObject({ decision: 'ask', ruleId: 'platform.human-required', memoryEligible: null });
+  });
+
+  it('allows trusted memory only with non-empty memory resources and high-risk asks without memory', () => {
+    const resource = [{ kind: 'memory' as const, value: 'memory', scope: 'external' as const }];
+    expect(evalPolicy(baseAction({ capability: 'memory.read', risk: 'read', resources: resource }))).toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+    expect(evalPolicy(baseAction({ capability: 'memory.write', risk: 'write', resources: resource }))).toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+    expect(evalPolicy(baseAction({ capability: 'memory.read', risk: 'read', resources: [] }))).toMatchObject({ decision: 'deny', ruleId: 'platform.capability-not-granted' });
+    expect(evalPolicy(baseAction({ capability: 'memory.write', toolName: 'memory_forget', approvalClass: 'human_required', risk: 'high-risk', resources: resource }))).toMatchObject({ decision: 'ask', ruleId: 'platform.high-risk-confirm', risk: 'high-risk', memoryEligible: null });
+  });
+
+  it('requireApproval tightens only allow rules and skips noopReason', () => {
+    const read = baseAction({ capability: 'fs.read', approvalClass: 'auto', risk: 'read', toolName: 'read', resources: [{ kind: 'path', value: 'C:/ws/a.txt', scope: 'workspace' }] });
+    expect(evalPolicy(read, { profilePolicy: { requireApproval: ['read'] } })).toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval', memoryEligible: null });
+    expect(evalPolicy(read)).toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
+    const noop = baseAction({ capability: 'memory.write', toolName: 'memory_forget', approvalClass: 'auto', risk: 'read', noopReason: 'memory-forget-empty', resources: [{ kind: 'memory', value: 'memory', scope: 'external' }] });
+    expect(evalPolicy(noop, { profilePolicy: { requireApproval: ['memory.write', 'memory_forget'] } })).toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+  });
+});

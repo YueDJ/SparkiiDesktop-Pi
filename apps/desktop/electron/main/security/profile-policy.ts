@@ -1,10 +1,8 @@
 import type { ApprovalPolicy } from '@sparkii/config';
-import type { CapabilityKind, PlatformProfilePolicy } from '@sparkii/approval';
+import { CAPABILITY_KINDS, type CapabilityKind, type PlatformProfilePolicy } from '@sparkii/approval';
 import type { NormalizedToolDescriptor } from './action-normalizer.js';
 
-const CAPABILITIES = new Set<CapabilityKind>([
-  'fs.read', 'fs.write', 'process.exec', 'net.connect', 'connector.invoke', 'task.delegate',
-]);
+const CAPABILITIES = new Set<CapabilityKind>(CAPABILITY_KINDS);
 
 export class ProfilePolicyError extends Error {
   constructor(message: string) {

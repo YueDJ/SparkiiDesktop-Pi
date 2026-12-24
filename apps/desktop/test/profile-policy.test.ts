@@ -71,3 +71,18 @@ describe('normalizeProfilePolicy', () => {
     }, DEFAULT_TOOL_DESCRIPTORS)).toThrow(/timeout/i);
   });
 });
+
+import { CAPABILITY_KINDS } from '@sparkii/approval';
+
+it('derives names from CAPABILITY_KINDS and accepts memory capabilities plus known global tools', () => {
+  expect(CAPABILITY_KINDS).toContain('memory.read');
+  expect(CAPABILITY_KINDS).toContain('memory.write');
+  const descriptors = [
+    { toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', risk: 'write', reason: 'x' },
+    { toolName: 'tender.status', capability: 'connector.invoke', approvalClass: 'human_required', risk: 'write', reason: 'x' },
+  ] as any;
+  const policy = normalizeProfilePolicy({ requireApproval: ['memory.read', 'memory.write', 'report.export', 'report.export'], timeoutMs: 300000 }, descriptors);
+  expect(policy.requireApproval).toEqual(['memory.read', 'memory.write', 'report.export']);
+  expect(() => normalizeProfilePolicy({ requireApproval: ['tender.undeclared'], timeoutMs: 300000 }, descriptors)).toThrow(ProfilePolicyError);
+  expect(() => normalizeProfilePolicy({ requireApproval: [], timeoutMs: 0 }, descriptors)).toThrow(ProfilePolicyError);
+});

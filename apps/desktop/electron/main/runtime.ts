@@ -47,8 +47,11 @@ import { loadAgentRuntimes, type AgentRuntime } from "./agent-registry.js";
 import type { KnowledgeBackendId } from "./knowledge-settings.js";
 import {
   DEFAULT_TOOL_DESCRIPTORS,
+  PLATFORM_CONNECTOR_DESCRIPTORS,
+  PLATFORM_MEMORY_DESCRIPTORS,
   createActionNormalizer,
   externalToolDescriptors,
+  mergeToolDescriptors,
   type ActionNormalizer,
 } from "./security/action-normalizer.js";
 import {
@@ -523,6 +526,21 @@ export async function assemble(opts: {
     // 三个具名谓词之一：托管（含无票的 expired/revoked）或已 superseded。
     return platform.legacyKeyBlocked();
   });
+  const memoryNormalizerCallbacks = {
+    resolveMemoryForgetTargets: (query: string) => {
+      const rt = runtimeRef.current;
+      return rt?.memory
+        ? rt.memory.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory')
+        : [];
+    },
+    redactMemoryPreview: (text: string) => runtimeRef.current?.audit.redactText(text) ?? audit.redactText(text),
+    containsValue: (value: unknown) => runtimeRef.current?.audit.containsValue(value) ?? audit.containsValue(value),
+    recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
+      try {
+        errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() });
+      } catch { /* best effort */ }
+    },
+  };
   let security: RuntimeSecurity | undefined;
   if (process.platform === 'win32') {
     const home = homedir();
@@ -578,10 +596,11 @@ export async function assemble(opts: {
       pathProbe,
       protectedRoots,
       actionNormalizer: createActionNormalizer({
-        descriptors: DEFAULT_TOOL_DESCRIPTORS,
+        descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS),
         protectedRoots,
         probe: pathProbe,
         trustedDirs: () => trustedDirs.paths(),
+        ...memoryNormalizerCallbacks,
       }),
       workspaceExecutor: createWorkspaceExecutor({
         probe: pathProbe,
@@ -607,6 +626,9 @@ export async function assemble(opts: {
       platformReadyFor: (action) =>
         action.capability === 'fs.read'
         || action.capability === 'fs.write'
+        || action.capability === 'connector.invoke'
+        || action.capability === 'memory.read'
+        || action.capability === 'memory.write'
         || (
           action.capability === 'process.exec'
           && hostShellReport.status === 'available'
@@ -649,16 +671,19 @@ export async function assemble(opts: {
   radarAttachments.scheduleIdleCleanup(() => agentDataSessions.currentDesktop(runtime.subject.userId));
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);
   wireRadarLifecycleTransport(runtime, runtime.externalServices);
-  const toolDescriptors = [
-    ...DEFAULT_TOOL_DESCRIPTORS,
-    ...externalToolDescriptors(runtime.externalServices.definitions()),
-  ];
+  const toolDescriptors = mergeToolDescriptors(
+    DEFAULT_TOOL_DESCRIPTORS,
+    PLATFORM_CONNECTOR_DESCRIPTORS,
+    PLATFORM_MEMORY_DESCRIPTORS,
+    externalToolDescriptors(runtime.externalServices.definitions()),
+  );
   if (security) {
     security.actionNormalizer = createActionNormalizer({
       descriptors: toolDescriptors,
       protectedRoots: security.protectedRoots,
       probe: security.pathProbe,
       trustedDirs: () => security!.trustedDirs.paths(),
+      ...memoryNormalizerCallbacks,
     });
   }
   for (const [id, pr] of profiles) {

@@ -52,10 +52,6 @@ function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
   const pathResources = action.resources.filter((resource) => resource.kind === 'path');
   const allPaths = action.resources.length > 0 && pathResources.length === action.resources.length;
 
-  // 注意：非路径/空资源的 fs.read auto 动作（例如待 Task 18 resourceArgs 契约
-  // 落地后的外部读工具）目前会落入末尾 deny platform.capability-not-granted；
-  // 由 Task 9/12/18 按统一 action 契约确认并补齐显式规则。
-
   if (action.capability === 'fs.read' && allPaths
     && pathResources.every((r) => ['workspace', 'input', 'scratch'].includes(r.scope))) {
     return { decision: 'allow', ruleId: 'workspace.read', reason: '目标属于当前任务的只读范围' };
@@ -105,13 +101,25 @@ function evaluateBase(action: SecurityAction, grant: TaskGrant): PolicyOutcome {
       memoryEligible: action.shellSafety?.sessionEligible === false ? null : 'session-shell',
     };
   }
+  if (action.capability === 'connector.invoke' && action.approvalClass === 'auto'
+    && action.resources.length > 0
+    && action.resources.every((r) => (r.kind === 'connector' || r.kind === 'connector-target') && (r.scope === 'external' || r.scope === 'plugin'))) {
+    const bound = boundNonPathGrant(grant, action);
+    if (bound) return bound;
+    return { decision: 'allow', ruleId: 'platform.connector-read', reason: '连接器/外部工具只读无需审批' };
+  }
+  if ((action.capability === 'memory.read' || action.capability === 'memory.write') && action.approvalClass === 'auto'
+    && action.resources.length > 0
+    && action.resources.every((r) => r.kind === 'memory' && r.scope === 'external')) {
+    return { decision: 'allow', ruleId: 'platform.trusted-memory', reason: '平台可信记忆读写无需审批' };
+  }
   if (action.approvalClass === 'human_required') {
     const nonPath = action.resources.every((resource) => resource.kind !== 'path');
     return {
       decision: 'ask',
       ruleId: 'platform.human-required',
       reason: '该动作只能人工审批',
-      memoryEligible: nonPath ? 'session-tool' : null,
+      memoryEligible: nonPath && action.sessionMemoryExcluded !== true ? 'session-tool' : null,
     };
   }
   const bound = boundNonPathGrant(grant, action);
@@ -165,6 +173,9 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
   if (!platformReady) {
     return { decision: 'deny', ruleId: 'platform.not-ready', reason: '平台无法证明所需的执行边界' };
   }
+  if (action.noopReason === 'memory-forget-empty') {
+    return { decision: 'allow', ruleId: 'platform.trusted-memory', reason: '未命中记忆，无需删除' };
+  }
 
   const highRiskResource = action.resources.find(
     (resource) => resource.highRiskReason !== undefined || resource.scope === 'high-risk',
@@ -198,6 +209,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
   let outcome = evaluateBase(action, grant);
   if (
     outcome.decision === 'allow'
+    && action.noopReason === undefined
     && matchesPolicyEntry(profilePolicy.requireApproval, action)
   ) {
     outcome = {
