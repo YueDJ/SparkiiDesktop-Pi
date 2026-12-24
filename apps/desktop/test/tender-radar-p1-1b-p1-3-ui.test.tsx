@@ -2311,12 +2311,16 @@ describe('P1-7 closeout — account/deleted flags, archived revision backfill, p
     });
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(screen.queryByTestId('radar-forbidden-card')).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
     expect(screen.getByTestId('tender-row-T-1')).toBeTruthy();
+    expect(screen.getByTestId('tender-row-T-1').getAttribute('data-archived')).toBeNull();
+    expect(screen.getByTestId('tender-row-T-1').getAttribute('data-removed')).toBeNull();
     expect(localActionCalls).not.toContain('radar.lifecycle.forbidden');
-    // New account can still open the same tender normally.
+    // New account can still open the same tender normally and its data stays intact.
     fireEvent.click(screen.getByTestId('tender-row-T-1'));
     await screen.findByTestId('claim-toggle');
     expect(screen.queryByText('当前账号无权查看团队商机')).toBeNull();
+    expect((screen.getByTestId('claim-toggle') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('account-changed drops stale old-account annotations GET success: no annotation cache write on the new account', async () => {

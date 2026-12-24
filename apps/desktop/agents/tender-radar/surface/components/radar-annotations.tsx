@@ -546,6 +546,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       const createdList = [created, ...latestAnnotationsRef.current.filter((entry) => entry.id !== created.id)];
       setAnnotations(createdList);
       await applyOwnWriteCache(item.id, createdList, created.revision);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       onTenderPatch(item.id, lifecycleFrom(created));
       setBody('');
       setDraftInfo(null);
@@ -602,6 +603,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       const updatedList = latestAnnotationsRef.current.map((entry) => entry.id === updated.id ? updated : entry);
       setAnnotations(updatedList);
       await applyOwnWriteCache(item.id, updatedList, updated.revision);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       onTenderPatch(item.id, lifecycleFrom(updated));
       setEditingId(null);
       setEditBody('');
@@ -659,6 +661,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
       const remaining = latestAnnotationsRef.current.filter((entry) => entry.id !== attempt.annotationId);
       setAnnotations(remaining);
       await applyOwnWriteCache(item.id, remaining, result.revision);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       onTenderPatch(item.id, lifecycleFrom(result));
       setFailed(null);
       setCard(null);
@@ -821,6 +824,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         .filter((tenderId) => JSON.stringify(currentNotes[tenderId] ?? []) !== JSON.stringify(workingNotes[tenderId] ?? []));
       onNotesChange(workingNotes);
       await persistNotesChanges(currentNotes, workingNotes, changedIds);
+      if (!mountedRef.current || itemIdRef.current !== item.id) return;
       let updatedList = latestAnnotationsRef.current;
       if (importedForCurrent.length > 0 && itemIdRef.current === item.id) {
         const byId = new Map(updatedList.map((entry) => [entry.id, entry]));
@@ -833,6 +837,7 @@ export function RadarAnnotations(props: RadarAnnotationsProps) {
         setListState({ tenderRevision: currentRevision, complete: true, fetchedAt: Date.now() });
         attemptedKeyRef.current = `${item.id}:${currentRevision}`;
         await saveCache(item.id, updatedList, true, currentRevision);
+        if (!mountedRef.current || itemIdRef.current !== item.id) return;
       }
       for (const revision of aggregateResult.tenderRevisions) onTenderPatch(revision.tenderId, { revision: revision.revision });
       const outcome = annotateImportResult(aggregateResult, localInvalid);

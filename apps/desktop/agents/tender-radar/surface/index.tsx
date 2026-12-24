@@ -2733,13 +2733,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     offline={offline}
     client={apiRef.current.client}
     store={storeRef.current}
-    onDraftChange={(itemId, draft) => setAnnotationDrafts((current) => {
-      const next = { ...current };
-      if (draft) next[itemId] = draft; else delete next[itemId];
-      return next;
-    })}
-    onNotesChange={setNotes}
-    onTenderPatch={patchTender}
+    onDraftChange={(itemId, draft) => {
+      if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
+        || annotationPanelScope.selectionEpoch !== selectionEpochRef.current) return;
+      setAnnotationDrafts((current) => {
+        const next = { ...current };
+        if (draft) next[itemId] = draft; else delete next[itemId];
+        return next;
+      });
+    }}
+    onNotesChange={(next) => {
+      if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
+        || annotationPanelScope.selectionEpoch !== selectionEpochRef.current) return;
+      setNotes(next);
+    }}
+    onTenderPatch={(tenderId, patch) => {
+      if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
+        || annotationPanelScope.selectionEpoch !== selectionEpochRef.current) return;
+      patchTender(tenderId, patch);
+    }}
     onWriteConflict={(reason, context) => {
       // Drop stale callbacks from an old account/selection: never archive or conflict-card the new account.
       if (annotationPanelScope.accountGen !== storeRef.current.accountGeneration()
