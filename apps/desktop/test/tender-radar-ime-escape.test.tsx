@@ -113,7 +113,7 @@ describe('我的补充 dialogs keep their draft when Escape ends a composition',
       actions={detailActions()}
       localContactAvailable={false}
     />);
-    fireEvent.click(screen.getByRole('tab', { name: '我的补充' }));
+    fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     const editor = screen.getByRole('textbox', { name: '我的补充' }) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: '等甲方确认预算，再决定投不投' } });

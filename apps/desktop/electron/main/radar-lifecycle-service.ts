@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { normalizeConflictCurrent } from '@sparkii/connectors';
 import { createRadarLifecycleDatabase, radarLifecycleSchemaVersion } from './radar-lifecycle-db.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
 
@@ -68,6 +69,14 @@ export interface RadarAnnotationCacheRow {
   canEdit: number;
   tenderRevision: number | null;
   fetchedAt: number;
+}
+
+export interface RadarAnnotationState {
+  accountKey: string;
+  tenderId: string;
+  tenderRevision: number | null;
+  fetchedAt: number;
+  complete: boolean;
 }
 
 export interface RadarCacheChangedEvent {
@@ -181,6 +190,7 @@ export class RadarLifecycleService {
       `).run(nextGeneration, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       return nextGeneration;
     });
@@ -474,6 +484,294 @@ export class RadarLifecycleService {
     `).all(accountKey) as RadarAnnotationCacheRow[];
   }
 
+  findAnnotation(accountKey: string, annotationId: string): RadarAnnotationCacheRow | undefined {
+    return this.database.prepare(`
+      SELECT account_key AS accountKey, tender_id AS tenderId, id, author_id AS authorId, author_name AS authorName,
+             body, created_at AS createdAt, updated_at AS updatedAt, edited_at AS editedAt, source,
+             can_edit AS canEdit, tender_revision AS tenderRevision, fetched_at AS fetchedAt
+      FROM radar_annotation_cache WHERE account_key = ? AND id = ?
+    `).get(accountKey, annotationId) as RadarAnnotationCacheRow | undefined;
+  }
+
+  getAnnotationState(accountKey: string, tenderId: string): RadarAnnotationState | undefined {
+    const row = this.database.prepare(`
+      SELECT account_key AS accountKey, tender_id AS tenderId, tender_revision AS tenderRevision, fetched_at AS fetchedAt
+      FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?
+    `).get(accountKey, tenderId) as Omit<RadarAnnotationState, 'complete'> | undefined;
+    if (!row) return undefined;
+    return { ...row, complete: row.tenderRevision !== null };
+  }
+
+  /**
+   * Replace one tender's cached annotation list (design §6.5): only a complete
+   * page loop writes a non-NULL `tender_revision`; truncated/partial loads keep
+   * `tender_revision = NULL` so nobody claims it is the full set.
+   */
+  replaceTenderAnnotations(
+    accountKey: string,
+    tenderId: string,
+    items: unknown[],
+    opts: { tenderRevision: number | null; complete: boolean },
+  ): RadarAnnotationState {
+    if (!Number.isSafeInteger(opts.tenderRevision ?? 0) || (opts.tenderRevision ?? 0) < 0) {
+      failure('INVALID_ARGS', 'invalid annotation tender revision');
+    }
+    if (items.length > 1000) failure('INVALID_ARGS', 'too many cached annotations');
+    const now = this.now();
+    const revision = opts.complete ? opts.tenderRevision : null;
+    const rows = items.flatMap((input) => {
+      const ann = object(input);
+      if (!ann || typeof ann.id !== 'string' || typeof ann.tenderId !== 'string' || typeof ann.body !== 'string') return [];
+      return [{
+        id: ann.id,
+        tenderId: ann.tenderId === tenderId ? ann.tenderId : tenderId,
+        authorId: typeof ann.authorId === 'string' ? ann.authorId : '',
+        authorName: typeof ann.authorName === 'string' ? ann.authorName : '',
+        body: ann.body,
+        createdAt: typeof ann.createdAt === 'string' ? ann.createdAt : '',
+        updatedAt: typeof ann.updatedAt === 'string' ? ann.updatedAt : '',
+        editedAt: typeof ann.editedAt === 'string' ? ann.editedAt : null,
+        source: ann.source === 'local' ? 'local' : 'platform',
+        canEdit: ann.canEdit === true ? 1 : 0,
+        tenderRevision: revision,
+      }];
+    });
+    const run = this.database.transaction(() => {
+      this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, tenderId);
+      const insert = this.database.prepare(`
+        INSERT INTO radar_annotation_cache(
+          account_key, tender_id, id, author_id, author_name, body, created_at, updated_at,
+          edited_at, source, can_edit, tender_revision, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const row of rows) {
+        insert.run(accountKey, tenderId, row.id, row.authorId, row.authorName, row.body, row.createdAt, row.updatedAt,
+          row.editedAt, row.source, row.canEdit, row.tenderRevision, now);
+      }
+      this.database.prepare(`
+        INSERT INTO radar_annotation_state(account_key, tender_id, tender_revision, fetched_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_key, tender_id) DO UPDATE SET tender_revision = excluded.tender_revision, fetched_at = excluded.fetched_at
+      `).run(accountKey, tenderId, revision, now);
+    });
+    run();
+    this.emitCacheChanged({ reason: 'annotation-cached', tenderId, ...(revision !== null ? { revision } : {}) });
+    return { accountKey, tenderId, tenderRevision: revision, fetchedAt: now, complete: revision !== null };
+  }
+
+  /** Write-success backfill for one annotation; keeps completeness in sync with the new parent revision. */
+  applyAnnotationWrite(
+    accountKey: string,
+    tenderId: string,
+    annotation: unknown,
+    parentRevision: number | null,
+  ): RadarAnnotationCacheRow | undefined {
+    const row = this.upsertAnnotation(accountKey, { ...object(annotation), tenderRevision: parentRevision });
+    if (parentRevision !== null) {
+      const state = this.getAnnotationState(accountKey, tenderId);
+      if (state?.complete) {
+        this.database.prepare(`
+          UPDATE radar_annotation_state SET tender_revision = ?, fetched_at = ? WHERE account_key = ? AND tender_id = ?
+        `).run(parentRevision, this.now(), accountKey, tenderId);
+      }
+    }
+    return row;
+  }
+
+  removeAnnotation(accountKey: string, annotationId: string): void {
+    const existing = this.findAnnotation(accountKey, annotationId);
+    if (!existing) return;
+    this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND id = ?').run(accountKey, annotationId);
+    this.emitCacheChanged({ reason: 'annotation-deleted', tenderId: existing.tenderId });
+  }
+
+  /**
+   * Import response backfill: per-tender `tenderRevisions` only (top-level revision is a hint),
+   * and cache imported annotation rows using the request body/sourceLocalId mapping.
+   */
+  applyAnnotationImport(
+    accountKey: string,
+    requestItems: Array<{ tenderId: string; sourceLocalId: string; body: string; createdAt: string }>,
+    result: {
+      importedItems: Array<{ sourceLocalId: string; tenderId: string; id: string }>;
+      skipped: Array<{ sourceLocalId: string; reason: string; existingId?: string }>;
+      tenderRevisions: Array<{ tenderId: string; revision: number }>;
+    },
+    lifecycle: Record<string, unknown> = {},
+  ): void {
+    const bySource = new Map(requestItems.map((item) => [item.sourceLocalId, item]));
+    const revisionByTender = new Map(result.tenderRevisions.map((entry) => [entry.tenderId, entry.revision]));
+    const run = this.database.transaction(() => {
+      for (const entry of result.importedItems) {
+        const source = bySource.get(entry.sourceLocalId);
+        if (!source) continue;
+        const revision = revisionByTender.get(entry.tenderId) ?? null;
+        this.upsertAnnotation(accountKey, {
+          id: entry.id,
+          tenderId: entry.tenderId,
+          authorId: '',
+          authorName: '',
+          body: source.body,
+          createdAt: source.createdAt,
+          updatedAt: source.createdAt,
+          editedAt: null,
+          source: 'local',
+          canEdit: true,
+          tenderRevision: revision,
+        });
+      }
+      const now = this.now();
+      for (const entry of result.tenderRevisions) {
+        this.applyTenderRevisionInTransaction(accountKey, entry.tenderId, entry.revision, lifecycle);
+        const state = this.getAnnotationState(accountKey, entry.tenderId);
+        if (state?.complete) {
+          this.database.prepare(`
+            UPDATE radar_annotation_state SET tender_revision = ?, fetched_at = ? WHERE account_key = ? AND tender_id = ?
+          `).run(entry.revision, now, accountKey, entry.tenderId);
+        }
+      }
+    });
+    run();
+    for (const entry of result.tenderRevisions) {
+      this.emitCacheChanged({ reason: 'annotation-imported', tenderId: entry.tenderId, revision: entry.revision });
+    }
+  }
+
+  /** Patch lifecycle fields from a write/import response onto an existing cached tender row. */
+  applyTenderWriteResponse(accountKey: string, tenderId: string, data: unknown): RadarTenderRow | undefined {
+    const payload = object(data);
+    if (!payload) return undefined;
+    const revision = intOrNull(payload.revision);
+    if (revision === null || revision < 0) return undefined;
+    const current = this.getTender(accountKey, tenderId);
+    if (!current) return undefined;
+    const base = object(current.payload) ?? {};
+    const merged: Record<string, unknown> = { ...base, id: tenderId, privacy: 'team', revision };
+    for (const key of ['contentVersion', 'attachmentsVersion'] as const) {
+      if (intOrNull(payload[key]) !== null) merged[key] = payload[key];
+    }
+    if (payload.archiveState === 'active' || payload.archiveState === 'archived') merged.archiveState = payload.archiveState;
+    if (payload.archivedAt === null || typeof payload.archivedAt === 'string') merged.archivedAt = payload.archivedAt;
+    if (payload.archiveReason === null || payload.archiveReason === 'deadline_passed' || payload.archiveReason === 'manual') merged.archiveReason = payload.archiveReason;
+    if (typeof payload.title === 'string') merged.title = payload.title;
+    if (typeof payload.updatedAt === 'string') merged.updatedAt = payload.updatedAt;
+    if (!Object.prototype.hasOwnProperty.call(merged, 'archiveState')) merged.archiveState = 'active';
+    return this.upsertTender(accountKey, merged, 'write');
+  }
+
+  applyConflictCurrent(accountKey: string, rawCurrent: unknown, code?: string): RadarTenderRow | undefined {
+    const current = normalizeConflictCurrent(rawCurrent);
+    if (!current) return undefined;
+    const currentDeleted = current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim() !== '';
+    const currentRow = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, current.id) as { revision: number; title: string } | undefined;
+    const existingRemoved = this.getRemoved(accountKey, current.id);
+    if (currentDeleted || code === 'TENDER_DELETED') {
+      const run = this.database.transaction(() => {
+        if (currentRow || existingRemoved) {
+          const revision = Math.max(current.revision, currentRow?.revision ?? 0, existingRemoved?.revision ?? 0);
+          this.database.prepare(`
+            INSERT INTO radar_tender_removed(account_key, id, reason, revision, last_title, removed_at, acknowledged)
+            VALUES (?, ?, 'deleted', ?, ?, ?, 0)
+            ON CONFLICT(account_key, id) DO UPDATE SET
+              reason = excluded.reason, revision = excluded.revision, last_title = excluded.last_title,
+              removed_at = excluded.removed_at, acknowledged = 0
+            WHERE excluded.revision >= radar_tender_removed.revision
+          `).run(accountKey, current.id, revision, currentRow?.title ?? existingRemoved?.lastTitle ?? null, this.now());
+        }
+        this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, current.id);
+        this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, current.id);
+        this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?').run(accountKey, current.id);
+      });
+      run();
+      this.emitCacheChanged({ reason: 'conflict-current', tenderId: current.id, revision: current.revision, ...(code ? { code } : {}) });
+      return undefined;
+    }
+    const existing = this.database.prepare('SELECT payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, current.id) as { payloadJson: string } | undefined;
+    if (!existing) return undefined;
+    let base: Record<string, unknown> = {};
+    try { base = object(JSON.parse(existing.payloadJson)) ?? {}; } catch { base = {}; }
+    const merged: Record<string, unknown> = {
+      ...base,
+      id: current.id,
+      privacy: 'team',
+      title: current.title,
+      updatedAt: current.updatedAt,
+      revision: current.revision,
+      contentVersion: current.contentVersion,
+      attachmentsVersion: current.attachmentsVersion,
+      archiveState: current.archiveState,
+      archivedAt: current.archivedAt,
+      archiveReason: current.archiveReason,
+    };
+    if (current.deadline !== null && current.deadline !== undefined) merged.deadline = current.deadline;
+    else delete merged.deadline;
+    const existingFollowUp = object(base.followUp) ?? {};
+    const claimedBy = current.claimedBy.trim();
+    merged.followUp = {
+      ...existingFollowUp,
+      status: current.followUpStatus,
+      updatedAt: current.updatedAt,
+      ...(claimedBy ? { ownerUserId: claimedBy } : {}),
+    };
+    if (!claimedBy) {
+      delete (merged.followUp as Record<string, unknown>).ownerUserId;
+      delete (merged.followUp as Record<string, unknown>).ownerName;
+    }
+    const row = this.upsertTender(accountKey, merged, 'conflict');
+    this.emitCacheChanged({ reason: 'conflict-current', tenderId: current.id, revision: current.revision, ...(code ? { code } : {}) });
+    return row;
+  }
+
+  private applyTenderRevisionInTransaction(
+    accountKey: string,
+    tenderId: string,
+    revision: number,
+    lifecycle: Record<string, unknown>,
+  ): void {
+    if (!Number.isSafeInteger(revision) || revision < 0) return;
+    const raw = this.database.prepare('SELECT payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?')
+      .get(accountKey, tenderId) as { payloadJson: string } | undefined;
+    if (!raw) return;
+    let base: Record<string, unknown> = {};
+    try { base = object(JSON.parse(raw.payloadJson)) ?? {}; } catch { base = {}; }
+    const merged: Record<string, unknown> = { ...base, id: tenderId, privacy: 'team', revision };
+    for (const key of ['contentVersion', 'attachmentsVersion'] as const) {
+      if (intOrNull(lifecycle[key]) !== null) merged[key] = lifecycle[key];
+    }
+    if (lifecycle.archiveState === 'active' || lifecycle.archiveState === 'archived') merged.archiveState = lifecycle.archiveState;
+    if (lifecycle.archivedAt === null || typeof lifecycle.archivedAt === 'string') merged.archivedAt = lifecycle.archivedAt;
+    if (lifecycle.archiveReason === null || lifecycle.archiveReason === 'deadline_passed' || lifecycle.archiveReason === 'manual') merged.archiveReason = lifecycle.archiveReason;
+    const cols = this.tenderColumns(merged);
+    if (cols.revision < (base.revision as number ?? 0)) return;
+    this.database.prepare(`
+      UPDATE radar_tender SET
+        revision = ?, detail_revision = NULL, content_version = ?, attachments_version = ?,
+        archive_state = ?, archived_at = ?, archive_reason = ?, title = ?, buyer = ?, deadline = ?,
+        updated_at = ?, payload_json = ?, fetched_at = ?
+      WHERE account_key = ? AND id = ? AND revision <= ?
+    `).run(
+      cols.revision, cols.contentVersion, cols.attachmentsVersion, cols.archiveState, cols.archivedAt, cols.archiveReason,
+      cols.title, cols.buyer, cols.deadline, cols.updatedAt, cols.payloadJson, this.now(), accountKey, tenderId, cols.revision,
+    );
+  }
+
+  /** Record per-tender revisions from import without touching other cached tenders. */
+  applyTenderRevisions(
+    accountKey: string,
+    tenderRevisions: Array<{ tenderId: string; revision: number }>,
+    lifecycle: Record<string, unknown> = {},
+  ): void {
+    const run = this.database.transaction(() => {
+      for (const entry of tenderRevisions) this.applyTenderRevisionInTransaction(accountKey, entry.tenderId, entry.revision, lifecycle);
+    });
+    run();
+    for (const entry of tenderRevisions) {
+      this.emitCacheChanged({ reason: 'tender-revision', tenderId: entry.tenderId, revision: entry.revision });
+    }
+  }
+
   // ── attachment index ──────────────────────────────────────────────────────
 
   upsertAttachmentIndex(accountKey: string, input: Omit<RadarAttachmentIndexRow, 'accountKey'> & { accountKey?: string }): RadarAttachmentIndexRow {
@@ -559,6 +857,7 @@ export class RadarLifecycleService {
     const run = this.database.transaction(() => {
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_sync_state WHERE account_key = ?').run(accountKey);
@@ -585,12 +884,34 @@ export class RadarLifecycleService {
       `).run(nextGeneration, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
       return nextGeneration;
     });
     const generation = run();
     this.emitCacheChanged({ reason: 'metadata-cleared' });
+    return generation;
+  }
+
+  private metadataCacheRowCount(accountKey: string): number {
+    const tables = ['radar_tender', 'radar_annotation_cache', 'radar_annotation_state', 'radar_tender_removed', 'radar_attachment_cache'] as const;
+    let total = 0;
+    for (const table of tables) {
+      const row = this.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ?`).get(accountKey) as { count: number };
+      total += row.count;
+    }
+    return total;
+  }
+
+  /** Idempotent read-403 metadata cleanup (design §3.5): never touches login token or user buckets. */
+  ensureMetadataCleared(accountKey: string, errorCode?: string, opts: { archiveState?: string; includeReject?: number } = {}): number {
+    const archiveState = opts.archiveState ?? 'all';
+    const includeReject = opts.includeReject ?? 0;
+    const state = this.getSyncState(accountKey, archiveState, includeReject);
+    const alreadyCleared = Boolean(state && state.rebuilding === 1 && state.syncToken === null && this.metadataCacheRowCount(accountKey) === 0);
+    const generation = alreadyCleared ? state!.generation : this.clearAccountMetadataCache(accountKey, { archiveState, includeReject });
+    if (errorCode) this.recordSyncError(accountKey, errorCode, { archiveState, includeReject });
     return generation;
   }
 

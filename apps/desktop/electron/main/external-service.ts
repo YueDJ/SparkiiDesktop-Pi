@@ -122,6 +122,8 @@ export interface ExternalServiceOptions {
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 雷达信封 error.code=ACCESS_DISABLED：部署关闭客户端接入，不是会话失效。 */
   onPlatformAccessDisabled?(): void;
+  /** Any `/v1` read GET 403 (FORBIDDEN/ACCESS_DISABLED): clear metadata cache/reset token, never clear login token. */
+  onReadForbidden?(input: { serviceId: string; status: number; code?: string; owner: string }): Promise<void> | void;
 }
 interface StoredConfig {
   mode: ConnectorMode | 'disabled'; baseUrl?: string; timeoutMs?: number;
@@ -653,12 +655,13 @@ export class ExternalServiceHub {
       redirect: 'error',
       signal,
     });
-    if (response.redirected || (response.status >= 300 && response.status < 400)) {
+    if (response.redirected || (response.status >= 300 && response.status < 400 && response.status !== 304)) {
       throw new ConnectorServiceError('REDIRECT_DENIED', 'external service redirects are not allowed');
     }
     const rawHeaders = Object.fromEntries(response.headers.entries());
     const safeHeaders = Object.fromEntries(Object.entries(rawHeaders).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())));
-    const data = await this.responseData(response, request.responseType);
+    // 304 has an empty body by contract: never parse it as JSON/bytes error payload.
+    const data = response.status === 304 ? null : await this.responseData(response, request.responseType);
     // 每个请求都记服务端生成的 X-Request-Id：一个 id 可同时对上 ragflow 与 radar 日志。
     // 只记状态、枚举码、origin，不落票/口令/响应正文。
     const requestId = header(safeHeaders, 'x-request-id') ?? headers['x-request-id'];
@@ -750,7 +753,8 @@ export class ExternalServiceHub {
         let result: HttpResult | undefined;
         let lastError: unknown;
         let refreshed = false;
-        const retryAllowed = request.method === 'GET' || Boolean(request.idempotencyKey);
+        // Design §3.7 N6: only GET retries at the transport layer; every write is exactly one HTTP attempt.
+        const retryAllowed = request.method === 'GET';
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
           if (controller.signal.aborted) throw abortError();
           try {
@@ -764,8 +768,12 @@ export class ExternalServiceHub {
             }
             // 雷达信封：error.code=ACCESS_DISABLED（整个 /v1/* 共用），与平台信封的 data.reason 互不映射。
             const headerRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
+            const readForbiddenExempt = request.path === '/v1/usage' || request.path === '/v1/me';
             if (usingPlatform && this.radarErrorCode(result) === 'ACCESS_DISABLED') {
               this.options.onPlatformAccessDisabled?.();
+              if (request.method === 'GET' && !readForbiddenExempt) {
+                try { await this.options.onReadForbidden?.({ serviceId, status: result.status, code: 'ACCESS_DISABLED', owner }); } catch { /* cleanup best effort */ }
+              }
               return requestError('PLATFORM_ACCESS_DISABLED', '该部署未开放客户端接入', { status: result.status, requestId: headerRequestId });
             }
             if (result.status === 401 && usingPlatform) {
@@ -779,6 +787,11 @@ export class ExternalServiceHub {
             }
             const retryAfter = retryAfterMs(header(result.headers, 'retry-after'));
             const retryable = result.status === 429 || result.status >= 500;
+            if (request.method === 'GET' && result.status === 403 && !readForbiddenExempt) {
+              const envelope = this.radarEnvelopeError(result);
+              const code = envelope?.code ?? 'FORBIDDEN';
+              try { await this.options.onReadForbidden?.({ serviceId, status: 403, code, owner }); } catch { /* cleanup best effort */ }
+            }
             if ((!retryable || !retryAllowed || attempt === MAX_RETRIES) && result.status < 400) break;
             const envelope = this.radarEnvelopeError(result);
             lastError = envelope

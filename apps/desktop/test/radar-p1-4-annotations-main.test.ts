@@ -1,0 +1,593 @@
+// @vitest-environment node
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AuditStore } from '@sparkii/approval';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TENDER_RADAR_SERVICE, TenderRadarClient } from '@sparkii/connectors';
+import type { ConnectorRequest, ConnectorRequestResult } from '../electron/preload/api-types.js';
+import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
+import { ExternalServiceHub } from '../electron/main/external-service.js';
+import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
+import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
+import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
+import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
+import { ConnectorTransport, type TenderRadarPlatformApi } from '../agents/tender-radar/surface/api-client.js';
+import type { Runtime } from '../electron/main/runtime.js';
+
+const bases: string[] = [];
+const services: RadarLifecycleService[] = [];
+const OWNER = 'session:session-1';
+const PRINCIPAL = { principalId: 'user-1', sessionId: 'session-1' };
+const API_BASE = 'https://radar.example';
+const FIXTURE_CREDENTIAL = 'fixture-credential-not-a-real-token';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const service of services.splice(0)) { try { service.close(); } catch { /* already closed */ } }
+  for (const base of bases.splice(0)) rmSync(base, { recursive: true, force: true });
+});
+
+function tempDir(prefix: string): string {
+  const base = mkdtempSync(join(tmpdir(), prefix));
+  bases.push(base);
+  return base;
+}
+
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+function fakeStorage() {
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (value: string) => Buffer.concat([Buffer.from('enc:'), Buffer.from(value).reverse()]),
+    decryptString: (value: Buffer) => Buffer.from(value.subarray(4)).reverse().toString('utf8'),
+  };
+}
+
+interface RecordedCall {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  headers: Headers;
+  body: unknown;
+  rawUrl: string;
+}
+
+type Handler = (call: RecordedCall, url: URL) => Response | Promise<Response> | undefined;
+
+function annotationFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'A1', tenderId: 'T1', authorId: 'u1', authorName: '张三', body: '原始批注',
+    visibility: 'team', createdAt: '2026-12-25T10:00:00+08:00', updatedAt: '2026-12-25T10:00:00+08:00',
+    editedAt: null, source: 'platform', canEdit: true,
+    ...overrides,
+  };
+}
+
+function tenderFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'T1', title: '测试商机', privacy: 'team', kind: 'announcement', buyer: '', region: '',
+    category: '直饮水', publishedAt: '2026-12-20T00:00:00+08:00', updatedAt: '2026-12-24T00:00:00+08:00',
+    version: 1, contentVersion: 1, attachmentsVersion: 1, revision: 5, archiveState: 'active',
+    archivedAt: null, archiveReason: null, sources: [], summary: '', hasDetail: false,
+    ...overrides,
+  };
+}
+
+function fullCurrent(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'T1', revision: 20, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active',
+    archivedAt: null, archiveReason: null, deadline: null, followUpStatus: 'following', claimedBy: 'u1',
+    title: '测试商机', updatedAt: '2026-12-25T12:00:00+08:00', deletedAt: null,
+    ...overrides,
+  };
+}
+
+function createFixture(initialHandler?: Handler) {
+  const base = tempDir('radar-p1-4-');
+  let handler: Handler = initialHandler ?? (() => undefined);
+  const calls: RecordedCall[] = [];
+  const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
+  const storage = fakeStorage();
+  const agentData = new AgentDataService({ dataDir: base, audit, safeStorage: storage });
+  const agentDataSessions = new AgentDataSessionRegistry();
+  agentDataSessions.register('session-1', 'user-1');
+  let resolution: { state: 'confirmed'; accountKey: string } | { state: 'local'; accountKey: 'local' } | { state: 'unconfirmed' } = { state: 'confirmed', accountKey: 'user-A' };
+  const platform = {
+    resolveAccount: () => resolution,
+    knowledgeConnection: () => null,
+  };
+  const lifecycle = new RadarLifecycleService({ dataDir: base, resolveAccount: () => resolution });
+  services.push(lifecycle);
+  const snapshots = new TenderRadarViewSnapshots();
+  const runtime = {
+    dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions,
+    chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle, radarSnapshots: snapshots,
+  } as unknown as Runtime;
+  const fetchImpl = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? 'GET';
+    const rawBody = init?.body;
+    let body: unknown = rawBody;
+    if (typeof rawBody === 'string') {
+      try { body = JSON.parse(rawBody); } catch { body = rawBody; }
+    }
+    const call: RecordedCall = { method, path: url.pathname, query: url.searchParams, headers: new Headers(init?.headers), body, rawUrl: url.toString() };
+    calls.push(call);
+    const custom = handler(call, url);
+    if (custom) return custom;
+    if (url.pathname === '/v1/me' && method === 'GET') {
+      return json({ userId: 'u1', displayName: '张三', tenantId: 't1', roles: ['admin'], permissions: [] });
+    }
+    if (url.pathname === '/v1/tenders/T1' && method === 'GET') return json(tenderFixture());
+    return json({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404);
+  }) as unknown as typeof fetch;
+  const hub = new ExternalServiceHub({
+    dataDir: base, audit, safeStorage: storage, fetchImpl,
+    onReadForbidden: ({ code }) => {
+      if (resolution.state !== 'unconfirmed') lifecycle.ensureMetadataCleared(resolution.accountKey, code ?? 'FORBIDDEN');
+    },
+  });
+  registerTenderRadarExternalService(hub, runtime);
+  return {
+    base, audit, agentData, agentDataSessions, lifecycle, runtime, platform, hub, calls, fetchImpl,
+    setHandler(next: Handler) { handler = next; },
+    setResolution(next: typeof resolution) { resolution = next; },
+    async ready() {
+      expect(await hub.saveConfig(OWNER, TENDER_RADAR_SERVICE, { mode: 'live', baseUrl: API_BASE, token: FIXTURE_CREDENTIAL })).toMatchObject({ ok: true });
+      calls.length = 0;
+    },
+  };
+}
+
+function chainClient(hub: ExternalServiceHub): { transport: ConnectorTransport; client: TenderRadarClient } {
+  const api: TenderRadarPlatformApi = {
+    connectorRequest: async (service: string, request: Record<string, unknown>): Promise<{ ok: true; status: number; headers: Record<string, string>; data: unknown; requestId?: string } | { ok: false; status?: number; error: { code?: string; status?: number; message: string; current?: unknown } }> => {
+      const result = await hub.request(OWNER, service, request as unknown as ConnectorRequest);
+      if (result.ok) return result;
+      return {
+        ok: false, status: result.error.status,
+        error: {
+          code: result.error.code, status: result.error.status, message: result.error.message,
+          ...(result.error.current === undefined ? {} : { current: result.error.current }),
+        },
+      };
+    },
+  };
+  const transport = new ConnectorTransport(api);
+  return { transport, client: new TenderRadarClient({ transport }) };
+}
+
+function seedTender(fixture: ReturnType<typeof createFixture>, accountKey = 'user-A', tender = tenderFixture()) {
+  fixture.lifecycle.ensureSyncState(accountKey);
+  fixture.lifecycle.upsertTenderFromList(accountKey, tender);
+}
+
+function tableCount(fixture: ReturnType<typeof createFixture>, table: string, accountKey = 'user-A'): number {
+  const row = fixture.lifecycle.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ?`).get(accountKey) as { count: number };
+  return row.count;
+}
+
+describe('P1-4 annotation actions, cache backfill and If-Match passthrough', () => {
+  it('client + main round trip: trimmed body, verbatim captured If-Match, unique key, annotation/parent backfill, import per-tender revisions only', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T1', revision: 5 }));
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T2', revision: 10, title: '二号商机' }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1', tenderId: 'T1' })], { tenderRevision: 5, complete: true });
+    const { client } = chainClient(fixture.hub);
+
+    fixture.setHandler((call) => {
+      if (call.method === 'POST' && call.path === '/v1/tenders/T1/annotations') {
+        expect(call.body).toEqual({ body: '发布正文', visibility: 'team' });
+        expect(call.headers.get('if-match')).toBe('W/"5"');
+        expect(call.headers.get('idempotency-key')).toBe('create-key');
+        return json({ ...annotationFixture({ id: 'A2', body: '发布正文' }), revision: 6, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null }, 201);
+      }
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A1') {
+        expect(call.body).toEqual({ body: '编辑后的正文' });
+        // Cache revision has moved to 6; the captured old revision W/"5" must not be replaced.
+        expect(call.headers.get('if-match')).toBe('W/"5"');
+        expect(call.headers.get('idempotency-key')).toBe('edit-key');
+        return json({ ...annotationFixture({ id: 'A1', body: '编辑后的正文', editedAt: '2026-12-25T11:00:00+08:00' }), revision: 7 });
+      }
+      if (call.method === 'DELETE' && call.path === '/v1/annotations/A1') {
+        expect(call.body).toBeUndefined();
+        expect(call.headers.get('if-match')).toBe('W/"5"');
+        return json({ id: 'A1', deletedAt: '2026-12-25T12:00:00+08:00', revision: 8 });
+      }
+      if (call.method === 'POST' && call.path === '/v1/annotations/import') {
+        expect(call.headers.get('idempotency-key')).toBe('import-key');
+        const body = call.body as { items: Array<Record<string, unknown>> };
+        expect(body.items.map((item) => Object.keys(item).sort())).toEqual([
+          ['body', 'createdAt', 'sourceLocalId', 'tenderId'],
+          ['body', 'createdAt', 'sourceLocalId', 'tenderId'],
+        ]);
+        expect(body.items.map((item) => item.body)).toEqual(['导入一', '导入二']);
+        return json({
+          imported: 2,
+          importedItems: [
+            { sourceLocalId: 'note-1', tenderId: 'T1', id: 'ann-i1' },
+            { sourceLocalId: 'note-2', tenderId: 'T2', id: 'ann-i2' },
+          ],
+          skipped: [],
+          tenderRevisions: [{ tenderId: 'T1', revision: 21 }, { tenderId: 'T2', revision: 31 }],
+          revision: 99,
+          contentVersion: 2, attachmentsVersion: 2, archiveState: 'active', archivedAt: null, archiveReason: null,
+        });
+      }
+      return undefined;
+    });
+
+    await client.createAnnotation('T1', { body: '  发布正文  ', visibility: 'team' }, { ifMatch: 'W/"5"', idempotencyKey: 'create-key' });
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).toBe(6);
+    expect(fixture.lifecycle.findAnnotation('user-A', 'A2')?.body).toBe('发布正文');
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: true, tenderRevision: 6 });
+
+    await client.updateAnnotation('A1', { body: '  编辑后的正文  ' }, { ifMatch: 'W/"5"', idempotencyKey: 'edit-key' });
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).toBe(7);
+    expect(fixture.lifecycle.findAnnotation('user-A', 'A1')?.body).toBe('编辑后的正文');
+
+    await client.deleteAnnotation('A1', { ifMatch: 'W/"5"', idempotencyKey: 'delete-key' });
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).toBe(8);
+    expect(fixture.lifecycle.findAnnotation('user-A', 'A1')).toBeUndefined();
+
+    await client.importAnnotations({
+      items: [
+        { tenderId: 'T1', sourceLocalId: 'note-1', body: '  导入一  ', createdAt: '2026-12-25T10:00:00+08:00' },
+        { tenderId: 'T2', sourceLocalId: 'note-2', body: '导入二', createdAt: '2026-12-25T10:00:00.000Z' },
+      ],
+    }, { idempotencyKey: 'import-key' });
+    // Per-tender revisions only; top-level revision=99 is never written to any row.
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).toBe(21);
+    expect(fixture.lifecycle.getTender('user-A', 'T2')?.revision).toBe(31);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).not.toBe(99);
+    expect(fixture.lifecycle.getTender('user-A', 'T2')?.revision).not.toBe(99);
+    expect(fixture.lifecycle.findAnnotation('user-A', 'ann-i1')?.body).toBe('导入一');
+    expect(fixture.lifecycle.findAnnotation('user-A', 'ann-i2')?.tenderId).toBe('T2');
+  });
+
+  it('missing If-Match header is forwarded as-is (server decides 428); cache-miss parent still forwards without local 404/428 fabrication', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.setHandler((call) => {
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A-missing') {
+        expect(call.headers.get('if-match')).toBeNull();
+        return json(annotationFixture({ id: 'A-missing', body: '好' }));
+      }
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A1') {
+        expect(call.headers.get('if-match')).toBeNull();
+        return json({ error: { code: 'PRECONDITION_REQUIRED', message: '缺少 If-Match 请求头' } }, 428);
+      }
+      return undefined;
+    });
+    // A-missing is not in radar_annotation_cache: main must not fabricate 404/409/428.
+    const unknownParent = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A-missing', action: 'annotation.update', json: { body: '好' },
+      idempotencyKey: 'k-no-parent',
+    });
+    expect(unknownParent).toMatchObject({ ok: true });
+
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T1', revision: 9 }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 9, complete: true });
+    fixture.calls.length = 0;
+    const missingHeader = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '好' },
+      idempotencyKey: 'k-missing-header',
+    });
+    expect(missingHeader).toMatchObject({ ok: false, error: { code: 'PRECONDITION_REQUIRED' } });
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')[0]!.headers.get('if-match')).toBeNull();
+  });
+});
+
+describe('P1-4 conflicts, 403 action scope and write no-retry', () => {
+  it('409/428 merges current, clears detail_revision, auto-refreshes detail at most once without If-None-Match, and never replays the write', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    fixture.lifecycle.ensureSyncState('user-A');
+    fixture.lifecycle.upsertTenderFromDetail('user-A', tenderFixture({ revision: 9 }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 9, complete: true });
+    expect(fixture.lifecycle.canUseDetail304('user-A', 'T1')).toBe(true);
+
+    let mode: 'conflict' | 'precondition' = 'conflict';
+    fixture.setHandler((call) => {
+      if (call.method === 'PATCH' && call.path === '/v1/annotations/A1') {
+        if (mode === 'conflict') {
+          return json({ error: { code: 'REVISION_CONFLICT', message: '商机已被更新', current: fullCurrent({ revision: 20 }) } }, 409);
+        }
+        return json({ error: { code: 'PRECONDITION_REQUIRED', message: '缺少 If-Match 请求头' } }, 428);
+      }
+      if (call.method === 'GET' && call.path === '/v1/tenders/T1') {
+        return json(tenderFixture({ revision: mode === 'conflict' ? 20 : 21 }));
+      }
+      return undefined;
+    });
+
+    const conflict = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '新版' },
+      headers: { 'If-Match': 'W/"9"' }, idempotencyKey: 'conflict-key',
+    });
+    expect(conflict).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    expect((conflict as Extract<ConnectorRequestResult, { ok: false }>).error.current).toMatchObject({ revision: 20 });
+    // Write exactly once; auto detail refresh at most once and never conditional.
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    const detailGets = fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1');
+    expect(detailGets).toHaveLength(1);
+    expect(detailGets[0]!.headers.get('if-none-match')).toBeNull();
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.revision).toBe(20);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.detailRevision).toBe(20);
+
+    fixture.calls.length = 0;
+    mode = 'precondition';
+    const precondition = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '新版' },
+      idempotencyKey: 'precondition-key',
+    });
+    expect(precondition).toMatchObject({ ok: false, error: { code: 'PRECONDITION_REQUIRED' } });
+    expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    expect(fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1')).toHaveLength(1);
+    expect(fixture.calls.filter((call) => call.method === 'PATCH').length).toBe(1);
+    expect(fixture.lifecycle.getTender('user-A', 'T1')?.detailRevision).toBe(21);
+  });
+
+  it('write 403 stays action-level (cache/syncToken untouched, no retry); write 500/429 is exactly one HTTP attempt', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-keep', { full: true });
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+
+    fixture.setHandler((call) => {
+      if (call.method === 'POST' && call.path === '/v1/tenders/T1/annotations') {
+        return json({ error: { code: 'FORBIDDEN', message: '当前账号无权修改这条批注' } }, 403);
+      }
+      return undefined;
+    });
+    const forbidden = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'forbid-key',
+    });
+    expect(forbidden).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    // Read-403 cleanup branch must NOT run for a write 403.
+    expect(tableCount(fixture, 'radar_tender')).toBe(1);
+    expect(tableCount(fixture, 'radar_annotation_cache')).toBe(1);
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBe('tok-keep');
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(1);
+    expect(fixture.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+
+    fixture.calls.length = 0;
+    fixture.setHandler(() => json({ error: { code: 'INTERNAL_ERROR', message: 'boom' } }, 500));
+    const failed = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'server-error-key',
+    });
+    expect(failed).toMatchObject({ ok: false });
+    expect(fixture.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+
+    fixture.calls.length = 0;
+    fixture.setHandler(() => json({ error: { code: 'RATE_LIMITED', message: 'slow down' } }, 429));
+    const limited = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'rate-key',
+    });
+    expect(limited).toMatchObject({ ok: false });
+    expect(fixture.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+});
+
+describe('P1-4 read 403 cleanup, cache completeness, pagination and drafts', () => {
+  it('GET annotations 403 clears metadata cache + sync token (keeps login state) while pagination cursor never writes syncToken; drafts survive cache rebuild', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-old', { full: true });
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.writeRemoved('user-A', { id: 'T1', reason: 'deleted', revision: 6 });
+    fixture.lifecycle.upsertAttachmentIndex('user-A', {
+      tenderId: 'T1', attachmentId: 'att1', attachmentsVersion: 1, path: 'radar-cache/accounts/user-A/attachments/T1/v1/att1.pdf',
+      name: 'a.pdf', contentType: 'application/pdf', sizeBytes: 10, downloadedAt: 1, lastAccessAt: 1, superseded: false, archivedOwner: false,
+    });
+    const saved = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.annotation.draft.save', {
+      tenderId: 'T1', draft: { body: '重建也要在', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5 },
+    });
+    expect(saved).toMatchObject({ ok: true });
+
+    fixture.setHandler((call) => {
+      if (call.method === 'GET' && call.path === '/v1/tenders/T1/annotations') {
+        return json({ error: { code: 'FORBIDDEN', message: '无权限' } }, 403);
+      }
+      return undefined;
+    });
+    const denied = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'GET', path: '/v1/tenders/T1/annotations', query: { limit: 100, cursor: 'c2' },
+    });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    const getCall = fixture.calls.find((call) => call.path === '/v1/tenders/T1/annotations');
+    expect(getCall?.query.get('limit')).toBe('100');
+    expect(getCall?.query.get('cursor')).toBe('c2');
+    expect(tableCount(fixture, 'radar_tender')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_cache')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
+    expect(tableCount(fixture, 'radar_tender_removed')).toBe(0);
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(0);
+    const state = fixture.lifecycle.getSyncState('user-A');
+    expect(state?.syncToken).toBeNull();
+    expect(state?.rebuilding).toBe(1);
+    expect(state?.lastErrorCode).toBe('FORBIDDEN');
+    // Account identity / login route is untouched by a read 403.
+    expect(fixture.platform.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    const loaded = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
+    expect((loaded as { data: { annotationDrafts: Record<string, { body: string }> } }).data.annotationDrafts.T1?.body).toBe('重建也要在');
+
+    // Cache rebuild (beginFullSync) must not touch personal drafts either.
+    fixture.lifecycle.beginFullSync('user-A');
+    const afterRebuild = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
+    expect((afterRebuild as { data: { annotationDrafts: Record<string, { body: string }> } }).data.annotationDrafts.T1?.body).toBe('重建也要在');
+
+    // Pagination GET on annotations never writes syncToken.
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-stay', { full: true });
+    fixture.setHandler((call) => call.method === 'GET' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ items: [annotationFixture({ id: 'A-page' })], page: { hasMore: false } })
+      : undefined);
+    const listed = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'GET', path: '/v1/tenders/T1/annotations', query: { limit: 100, cursor: 'next-page' },
+    });
+    expect(listed).toMatchObject({ ok: true });
+    expect(fixture.lifecycle.getSyncState('user-A')?.syncToken).toBe('tok-stay');
+  });
+
+  it('cache completeness: complete load stores tender_revision, truncated/partial load leaves tender_revision NULL; empty complete list still records state', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    const service = fixture.lifecycle;
+    expect(service.replaceTenderAnnotations('user-A', 'T1', [], { tenderRevision: 5, complete: true }))
+      .toMatchObject({ complete: true, tenderRevision: 5 });
+    expect(service.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: true, tenderRevision: 5 });
+    expect(service.listAnnotations('user-A', 'T1')).toEqual([]);
+
+    const partial = service.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: false });
+    expect(partial).toMatchObject({ complete: false, tenderRevision: null });
+    expect(service.listAnnotations('user-A', 'T1')[0]?.tenderRevision).toBeNull();
+    expect(service.getAnnotationState('user-A', 'T1')).toMatchObject({ complete: false, tenderRevision: null });
+
+    const complete = service.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 6, complete: true });
+    expect(complete).toMatchObject({ complete: true, tenderRevision: 6 });
+    expect(service.listAnnotations('user-A', 'T1')[0]?.tenderRevision).toBe(6);
+
+    // Local action round-trip exposes state + items without leaking account_key.
+    const read = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.annotation.cache.get', { tenderId: 'T1' });
+    expect(read).toMatchObject({ ok: true, data: { state: { complete: true, tenderRevision: 6 } } });
+    expect(JSON.stringify(read)).not.toContain('accountKey');
+  });
+});
+
+describe('P1-4 drafts, limits, migration copy and old-server capability gating', () => {
+  it('draft save/load/delete, trim boundary, 20k emoji, privacy/illegal rejection keeps old value, 1000 cap', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    const save = (tenderId: unknown, draft: unknown) => fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.annotation.draft.save', { tenderId, draft });
+    const loadDrafts = async () => {
+      const loaded = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.load', {});
+      return (loaded as { data: { annotationDrafts: Record<string, Record<string, unknown>> } }).data.annotationDrafts;
+    };
+
+    const emoji = '😀'.repeat(20_000);
+    expect(await save('T1', { body: `  ${emoji}  `, updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5, annotationId: 'A1' })).toMatchObject({ ok: true });
+    let drafts = await loadDrafts();
+    expect(drafts.T1).toEqual({ annotationId: 'A1', body: emoji, updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5 });
+    // Illegal/contact drafts are rejected without changing the previous value.
+    expect(await save('T1', { body: '电话 13800138000', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5 }))
+      .toMatchObject({ ok: false, error: { code: 'CONTACT_DATA_DENIED' } });
+    expect(drafts.T1?.body).toBe(emoji);
+    expect(await save('T1', { body: '😀'.repeat(20_001), updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(await save('T1', { body: 'ok', updatedAt: 'not-a-date', baseRevision: 5 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(await save('T1', { body: 'ok', updatedAt: '2026-12-25T10:00:00Z', baseRevision: -1 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(await save('../bad', { body: 'ok', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    drafts = await loadDrafts();
+    expect(drafts.T1?.body).toBe(emoji);
+    // Whitespace-only save deletes the draft key (trim-first semantics).
+    expect(await save('T1', { body: '   ', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 5 })).toMatchObject({ ok: true });
+    expect(await loadDrafts()).toEqual({});
+    // Publish success path deletes draft.
+    expect(await save('T2', { body: '发布前草稿', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 1 })).toMatchObject({ ok: true });
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'radar.annotation.draft.delete', { tenderId: 'T2' })).toMatchObject({ ok: true });
+    expect(await loadDrafts()).toEqual({});
+
+    // 1000-draft cap rejects a new key and keeps previous drafts.
+    const full: Record<string, unknown> = {};
+    for (let index = 0; index < 1000; index += 1) {
+      full[`T-${index}`] = { body: `草稿${index}`, updatedAt: '2026-12-25T10:00:00Z', baseRevision: 0 };
+    }
+    await fixture.agentData.write('tender-radar', 'personal/accounts/user-A/store.json', JSON.stringify({ manual: [], overlays: {}, annotationDrafts: full }), PRINCIPAL);
+    expect(await save('T-overflow', { body: '溢出', updatedAt: '2026-12-25T10:00:00Z', baseRevision: 0 }))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    const kept = await loadDrafts();
+    expect(Object.keys(kept)).toHaveLength(1000);
+    expect(kept['T-overflow']).toBeUndefined();
+  });
+
+  it('migration copy copies old-bucket data to the account bucket only (no import request) and localOnly leaves old bucket untouched', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    const oldStore = {
+      manual: [{
+        kind: 'private', id: 'M1', title: '本机商机', region: '深圳', category: '直饮水',
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', attachments: [], timeline: [],
+      }],
+      shared: [],
+      overlays: { T1: [{ id: 'note-1', tenderId: 'T1', text: '本机批注', createdAt: '2026-12-24T10:00:00Z', basedOn: 0 }] },
+      isolatedSessions: [],
+      annotationDrafts: { T1: { body: '本机草稿', updatedAt: '2026-12-24T10:00:00Z', baseRevision: 1 } },
+      privacy: { privateModelAllowed: false, personalContextAllowed: false },
+      privacyRevision: 2,
+      privacyState: 'active',
+    };
+    const oldPath = join(fixture.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json');
+    await fixture.agentData.write('tender-radar', 'personal/store.json', JSON.stringify(oldStore), PRINCIPAL);
+    const oldBytes = readFileSync(oldPath, 'utf8');
+    const status = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.status', {});
+    expect(status).toMatchObject({ ok: true, data: { needed: true, counts: { notes: 1, manual: 1, drafts: 1 } } });
+    const copied = await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.copy', {});
+    expect(copied).toMatchObject({ ok: true });
+    // Copy is local-only: zero HTTP requests (no annotation import sent).
+    expect(fixture.calls).toHaveLength(0);
+    expect(readFileSync(oldPath, 'utf8')).toBe(oldBytes);
+    const accountPath = join(fixture.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'accounts', 'user-A', 'store.json');
+    const account = JSON.parse(readFileSync(accountPath, 'utf8')) as Record<string, unknown>;
+    expect(Object.keys(account).sort()).toEqual(['annotationDrafts', 'manual', 'overlays']);
+    expect((account.annotationDrafts as Record<string, { body: string }>).T1?.body).toBe('本机草稿');
+    expect(await fixture.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.status', {}))
+      .toMatchObject({ ok: true, data: { needed: false } });
+
+    // Local-only on another fresh account bucket keeps old data untouched and writes no account file.
+    const fixture2 = createFixture();
+    await fixture2.ready();
+    await fixture2.agentData.write('tender-radar', 'personal/store.json', JSON.stringify(oldStore), PRINCIPAL);
+    const oldBytes2 = readFileSync(join(fixture2.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json'), 'utf8');
+    const localOnly = await fixture2.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.local_only', {});
+    expect(localOnly, JSON.stringify(localOnly)).toMatchObject({ ok: true });
+    expect(readFileSync(join(fixture2.base, 'agent-data', 'tender-radar', 'user-1', 'personal', 'store.json'), 'utf8')).toBe(oldBytes2);
+    expect(await fixture2.hub.invokeLocalAction(OWNER, 'tender-radar', 'personal.migration.status', {}))
+      .toMatchObject({ ok: true, data: { needed: false } });
+  });
+
+  it('old-server/per-bit capabilities gate annotation writes with zero HTTP requests (annotations=false / writeIdempotency=false)', async () => {
+    const fixture = createFixture();
+    await fixture.ready();
+    const probe = new RadarCapabilityProbe({ fetchImpl: vi.fn(async () => json({
+      userId: 'u1', displayName: '张三', tenantId: 't1', roles: ['sales'],
+      capabilities: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true },
+    })) as unknown as typeof fetch });
+    fixture.runtime.radarCapabilities = probe;
+    await probe.probe({ accountKey: 'user-A', baseUrl: API_BASE, token: FIXTURE_CREDENTIAL });
+    fixture.fetchImpl.mockClear();
+    const blocked = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'cap-key',
+    });
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    expect(fixture.fetchImpl).not.toHaveBeenCalled();
+
+    const probe2 = new RadarCapabilityProbe({ fetchImpl: vi.fn(async () => json({
+      userId: 'u1', displayName: '张三', tenantId: 't1', roles: ['sales'],
+      capabilities: { lifecycle: true, delta: true, annotations: true, writeIdempotency: false },
+    })) as unknown as typeof fetch });
+    fixture.runtime.radarCapabilities = probe2;
+    await probe2.probe({ accountKey: 'user-A', baseUrl: API_BASE, token: FIXTURE_CREDENTIAL });
+    fixture.fetchImpl.mockClear();
+    const noKey = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T1/annotations', action: 'annotation.create',
+      json: { body: '批注', visibility: 'team' }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'cap-key-2',
+    });
+    expect(noKey).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    expect(fixture.fetchImpl).not.toHaveBeenCalled();
+  });
+});

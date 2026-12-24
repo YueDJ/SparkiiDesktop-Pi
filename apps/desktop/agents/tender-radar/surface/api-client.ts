@@ -170,6 +170,9 @@ export class ConnectorTransport implements TenderRadarTransport {
         : request.path === '/v1/uploads' ? 'attachment.upload'
         : request.path === '/v1/opportunities' ? 'opportunity.share'
         : request.path === '/v1/config/tenant' ? 'tenant.update'
+        : /^\/v1\/tenders\/[^/]+\/annotations$/.test(request.path) ? 'annotation.create'
+        : request.path === '/v1/annotations/import' ? 'annotation.import'
+        : /^\/v1\/annotations\/[^/]+$/.test(request.path) ? (request.method === 'DELETE' ? 'annotation.delete' : 'annotation.update')
         : /^\/v1\/tenders\/[^/]+\/analyses$/.test(request.path) ? 'analysis.create'
         : /^\/v1\/tenders\/[^/]+\/claim$/.test(request.path) ? (request.method === 'DELETE' ? 'tender.release' : 'tender.claim')
         : /^\/v1\/tenders\/[^/]+\/status$/.test(request.path) ? 'tender.status'

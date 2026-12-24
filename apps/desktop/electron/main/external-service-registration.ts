@@ -7,6 +7,7 @@ import { ExternalServiceHub, type ExternalServiceDefinition } from './external-s
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
 import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
+import { handleTenderRadarAnnotationAction } from './tender-radar-annotations.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
 import { sanitizeFileName } from '../../shared/safe-filename.js';
@@ -240,6 +241,10 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
  * 审计的机器键仍然是原始 action id。
  */
 export const WRITE_ACTION_LABELS: Record<string, string> = {
+  'annotation.create': '发布团队批注',
+  'annotation.update': '编辑团队批注',
+  'annotation.delete': '删除团队批注',
+  'annotation.import': '导入本机批注到团队',
   'analysis.create': '生成团队详评',
   'analysis.cancel': '取消团队详评',
   'analysis.export': '导出团队简报',
@@ -252,12 +257,16 @@ export const WRITE_ACTION_LABELS: Record<string, string> = {
   'tenant.update': '更新租户配置',
 };
 
-export function tenderRadarRendererAction(): NonNullable<ExternalServiceDefinition['rendererAction']> {
+export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalServiceDefinition['rendererAction']> {
   const denied = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
   const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const exactKeys = (value: Record<string, unknown>, allowed: string[]): boolean => Object.keys(value).every((key) => allowed.includes(key));
   return async ({ action, request, transport, validateTarget }) => {
     const fail = (code: string, message: string) => denied(code, message);
+    if (action.startsWith('annotation.')) {
+      const annotationResult = await handleTenderRadarAnnotationAction({ rt, action, request, transport });
+      if (annotationResult) return annotationResult;
+    }
     const verifyAnalysis = async (analysisId: string, cancelling = false): Promise<{ ok: true; targetTenderId: string } | { ok: false; result: ReturnType<typeof fail> }> => {
       const verified = await transport({ method: 'GET', path: `/v1/analyses/${encodeURIComponent(analysisId)}` });
       if (!verified.ok) return { ok: false, result: fail(verified.error.code, 'analysis verification failed') };
@@ -515,15 +524,15 @@ export function registerTenderRadarExternalService(hub: ExternalServiceHub, rt: 
     ...(localExecutor ? { localExecutor } : {}),
     ...(rt.agentData && rt.agentDataSessions ? { localAction: createTenderRadarLocalActions(rt, snapshots), quietLocalActions: ['view.snapshot', 'view.clear'] } : {}),
     remoteExecutor: tenderRadarRemoteExecutor(rt),
-    rendererAction: tenderRadarRendererAction(),
+    rendererAction: tenderRadarRendererAction(rt),
     configRole: 'admin',
     targetArgument: 'targetTenderId',
     contextFiles: tenderRadarContextFiles(),
     mockTransport: (request) => {
-      if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
         return Promise.resolve({ status: 405, headers: {}, data: { code: 'VALIDATION_ERROR', message: 'unsupported method' } });
       }
-      return mock.request({ ...request, method: request.method as 'GET' | 'POST' | 'PUT' | 'DELETE' });
+      return mock.request({ ...request, method: request.method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' });
     },
     mockSubscribe: (request) => mock.subscribe({ method: 'GET', ...request }),
     subscriptionComplete: (_request, event) => {

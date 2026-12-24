@@ -32,6 +32,17 @@ export function assembleExternalServices(
     // 112 / 401 的动作顺序由 platform-session 负责；这里只报告。
     onPlatformAuthFailure: () => { void rt.platform.handleAuthFailure('expired'); },
     onPlatformAccessDisabled: () => { rt.platform.noteAccessDisabled(); },
+    /** Any `/v1` read GET 403: clear metadata cache + attachment index/bytes + reset sync token (never login token). */
+    onReadForbidden: async ({ code }) => {
+      const resolved = rt.platform?.resolveAccount?.();
+      if (!resolved || resolved.state === 'unconfirmed') return;
+      rt.radarLifecycle?.ensureMetadataCleared(resolved.accountKey, code ?? 'FORBIDDEN');
+      const principal = rt.agentDataSessions?.currentDesktop(rt.subject.userId);
+      if (principal && rt.radarAttachments) {
+        await rt.radarAttachments.clearAccountAttachments(resolved.accountKey, principal).catch(() => undefined);
+        if (resolved.state === 'local') await rt.radarAttachments.clearLegacyPaths(principal).catch(() => undefined);
+      }
+    },
   });
   for (const plugin of externalServicePlugins) {
     if (rt.agents.has(plugin.agentId)) plugin.register(hub, rt);

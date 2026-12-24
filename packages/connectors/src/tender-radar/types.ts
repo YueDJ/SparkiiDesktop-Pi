@@ -17,7 +17,7 @@ export interface TenderRadarWriteOptions extends TenderRadarRequestOptions {
  * `idempotencyKey` must be sent as the `Idempotency-Key` header by the transport.
  */
 export interface TenderRadarTransportRequest {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
   query?: Readonly<Record<string, string | number | boolean | undefined>>;
   json?: unknown;
@@ -875,6 +875,14 @@ export interface AnnotationDeleteResult {
   id: string;
   deletedAt: string;
 }
+
+/** Write responses carry the same 6-field lifecycle echo as tender writes (contract §3.0-4). */
+export type AnnotationLifecycleEcho = Pick<
+  Tender, 'revision' | 'contentVersion' | 'attachmentsVersion' | 'archiveState' | 'archivedAt' | 'archiveReason'
+>;
+
+export type AnnotationWriteResult = Annotation & AnnotationLifecycleEcho;
+export type AnnotationDeleteWriteResult = AnnotationDeleteResult & AnnotationLifecycleEcho;
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const IF_MATCH_RE = /^W\/"[1-9]\d*"$/;
