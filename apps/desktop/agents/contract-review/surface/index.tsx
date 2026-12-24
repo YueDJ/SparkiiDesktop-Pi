@@ -312,7 +312,37 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
     }
   }, [configLoaded, recentLoading, recent, session, api, sessionId, view]);
 
-  // ── 进行中审核进度轮询 + 进度事件 ────────────────────────────────────
+  // ── 进行中审核进度事件（挂载即订阅，避免切页/启动后漏事件）────────────
+  useEffect(() => {
+    const offs: Array<() => void> = [];
+    for (const eventName of PROGRESS_EVENTS) {
+      try {
+        const off = api.on?.(eventName, (payload) => {
+          if (!mountedRef.current) return;
+          const current = activeRef.current;
+          if (!current) return;
+          const rec = payload && typeof payload === 'object' ? (payload as any) : {};
+          const pid = rec.reviewId ?? rec.progress?.reviewId;
+          if (typeof pid === 'string' && pid && pid !== current.reviewId) return;
+          const progressCandidate = rec.progress ?? rec;
+          const loaded = normalizeLoadedReview({ progress: progressCandidate, reviewId: current.reviewId }, current.reviewId);
+          if (!loaded.progress) return;
+          setActiveProgress((prev) => {
+            if (!prev || prev.reviewId !== current.reviewId) return prev;
+            return { ...prev, progress: loaded.progress, status: loaded.progress?.status ?? prev.status };
+          });
+        });
+        if (typeof off === 'function') offs.push(off);
+      } catch { /* noop */ }
+    }
+    return () => {
+      for (const off of offs) {
+        try { off(); } catch { /* noop */ }
+      }
+    };
+  }, [api]);
+
+  // ── 进行中审核进度轮询（事件为主，1.5s 轮询兜底/跨页恢复）────────────
   const runningReviewId = activeProgress?.status === 'running' ? activeProgress.reviewId : null;
   useEffect(() => {
     const getReview = api.contractGetReview;
@@ -348,31 +378,9 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       }
     };
     const interval = setInterval(() => { void tick(); }, 1500);
-    const offs: Array<() => void> = [];
-    for (const eventName of PROGRESS_EVENTS) {
-      try {
-        const off = api.on?.(eventName, (payload) => {
-          if (!mountedRef.current) return;
-          const rec = payload && typeof payload === 'object' ? (payload as any) : {};
-          const pid = rec.reviewId ?? rec.progress?.reviewId;
-          if (typeof pid === 'string' && pid && pid !== runningReviewId) return;
-          const progressCandidate = rec.progress ?? rec;
-          const loaded = normalizeLoadedReview({ progress: progressCandidate, reviewId: runningReviewId }, runningReviewId);
-          if (!loaded.progress) return;
-          setActiveProgress((prev) => {
-            if (!prev || prev.reviewId !== runningReviewId) return prev;
-            return { ...prev, progress: loaded.progress, status: loaded.progress?.status ?? prev.status };
-          });
-        });
-        if (typeof off === 'function') offs.push(off);
-      } catch { /* noop */ }
-    }
     return () => {
       cancelled = true;
       clearInterval(interval);
-      for (const off of offs) {
-        try { off(); } catch { /* noop */ }
-      }
     };
   }, [runningReviewId, api, sessionId, view, loadedReview?.reviewId]);
 

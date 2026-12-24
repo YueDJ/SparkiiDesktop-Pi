@@ -300,7 +300,7 @@
 .cr-num { font-variant-numeric: tabular-nums; font-size: var(--font-size-xs); color: var(--color-textMuted); }
 
 /* 标签 / chip */
-.cr-tag { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 7px; border-radius: 6px; background: var(--color-surfaceMuted); color: var(--color-textSecondary); font-size: var(--font-size-xs); font-weight: 550; white-space: nowrap; }
+.cr-tag { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 7px; border-radius: var(--radius-control); background: var(--color-surfaceMuted); color: var(--color-textSecondary); font-size: var(--font-size-xs); font-weight: 550; white-space: nowrap; }
 .cr-tag--risk { background: var(--color-riskBg); color: var(--color-riskInk); }
 .cr-tag--warn { background: var(--color-warnBg); color: var(--color-warnInk); }
 .cr-tag--accent { background: var(--color-primaryBg); color: var(--color-primaryInk); }
@@ -459,7 +459,7 @@
 .cr-dbody { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 .cr-dsec { margin-bottom: 2px; }
 .cr-dlabel { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; font-size: var(--font-size-xs); font-weight: 600; color: var(--color-textMuted); }
-.cr-dquote { padding: 6px 8px; border-left: 2px solid var(--color-riskBorder); border-radius: 0 6px 6px 0; background: var(--color-surfaceSubtle); font-size: var(--font-size-xs); line-height: 1.55; color: var(--color-textSecondary); overflow-wrap: anywhere; }
+.cr-dquote { padding: 6px 8px; border-left: 2px solid var(--color-riskBorder); border-radius: 0 8px 8px 0; background: var(--color-surfaceSubtle); font-size: var(--font-size-xs); line-height: 1.55; color: var(--color-textSecondary); overflow-wrap: anywhere; }
 .cr-dquote b { color: var(--color-textSecondary); font-weight: 600; }
 .cr-dtext { font-size: var(--font-size-xs); line-height: 1.55; color: var(--color-textSecondary); overflow-wrap: anywhere; }
 .cr-edit-wrap { border-radius: var(--radius-control); }
@@ -472,7 +472,7 @@
 .cr-basis { display: flex; flex-direction: column; gap: 3px; }
 .cr-basis-row { display: flex; align-items: flex-start; gap: 5px; font-size: var(--font-size-xs); line-height: 1.45; color: var(--color-textSecondary); overflow-wrap: anywhere; }
 .cr-basis-row small { color: var(--color-textMuted); }
-.cr-bkind { flex: none; min-height: 18px; padding: 0 5px; border-radius: 5px; background: var(--color-surfaceMuted); color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 18px; }
+.cr-bkind { flex: none; min-height: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--color-surfaceMuted); color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 18px; }
 .cr-dtier { display: flex; align-items: center; gap: 6px; font-size: var(--font-size-xs); color: var(--color-textMuted); }
 .cr-dtier b { color: var(--color-text); font-weight: 600; }
 .cr-dacts { flex: none; display: flex; flex-direction: column; gap: 5px; padding: 8px 12px; border-top: 1px solid var(--color-border); background: var(--color-surface); }
@@ -521,8 +521,8 @@
 .cr-kblist { display: flex; flex-direction: column; }
 .cr-kbrow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--color-border); font-size: var(--font-size-sm); }
 .cr-kbrow:last-child { border-bottom: 0; }
-.cr-kbrow--warn { margin: 5px 0 0; padding: 6px 8px; border: 1px solid var(--color-warnBorder); border-radius: 6px; background: var(--color-warnBg); color: var(--color-warnInk); flex-wrap: wrap; }
-.cr-kb-glyph { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surfaceSubtle); color: var(--color-textSecondary); font-size: var(--font-size-xs); }
+.cr-kbrow--warn { margin: 5px 0 0; padding: 6px 8px; border: 1px solid var(--color-warnBorder); border-radius: var(--radius-control); background: var(--color-warnBg); color: var(--color-warnInk); flex-wrap: wrap; }
+.cr-kb-glyph { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surfaceSubtle); color: var(--color-textSecondary); font-size: var(--font-size-xs); }
 .cr-kb-name { font-weight: 550; color: var(--color-text); }
 .cr-kb-count { color: var(--color-textMuted); font-size: var(--font-size-xs); }
 .cr-kb-status { margin-left: auto; font-size: var(--font-size-xs); white-space: nowrap; }
