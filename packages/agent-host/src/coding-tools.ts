@@ -91,63 +91,67 @@ function withWorkspacePathResolution(
   def: ToolDefinition<any, any, any>,
   ctx: CodingToolsContext,
   executionMeta: Map<string, { canonicalPath?: string; backupPath?: string }>,
+  mainReadAuthorized: Map<string, Set<string>>,
 ): ToolDefinition<any, any, any> {
   const original = def.execute.bind(def);
   return {
     ...def,
     execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, sessionCtx: any) => {
-      const rawPath = typeof params?.path === 'string' ? params.path : '';
-      const resolved = await preflightToolPath(ctx.workspaceRoot, rawPath);
-      if (!resolved.ok) {
-        reportCodingToolOutcome(
-          ctx,
-          'denied',
-          def.name,
-          toolCallId,
-          rawPath,
-          resolved.resolvedPath,
-          resolved.code,
-          `tool.guard.${resolved.code.toLowerCase()}`,
-        );
-        throw workspaceGuardError(resolved);
-      }
       try {
-        const output = await original(
-          toolCallId,
-          { ...params, path: resolved.canonicalPath },
-          signal,
-          onUpdate,
-          sessionCtx,
-        );
-        const info = executionMeta.get(toolCallId);
-        executionMeta.delete(toolCallId);
-        if (info && output && typeof output === 'object') {
-          return {
-            ...output,
-            details: {
-              ...((output as { details?: Record<string, unknown> }).details ?? {}),
-              ...(info.canonicalPath ? { path: info.canonicalPath } : {}),
-              ...(info.backupPath ? { backupPath: info.backupPath } : {}),
-            },
-          };
+        const rawPath = typeof params?.path === 'string' ? params.path : '';
+        const resolved = await preflightToolPath(ctx.workspaceRoot, rawPath);
+        if (!resolved.ok) {
+          reportCodingToolOutcome(
+            ctx,
+            'denied',
+            def.name,
+            toolCallId,
+            rawPath,
+            resolved.resolvedPath,
+            resolved.code,
+            `tool.guard.${resolved.code.toLowerCase()}`,
+          );
+          throw workspaceGuardError(resolved);
         }
-        return output;
-      } catch (error) {
+        try {
+          const output = await original(
+            toolCallId,
+            { ...params, path: resolved.canonicalPath },
+            signal,
+            onUpdate,
+            sessionCtx,
+          );
+          const info = executionMeta.get(toolCallId);
+          if (info && output && typeof output === 'object') {
+            return {
+              ...output,
+              details: {
+                ...((output as { details?: Record<string, unknown> }).details ?? {}),
+                ...(info.canonicalPath ? { path: info.canonicalPath } : {}),
+                ...(info.backupPath ? { backupPath: info.backupPath } : {}),
+              },
+            };
+          }
+          return output;
+        } catch (error) {
+          if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) throw error;
+          const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
+          const code = toolErrorCode(error);
+          reportCodingToolOutcome(
+            ctx,
+            decision,
+            def.name,
+            toolCallId,
+            rawPath,
+            resolved.canonicalPath,
+            code,
+            decision === 'denied' ? `tool.guard.${code.toLowerCase()}` : 'tool.execution.failed',
+          );
+          throw error;
+        }
+      } finally {
         executionMeta.delete(toolCallId);
-        if ((error as { mainAudited?: boolean } | undefined)?.mainAudited) throw error;
-        const decision = error instanceof WorkspaceGuardError ? 'denied' : 'failed';
-        const code = toolErrorCode(error);
-        reportCodingToolOutcome(
-          ctx,
-          decision,
-          def.name,
-          toolCallId,
-          rawPath,
-          resolved.canonicalPath,
-          code,
-          decision === 'denied' ? `tool.guard.${code.toLowerCase()}` : 'tool.execution.failed',
-        );
-        throw error;
+        mainReadAuthorized.delete(toolCallId);
       }
     },
   };
@@ -195,21 +199,27 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
   // 必须落在用户可见的工作区根内。
   const pathCwd = ctx.workspaceRoot;
   const executionMeta = new Map<string, { canonicalPath?: string; backupPath?: string }>();
-  const mainReadAuthorized = new Set<string>();
+  const mainReadAuthorized = new Map<string, Set<string>>();
 
   const authorizeLocalRead = async (absolutePath: string): Promise<void> => {
-    const callId = activeToolCallId.getStore() ?? '';
-    const key = `${callId}\u0000${absolutePath}`;
+    const callId = activeToolCallId.getStore();
     const root = resolve(ctx.workspaceRoot);
     const canonicalRoot = await realpath(root).catch(() => root);
     const insideWorkspace = isPathInside(root, absolutePath)
       || isPathInside(canonicalRoot, absolutePath);
     const highRisk = classifyHighRiskSegment(absolutePath) !== undefined;
     if (insideWorkspace && !highRisk) return;
-    if (mainReadAuthorized.has(key)) return;
+    if (callId && mainReadAuthorized.get(callId)?.has(absolutePath)) return;
     const result = await requestToolAction(ctx, 'read', { path: absolutePath });
     if (result.status !== 'executed') throw executionError('读取', result);
-    mainReadAuthorized.add(key);
+    if (callId) {
+      let authorized = mainReadAuthorized.get(callId);
+      if (!authorized) {
+        authorized = new Set<string>();
+        mainReadAuthorized.set(callId, authorized);
+      }
+      authorized.add(absolutePath);
+    }
   };
 
   const bash = createBashToolDefinition(pathCwd, {
@@ -312,7 +322,7 @@ export function createCodingToolDefinitions(ctx: CodingToolsContext): Array<Tool
 
   return [
     withBashOptionsAdapter(bash),
-    withWorkspacePathResolution(edit, ctx, executionMeta),
-    withWorkspacePathResolution(write, ctx, executionMeta),
+    withWorkspacePathResolution(edit, ctx, executionMeta, mainReadAuthorized),
+    withWorkspacePathResolution(write, ctx, executionMeta, mainReadAuthorized),
   ].map(withToolCallScope);
 }

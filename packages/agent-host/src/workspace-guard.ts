@@ -307,6 +307,7 @@ export async function preflightToolPath(
   };
 }
 
+/** @deprecated Legacy wrapper; delegates to resolveAuthorizedReadPath and ignores root/skillsDir containment. */
 export async function resolveGuardedReadPath(
   _root: string,
   target: string,
@@ -316,6 +317,7 @@ export async function resolveGuardedReadPath(
   return resolveAuthorizedReadPath(resolve(target), { ...options, rejectReparse: true });
 }
 
+/** @deprecated Legacy wrapper; delegates to preflightToolPath and ignores legacy options. */
 export async function resolveWorkspacePath(
   workspaceRoot: string,
   rawPath: string,

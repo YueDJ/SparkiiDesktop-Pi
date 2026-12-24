@@ -244,6 +244,29 @@ describe('createCodingToolDefinitions', () => {
     expect(h.requests[1].args).toEqual({ path: envPath, content: 'SECRET=new' });
   });
 
+  it('does not reuse Main read authorization across separate tool calls with the same toolCallId', async () => {
+    const h = harness();
+    const envPath = join(h.context.workspaceRoot, '.env');
+    await writeFile(envPath, 'SECRET=old');
+    const edit = createCodingToolDefinitions(h.context).find((d) => d.name === 'edit')!;
+    await (edit as any).execute(
+      'call-reused-env',
+      { path: envPath, edits: [{ oldText: 'old', newText: 'new' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    await (edit as any).execute(
+      'call-reused-env',
+      { path: envPath, edits: [{ oldText: 'old', newText: 'new' }] },
+      undefined,
+      undefined,
+      toolCtx,
+    );
+    expect(h.requests.map((request) => request.toolName)).toEqual(['read', 'edit', 'read', 'edit']);
+    expect(h.requests.filter((request) => request.toolName === 'read')).toHaveLength(2);
+  });
+
   it('returns edit details.backupPath from the Main execution result', async () => {
     const h = harness();
     const target = join(h.context.workspaceRoot, 'a.txt');
