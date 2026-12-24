@@ -17,6 +17,7 @@ import { cssVariables, sparkiiLight } from '@sparkii/theme';
 const repoRoot = join(__dirname, '..', '..', '..');
 const uiCss = readFileSync(join(repoRoot, 'packages/ui/src/styles.css'), 'utf8');
 const contractCss = readFileSync(join(repoRoot, 'apps/desktop/agents/contract-review/surface/styles.css'), 'utf8');
+const radarCss = readFileSync(join(repoRoot, 'apps/desktop/agents/tender-radar/surface/radar.css'), 'utf8');
 const tokensCss = cssVariables(sparkiiLight);
 
 let browser: Browser;
@@ -27,11 +28,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
-});
+}, 60_000);
 
 function fixtureHtml(): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${tokensCss}</style><style>${uiCss}</style><style>${contractCss}</style>
-  <style>html,body{margin:0;height:100%;} .ui-shell{height:100vh;} .ui-shell-main{height:100%;} .ui-rail{background:#eee;} #agent-host{position:relative;height:100%;overflow:hidden;background:#fff;} .ui-topbar{height:48px;} .ui-shell>footer{height:36px;} #highrisk-mask{display:none;} #palette-mask{display:none;}</style>
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${tokensCss}</style><style>${uiCss}</style><style>${contractCss}</style><style>${radarCss}</style>
+  <style>html,body{margin:0;height:100%;} .ui-shell{height:100vh;} .ui-shell-main{height:100%;} .ui-rail{background:#eee;} #agent-host{position:relative;height:100%;overflow:hidden;background:#fff;} .ui-topbar{height:48px;} .ui-shell>footer{height:36px;} #highrisk-mask{display:none;} #palette-mask{display:none;} #radar-layer{display:none;} #radar-modal-overlay{display:none;}</style>
   </head><body>
     <div class="ui-shell">
       <header class="ui-topbar">top</header>
@@ -65,6 +66,16 @@ function fixtureHtml(): string {
       </div>
     </div>
     <div class="ui-palette-mask" id="palette-mask"><div class="ui-palette"><button type="button" id="palette-item">命令</button></div></div>
+    <div class="layer-overlay" id="radar-layer">
+      <aside class="drawer wide" id="radar-drawer">
+        <button type="button" id="radar-drawer-action" style="position:fixed;right:40px;top:140px;width:160px;height:36px">保存商机</button>
+      </aside>
+    </div>
+    <div class="modal-overlay" id="radar-modal-overlay">
+      <section class="modal" id="radar-modal">
+        <div class="modal-foot"><button type="button" id="radar-modal-confirm" style="position:fixed;right:40px;top:340px;width:160px;height:36px">确认</button></div>
+      </section>
+    </div>
   </body></html>`;
 }
 
@@ -102,9 +113,13 @@ describe.each([960, 1024])('审批层叠 @ %ipx', (width) => {
       const drawerZ = await zIndex(page, '#approval-drawer');
       const modalZ = await zIndex(page, '#highrisk-mask');
       const paletteZ = await zIndex(page, '#palette-mask');
+      const radarLayerZ = await zIndex(page, '#radar-layer');
+      const radarModalZ = await zIndex(page, '#radar-modal-overlay');
       expect(drawerZ, '审批抽屉必须压在合同导出弹窗之上').toBeGreaterThan(crZ);
       expect(modalZ, '高风险审批模态必须压在审批抽屉之上').toBeGreaterThan(drawerZ);
       expect(paletteZ, '命令面板必须压在审批抽屉之上').toBeGreaterThanOrEqual(modalZ);
+      expect(radarLayerZ, 'tender-radar 抽屉覆盖层必须压在审批抽屉之上').toBeGreaterThan(drawerZ);
+      expect(radarModalZ, 'tender-radar 模态覆盖层必须压在审批抽屉之上').toBeGreaterThan(drawerZ);
 
       // 导出弹窗的「允许」在抽屉里：真实命中测试必须落到抽屉按钮上（模态/面板场景关闭时）。
       expect(await hitId(page, '#approval-allow')).toBe('approval-allow');
@@ -142,14 +157,26 @@ describe.each([960, 1024])('审批层叠 @ %ipx', (width) => {
         (document.querySelector('#highrisk-mask') as HTMLElement).style.display = 'flex';
       });
 
-      // 反证：把模态/面板 z-index 覆盖回旧值 50（抽屉 51）时，高风险按钮会被抽屉盖住，
+      // tender-radar 抽屉/模态覆盖层也要在审批抽屉之上：右侧操作按钮可命中。
+      await page.evaluate(() => {
+        (document.querySelector('#radar-layer') as HTMLElement).style.display = 'flex';
+      });
+      expect(await hitId(page, '#radar-drawer-action')).toBe('radar-drawer-action');
+      await page.evaluate(() => {
+        (document.querySelector('#radar-layer') as HTMLElement).style.display = 'none';
+        (document.querySelector('#radar-modal-overlay') as HTMLElement).style.display = 'flex';
+      });
+      expect(await hitId(page, '#radar-modal-confirm')).toBe('radar-modal-confirm');
+
+      // 反证：把模态/面板/radar 覆盖层 z-index 覆盖回旧值 50（抽屉 51）时，高风险与 radar 按钮都会被抽屉盖住，
       // 证明这条命中测试能真正区分旧行为。
       await page.evaluate(() => {
         const style = document.createElement('style');
-        style.textContent = '.ui-modal-mask{z-index:50!important}.ui-palette-mask{z-index:50!important}';
+        style.textContent = '.ui-modal-mask{z-index:50!important}.ui-palette-mask{z-index:50!important}.layer-overlay,.modal-overlay{z-index:50!important}';
         document.head.appendChild(style);
       });
       expect(await hitId(page, '#highrisk-allow')).not.toBe('highrisk-allow');
+      expect(await hitId(page, '#radar-modal-confirm')).not.toBe('radar-modal-confirm');
     } finally {
       await context.close();
     }
