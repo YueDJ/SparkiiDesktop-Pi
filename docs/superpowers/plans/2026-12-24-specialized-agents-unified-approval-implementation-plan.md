@@ -4252,7 +4252,8 @@ function makeApprovalHarness(opts: HarnessOptions, sessionId: string, profileId:
     networkDomains: [], externalCapabilities: [], planMode: 'execute', permissionMode: 'ask',
     unattended: false, createdAt: 1, expiresAt: 9_999_999_999_999, workspaceIdentity: 'ws',
   }) as any;
-  // N6: 拒绝/过期由真实 createContractExportProposeContext 在返回前 revokeOnce；Service 不重复 release，emptyContext 也无真实 grant 资源。
+  // N6/N8: 拒绝/过期由真实 createContractExportProposeContext 在返回前 revokeOnce；Service 拒绝分支早退不调用 release() 且不得 double release，
+  // emptyContext 无真实 grant 资源；custom propose 若自行创建 grant 必须自行 revoke，新增测试锁 release 不被 Service 重复调用。
   const emptyContext = (input: ExportProposeInput, decision: ContractExportProposeResult['decision'], proposal?: any) => ({
     decision, proposal, action: undefined, grant: makeGrant(input), state: statePort, assertOwner: () => {},
     admission: toMainAdmissionToken({ sessionId, generation: 1 }), release: vi.fn(async () => {}),
@@ -4368,6 +4369,7 @@ function makeProposal(input: ExportProposeInput) {
 }
 const fakeExportAudit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) } as any;
 const fakeBindSavePath = vi.fn(async () => ({ ok: false as const, error: { code: 'EXPORT_PATH_CANCELED' as const, message: 'contract export does not use save dialog', ruleId: 'report.export.path-canceled' }, kind: 'post-approval-cancel' as const, audited: false }));
+// N7: 下方 const service 位于 setupIpc() 函数体内；makeServiceOther/dependencyFixture/it 位于模块顶层，不要贴进 setupIpc 函数体。
 const service = new ContractExportService({
   dataDir, resolveUserKey: () => userKey, readSession: (id) => (id === sessionId ? sessionRef : undefined), fence: makeFence(),
   propose: async (input: ExportProposeInput) => {
@@ -4399,7 +4401,9 @@ function makeServiceOther(dataDir: string, sessionRef: ContractExportSessionLike
     audit: fakeExportAudit, bindSavePath: fakeBindSavePath, loadStructure: async () => makePlainStructure('x'),
   });
 }
-// serviceOther 使用 makeServiceOther(h2.dataDir, h2.sessionRef) 注册 IPC，原断言不变。
+// N7: 将 setupIpc 旧 serviceOther 构造整段替换为直接赋值行：
+const serviceOther = makeServiceOther(h2.dataDir, h2.sessionRef);
+// 然后 registerContractExportIpc({ exportService: serviceOther })；原断言不变。
 const connectorExecutor = { executeApprovedExport: vi.fn(async () => ({ ok: true, path: 'C:/ws/output/contract-review/a.docx', canonicalProposalId: 'p1' })) };
 const dependencyFixture = {
   dataDir: 'C:/data', resolveUserKey: () => 'u', readSession: () => ({ id: 's1', profileId: 'contract-review', workspacePath: 'C:/ws' }),
@@ -6113,6 +6117,7 @@ describe('P0b-A4/A10 knowledge-qa', () => {
 
   it('rag-cache path guard rejects traversal/unsafe extension and keeps writes inside cacheDir', async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'p0b-rag-'));
+    tmpDirs.push(cacheDir);
     const client = { fetchDocument: vi.fn(async () => new Uint8Array([1, 2, 3])) };
     const ok = await fetchAndCacheDocument({ client, cacheDir, datasetId: '..\\..\\escape', documentId: '../bad', fileName: 'safe.PDF' });
     expect(relative(cacheDir, ok.path).startsWith('..')).toBe(false);
@@ -7283,24 +7288,20 @@ it('uses requestAction envelope only and removes proposal/connectorRead tool bin
   expect(src).toContain('runtimeActionEnvelope');
 });
 
-// packages/connectors/test/report.test.ts（实际迁移：删除旧 handler 写盘/ok:true 用例，改为 retired + renderReportOutput）
+// packages/connectors/test/report.test.ts（实际迁移：删除旧 handler 写盘/ok:true 用例，改为 retired + renderReportOutput；Step3 会整文件替换为最终版本）：
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reportConnector, renderReportOutput } from '../src/report/index.js';
-import { registerConnectorHandlers } from '../../../apps/desktop/electron/main/connector-registry.js';
+// N2: 不跨包导入 desktop connector-registry；注册表不含 report.export 由 Task 19 p0b-architecture source 断言覆盖。
 
-it('reportConnector handler is retired and not registered', async () => {
+it('reportConnector handler is retired and writes nothing', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'p0b-report-retired-'));
   const out = join(dir, 'x.docx');
   const res = await reportConnector.tools[0].handler({ path: out, title: 'T', format: 'docx' }, { profileId: 'p', sessionId: 's', actor: 'u', requestId: 'r' });
   expect(res).toMatchObject({ ok: false, error: { code: 'CONNECTOR_HANDLER_RETIRED' } });
   expect(existsSync(out)).toBe(false);
-  expect(registerConnectorHandlers).toBeTypeOf('function');
-  const registered: string[] = [];
-  registerConnectorHandlers({ register: (name: string) => registered.push(name) } as any);
-  expect(registered).not.toContain('report.export');
   const buf = await renderReportOutput({ title: 'T', format: 'docx' });
   expect(Buffer.isBuffer(buf)).toBe(true);
   expect(buf.length).toBeGreaterThan(0);
@@ -7496,6 +7497,7 @@ private async consume(envelope: PiRuntimeEnvelope): Promise<void> {
     if (sessionGeneration !== this.generation) return;
     const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
     try { await this.onContentPolicyError(envelope.contentPolicyError, context); } catch { /* Error-store forwarding must never affect session persistence. */ }
+    return;
   }
 }
 
@@ -7517,26 +7519,50 @@ this.client = new PiRuntimeClientImpl(
 );
 // onProposal 入口保留（Task 19 安装拒绝接线，不再删除/补回字段）：
 onProposal(cb: ProposalHandler): void {
-  if (this.proposalCb) this.proposalCb = cb;
-  else this.proposalCb = cb;
+  this.proposalCb = cb;
 }
 
-// packages/agent-host/src/types.ts（整段替换 SessionSaddle 中的 unifiedTools 宣言）：
+// packages/agent-host/src/types.ts：保留现有 import type { ExternalToolDefinition } from '@sparkii/connectors'; 与以下全部字段，
+// 仅删除 Task 7 新增的 `unifiedTools?: string[];` 一行（最终与 main 现有 SessionSaddle 完全一致）：
 export interface SessionSaddle {
-  cwd?: string;
-  workspaceRoot?: string;
-  skillsDir?: string;
   tools: string[];
-  extraTools?: Array<ToolDef | ExternalToolDefinition>;
+  /** Serializable main-tool declarations supplied by the runtime, not a static package map. */
+  extraTools?: ExternalToolDefinition[];
+  skillsDir?: string;
+  cwd?: string;
+  systemPrompt?: string;
+  workspaceRoot?: string;
+  model?: { provider: string; modelId: string };
+  thinkingLevel?: string;
 }
-// apps/desktop/electron/main/saddle.ts（两处 builder 实际删改）：
-// 删除 `import { P0B_UNIFIED_TOOL_NAMES } from './security/p0b-rollout.js';`
-// buildProfileSaddle 与 buildAgentSaddle 的 return 对象各删除一行 `unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],`；
-// 最终 return 形状（无 unifiedTools 字段）：
-// return { cwd: profile.dir, workspaceRoot: workspace, skillsDir, tools, extraTools };
+// apps/desktop/electron/main/saddle.ts：只删 import 的 P0B_UNIFIED_TOOL_NAMES 与两个 return 对象中的 `unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],` 一行；
+// 保留 main 现有字段与条件展开（不得精简 systemPrompt/model/thinkingLevel/extraTools）：
+// buildProfileSaddle 最终 return：
+return {
+  tools: withMemoryTools ? [...pr.profile.agent.tools, ...MEMORY_TOOLS] : pr.profile.agent.tools,
+  ...(extraTools?.length ? { extraTools } : {}),
+  skillsDir: join(pr.dir, 'agent', 'skills'),
+  cwd,
+  systemPrompt: memoryBlock ? `${pr.profile.agent.prompts.system}\n\n${memoryBlock}` : pr.profile.agent.prompts.system,
+  workspaceRoot,
+  ...(model ? { model } : {}),
+  ...(thinkingLevel ? { thinkingLevel } : {}),
+};
+// buildAgentSaddle 最终 return：
+return {
+  tools: withMemoryTools ? [...agent.tools, ...MEMORY_TOOLS] : agent.tools,
+  ...(extraTools?.length ? { extraTools } : {}),
+  skillsDir: agent.skillsDir,
+  cwd,
+  systemPrompt: memoryBlock ? `${agent.systemPrompt}\n\n${memoryBlock}` : agent.systemPrompt,
+  workspaceRoot,
+  ...(model ? { model } : {}),
+  ...(thinkingLevel ? { thinkingLevel } : {}),
+};
 // apps/desktop/electron/main/security/runtime-action-router.ts：
 // Task 7 未在 router 增加 unifiedTools；若本地有 `import { P0B_UNIFIED_TOOLS } from './p0b-rollout.js'` 或 `unifiedTools` 引用则删除，declaredToolsOf(profileId) 为唯一声明判定。
-// apps/desktop/electron/main/ipc.ts / workflow.ts / pi-sdk-runtime.ts：删除任何 `unifiedTools:` 传参/字段（grep `unifiedTools` 在 src 下 0 命中）。
+// apps/desktop/electron/main/ipc.ts / workflow.ts / pi-sdk-runtime.ts：仅删除 unifiedTools 字段/传参（grep `unifiedTools` 在 src 下 0 命中），其它字段不变。
+// Task 18 Step4 增加回归命令：pnpm --filter @sparkii/desktop typecheck 与 apps/desktop/test/memory-fence.test.ts、apps/desktop/test/runtime-assemble.test.ts，确保 systemPrompt/model/thinkingLevel 不丢失。
 ```
 
 ```ts
@@ -7649,7 +7675,10 @@ describe('report', () => {
   });
 });
 
-// apps/desktop/test/contract-export-approval.test.ts（Task 18 追加；验证 handler 退役后不再写盘，并保留 renderReportOutput/atomicWriteBytes 预算校验）：
+```
+
+```ts
+// apps/desktop/test/contract-export-approval.test.ts（独立围栏，仅向该文件追加；验证 handler 退役后不再写盘，并保留 renderReportOutput/atomicWriteBytes 预算校验）：
 it('reportConnector handler is retired after Task 18 and cannot write', async () => {
   const dir = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '/tmp', 'contract-retired-'));
   dirs.push(dir);
@@ -7682,6 +7711,8 @@ it('R8 final review rejects late runtime events and actions from a replaced sess
   const id = 'id' in command ? command.id : '';
   handle.emit(responseEnvelope(id, { id, type: 'response', command: 'new_session', success: true, data: { sessionGeneration: 1 } }));
   await replaced;
+  expect(client.origin).toMatch(/^[0-9a-f-]{36}$/);
+  expect(client.sessionGeneration()).toBe(1);
   handle.emit(eventEnvelope({ type: 'agent_start' }, 0));
   handle.emit(runtimeActionEnvelope({ requestId: 'late-a', toolName: 'write', args: {} }, 0, 'origin-late'));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -7755,8 +7786,9 @@ if (req.toolName === 'document.read') {
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `pnpm vitest run packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts apps/desktop/test/document-access.test.ts apps/desktop/test/contract-export-approval.test.ts`
-Expected: PASS（模型工具源码无 propose/connectorRead 分支、envelope 仅 requestAction、report handler 退役不注册、旧 document-access 语义删除、annotations 方向不变）。
+Run: `pnpm vitest run packages/agent-host/test/pi-runtime-tools.test.ts packages/agent-host/test/tool-registry.test.ts packages/agent-host/test/coding-tools.test.ts packages/agent-host/test/workspace-tools.test.ts packages/agent-host/test/connector-read.test.ts packages/agent-host/test/pi-runtime-transport.test.ts packages/agent-host/test/pi-sdk-runtime.test.ts packages/agent-host/test/pi-runtime-supervisor.test.ts apps/desktop/test/tool-annotations-contract.test.ts packages/connectors/test/report.test.ts apps/desktop/test/document-access.test.ts apps/desktop/test/contract-export-approval.test.ts apps/desktop/test/memory-fence.test.ts apps/desktop/test/runtime-assemble.test.ts`
+Run: `pnpm --filter @sparkii/desktop typecheck`
+Expected: PASS（模型工具源码无 propose/connectorRead 分支、envelope 仅 requestAction、report handler 退役不注册、旧 document-access 语义删除、annotations 方向不变；SessionSaddle 保留 systemPrompt/model/thinkingLevel，typecheck 与 memory-fence/runtime-assemble 回归通过）。
 
 - [ ] **Step 5: 提交**
 
@@ -8523,5 +8555,19 @@ git diff --stat origin/main...HEAD
 | N10 | Task 17 `runTool` images | 改为递归 `stripImagesDeep` 剥离任意层级 `images` 字段，防止嵌套图片进入 workflow JSONL/state。 |
 | N11 | Task 19 legacy helper | 新增窄类型 `LegacyProposalDecisionEnvelope` 与注释，显式限定仅兼容旧 utility 进程。 |
 | N12 | Task 9 dependencyFixture | 顶层裸 `expect` 包入 `it('dependencyFixture matches ContractExportServiceDeps shapes')`；基线统一 `976e5839`。 |
+
+### R6 架构评审（PR #208）BLOCK/N 修复映射
+
+| R6 项 | 计划位置 | 修复摘要 |
+|---|---|---|
+| B1 | Task 18 `SessionSaddle` / `saddle.ts` builder | 接口恢复 main 全部既有字段（`tools/extraTools?: ExternalToolDefinition[]/skillsDir/cwd/systemPrompt/workspaceRoot/model/thinkingLevel`）并保留现有 `ExternalToolDefinition` import，只删除 Task 7 的 `unifiedTools?: string[]`；两个 builder 给出保留 `systemPrompt/model/thinkingLevel/extraTools` 条件展开的最终 return；Step4 增加 `pnpm --filter @sparkii/desktop typecheck` 与 `memory-fence`/`runtime-assemble` 回归。 |
+| N1 | Task 18 report.test / contract-export 追加用例 | 在 contract-export-approval 追加用例前闭合 report.test 代码围栏并新开独立 ```ts 围栏，注明仅向 contract-export-approval.test.ts 追加。 |
+| N2 | Task 18 Step1 report.test 片段 | 删除跨包 `registerConnectorHandlers` import 与注册断言，与 Step3 最终文件一致（注册表由 Task 19 desktop architecture 断言覆盖）。 |
+| N3 | Task 18 saddle/types/router | 给出完整 SessionSaddle 接口与两个 builder 保留字段代码；明确 router/ipc/workflow/pi-sdk 仅删 `unifiedTools`/`P0B_UNIFIED_TOOLS` 引用并以 grep 0 命中验收。 |
+| N4 | Task 15 rag-cache 用例 | `cacheDir` 加入 `tmpDirs.push(cacheDir)`，由 afterEach 清理。 |
+| N5 | Task 18 supervisor `consume()`/`onProposal` | `contentPolicyError` 分支末尾补 `return;`；`onProposal` 简化为 `this.proposalCb = cb;`。 |
+| N6 | Task 18 supervisor R8 final review 用例 | 补回 `expect(client.origin).toMatch(/^[0-9a-f-]{36}$/)` 与 `expect(client.sessionGeneration()).toBe(1)`。 |
+| N7 | Task 9 contract-export-ipc 片段层级 | 明确 `const service` 位于 `setupIpc()` 函数体、`makeServiceOther`/`dependencyFixture`/`it` 位于模块顶层；给出 `const serviceOther = makeServiceOther(h2.dataDir, h2.sessionRef);` 替换行。 |
+| N8 | Task 9 contract harness release 注释 | 明确 Service 拒绝分支早退不调用 `release()` 且不得 double release；custom propose 若自行创建 grant 必须自行 revoke，并新增测试锁 release 只调用一次。 |
 
 
