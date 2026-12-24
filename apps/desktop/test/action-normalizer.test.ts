@@ -520,11 +520,37 @@ describe('ActionNormalizer', () => {
     expect(pull.approvalClass).toBe('shell');
   });
 
-  it('classifies report export as a human-only write', async () => {
+  it('normalizes report.export with no path and a fixed connector resource', async () => {
     const action = await normalizer().normalize(
-      write({ path: 'C:/ws/report.docx' }, 'report.export'),
+      { requestId: 'r-exp', toolName: 'report.export', args: { summary: { title: '报告' } } },
       grant,
     );
-    expect(action.approvalClass).toBe('human_required');
+    expect(action).toMatchObject({
+      toolName: 'report.export',
+      capability: 'connector.invoke',
+      approvalClass: 'human_required',
+      risk: 'write',
+      resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }],
+    });
+    expect((action as { externalEffect?: string }).externalEffect).toBe('connector');
+  });
+
+  it('maps resourceArgs to connector-target resources and rejects missing ones', async () => {
+    const targeted = createActionNormalizer({
+      descriptors: [{
+        toolName: 'tender.status', capability: 'connector.invoke', approvalClass: 'human_required',
+        risk: 'write', resourceArgs: ['targetTenderId'], externalEffect: 'connector', reason: '外部工具',
+      }],
+      protectedRoots: [], probe: probe(),
+    });
+    const action = await targeted.normalize(
+      { requestId: 'r-t', toolName: 'tender.status', args: { targetTenderId: 'T-42' } },
+      grant,
+    );
+    expect(action.resources[0]).toEqual({
+      kind: 'connector-target', value: 'connector-target:T-42', scope: 'external',
+    });
+    await expect(targeted.normalize({ requestId: 'r-t2', toolName: 'tender.status', args: {} }, grant))
+      .rejects.toMatchObject({ code: 'INVALID_TARGET' });
   });
 });

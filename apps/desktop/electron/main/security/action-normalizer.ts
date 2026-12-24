@@ -32,6 +32,9 @@ export interface NormalizedToolDescriptor {
   risk: SecurityRisk | ((args: Record<string, unknown>) => SecurityRisk);
   /** Path arguments selected by the trusted descriptor, never by Runtime metadata. */
   pathArgs?: string[];
+  /** Non-path resource arguments (connector targets) selected by the trusted descriptor. */
+  resourceArgs?: string[];
+  deferredTarget?: 'save-dialog';
   processName?: string;
   externalEffect?: string;
   reason: string;
@@ -137,10 +140,11 @@ export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
   },
   {
     toolName: 'report.export',
-    capability: 'fs.write',
+    capability: 'connector.invoke',
     approvalClass: 'human_required',
     risk: 'write',
-    pathArgs: ['path'],
+    deferredTarget: 'save-dialog',
+    externalEffect: 'connector',
     reason: '导出报告文件',
   },
 ];
@@ -359,15 +363,33 @@ export function createActionNormalizer(
 
       const args = request.args ?? {};
       const resources: ResourceRef[] = [];
-      for (const name of descriptor.pathArgs ?? []) {
+      if (descriptor.deferredTarget === 'save-dialog') {
+        resources.push({ kind: 'connector', value: descriptor.toolName, scope: 'external' });
+      } else {
+        for (const name of descriptor.pathArgs ?? []) {
+          const value = args[name];
+          if (typeof value !== 'string' || !value.trim()) {
+            throw new ActionNormalizationError(
+              'INVALID_TARGET',
+              `missing path argument: ${name}`,
+            );
+          }
+          resources.push(await classifyPath(value, grant, options));
+        }
+      }
+      for (const name of descriptor.resourceArgs ?? []) {
         const value = args[name];
         if (typeof value !== 'string' || !value.trim()) {
           throw new ActionNormalizationError(
             'INVALID_TARGET',
-            `missing path argument: ${name}`,
+            `missing resource argument: ${name}`,
           );
         }
-        resources.push(await classifyPath(value, grant, options));
+        resources.push({
+          kind: 'connector-target',
+          value: `connector-target:${value.trim()}`,
+          scope: 'external',
+        });
       }
       let approvalClass = descriptor.approvalClass;
       let hardDenyRule: string | undefined;

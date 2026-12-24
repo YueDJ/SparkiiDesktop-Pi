@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './connector-contract.js';
 export * from './fingerprint.js';
 export * from './high-risk.js';
 export * from './host-shell.js';
