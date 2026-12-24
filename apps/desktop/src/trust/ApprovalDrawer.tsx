@@ -15,7 +15,7 @@ export function ApprovalDrawer({ open, currentSessionId = null, onClose }: Appro
   const others = unclaimed.filter((p) => p.sessionId !== currentSessionId);
 
   return (
-    <Drawer open={open} fixed title="需要你确认" onClose={onClose}>
+    <Drawer open={open} fixed title="需要你确认" onClose={onClose} className="ui-approval-drawer">
       <div className="ui-approval-queue">
         {unclaimed.length === 0 ? (
           <EmptyState title="没有待确认的事项" />
