@@ -128,10 +128,10 @@ Pi tool → RuntimeActionRequest（统一信封）→ RuntimeActionRouter（唯�
 
 关键实现落点：
 
-- `packages/approval/src/security/types.ts`：`CapabilityKind` 增加 `memory.write`（P0b 接入 memory_forget）；`ResourceKind` 增加 `'memory'`；`ResourceScope` 增加 `'trusted'`、`'high-risk'`、`'plugin'`（外部业务工具/本地 agent-data）；`ResourceRef` 增加 `hardDenyReason`、`highRiskReason`；`PolicyOutcome` 增加 `risk?: SecurityRisk` 与 `memoryEligible?: 'session-shell' | 'session-tool' | null`；`ProtectedRoot` 增加 `riskClass`。
+- `packages/approval/src/security/types.ts`：`CapabilityKind` 增加 `memory.write`（P0b 接入 memory_forget）；`ResourceKind` 增加 `'memory'`、`'connector-target'`；`ResourceScope` 增加 `'trusted'`、`'high-risk'`、`'plugin'`（外部业务工具/本地 agent-data）；`ResourceRef` 增加 `hardDenyReason`、`highRiskReason`；`PolicyOutcome` 增加 `risk?: SecurityRisk` 与 `memoryEligible?: 'session-shell' | 'session-tool' | null`；`ProtectedRoot` 增加 `riskClass`。
 - `ActionNormalizer`（`action-normalizer.ts`）描述符契约扩展：
   - `pathArgs?: string[]`：仅路径工具；`resourceArgs?: string[]`：外部工具目标参数（如 `targetTenderId` → `ResourceRef{kind:'connector-target', value:'connector-target:<id>', scope:'external'}`）；
-  - `deferredTarget?: 'save-dialog'`：`report.export` 专用；`report.export` descriptor 去掉 `pathArgs`（当前 `action-normalizer.ts:180-190`），归一化阶段接受无 `path` 的 payload（`ActionNormalizer.normalize` 不再对 report.export 抛 `missing path argument`），资源只记 `{kind:'connector', value:'report.export', scope:'external'}`（或 `connector-target` 会话标识）；
+  - `deferredTarget?: 'save-dialog'`：`report.export` 专用；`report.export` descriptor 去掉 `pathArgs`（当前 `action-normalizer.ts:180-190`），归一化阶段接受无 `path` 的 payload（`ActionNormalizer.normalize` 不再对 report.export 抛 `missing path argument`），资源固定记 `{kind:'connector', value:'report.export', scope:'external'}`；
   - 外部工具描述符继续由 `externalToolDescriptors`（`action-normalizer.ts:194-227`）生成：非 read 工具 `approvalClass: 'human_required'`（平台默认 ask），read 工具 `auto`（平台默认 allow）；
   - `memory_forget` 描述符（P0b）：capability `memory.write`、resource `{kind:'memory', value:'memory', scope:'external'}`、`approvalClass: 'human_required'`、risk `high-risk`；`memory_remember/memory_search` 平台可信 allow；
   - `DEFAULT_TOOL_DESCRIPTORS` 之外，显式拒绝未在 profile `tools` 中声明的工具（统一校验，不仅限 `handleConnectorRead` 的 `ipc.ts:2318`）。
