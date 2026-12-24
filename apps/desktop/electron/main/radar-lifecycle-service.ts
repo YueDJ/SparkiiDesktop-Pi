@@ -1256,10 +1256,11 @@ export class RadarLifecycleService {
     return generation;
   }
 
-  revokeAccountReadPermission(accountKey: string, code: string, opts: { archiveState?: string; includeReject?: number; now?: number } = {}): void {
+  revokeAccountReadPermission(accountKey: string, code: string, opts: { archiveState?: string; includeReject?: number; now?: number; includeAttachmentIndex?: boolean } = {}): void {
     const archiveState = opts.archiveState ?? 'all';
     const includeReject = opts.includeReject ?? 0;
     const now = opts.now ?? this.now();
+    const includeAttachmentIndex = opts.includeAttachmentIndex !== false;
     const run = this.database.transaction(() => {
       this.ensureSyncState(accountKey, archiveState, includeReject);
       this.database.prepare(`
@@ -1269,11 +1270,22 @@ export class RadarLifecycleService {
       `).run(code, now, accountKey, archiveState, includeReject);
       this.database.prepare('DELETE FROM radar_tender WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ?').run(accountKey);
+      this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ?').run(accountKey);
       this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ?').run(accountKey);
-      this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      // R5-2/B16: attachment index rows are only removed after byte cleanup succeeded.
+      if (includeAttachmentIndex) {
+        this.database.prepare('DELETE FROM radar_attachment_cache WHERE account_key = ?').run(accountKey);
+      }
     });
     run();
+    // Keep the legacy permission-revoked reason while converging on the shared read-forbidden UI event.
     this.emitCacheChanged({ reason: 'permission-revoked', errorCode: code });
+    this.emitCacheChanged({ reason: 'read-forbidden', code, errorCode: code });
+  }
+
+  /** Public hook so coordinator byte-cleanup failures surface through onAttachmentCleanupError. */
+  reportAttachmentCleanupError(code: string, count = 1, reason = 'attachment-cleanup-failed'): void {
+    this.onAttachmentCleanupError?.({ reason, code, count });
   }
 
   private patchPayloadArchiveState(accountKey: string, id: string, archiveState: 'active' | 'archived', fetchedAt: number): void {
@@ -1405,6 +1417,7 @@ export class RadarLifecycleService {
           if (tender) this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, entry.id);
           upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
           this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
+          this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
           cleanupTenders.push(entry.id);
           removedApplied += 1;
           events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });

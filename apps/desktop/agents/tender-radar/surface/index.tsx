@@ -206,6 +206,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   /** 详情刷新计数：pending 退化后的「刷新」与打开详情都走同一条加载路径。 */
   const [detailRevision, setDetailRevision] = useState(0);
   const selectedRef = useRef<Opportunity | null>(null);
+  const deletedTenderIdsRef = useRef<Set<string>>(new Set());
+  const lastTeamTenderIdRef = useRef<string | undefined>(undefined);
   const selectionEpochRef = useRef(0);
   const cancelPendingRef = useRef(new Set<string>());
   const submittingRef = useRef(new Set<string>());
@@ -389,7 +391,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
       const event = payload && typeof payload === 'object' ? payload as {
-        reason?: string; tenderId?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
+        reason?: string; tenderId?: string; deleted?: boolean; code?: string; errorCode?: string; status?: string;
+        sync?: { status?: string }; current?: TenderConflictCurrent;
       } : {};
       apiRef.current.client.clearReadCache();
       if (event.reason === 'account-changed') {
@@ -431,18 +434,24 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         settingsReloadRef.current?.();
         return;
       }
-      if (event.reason === 'read-forbidden') {
-        // Read GET 403 unified permission revocation (design §3.5): never keep browseable team
-        // annotation/detail cache on screen; local manual data stays usable.
+      const forbiddenSync = event.reason === 'sync-status'
+        && (event.status === 'forbidden' || event.sync?.status === 'forbidden');
+      if (event.reason === 'read-forbidden' || event.reason === 'permission-revoked' || forbiddenSync) {
+        // Read GET 403 unified permission revocation (design §3.5): production coordinator emits
+        // permission-revoked/sync-status(forbidden); converge with the shared read-forbidden cleanup.
         loadEpochRef.current += 1;
         selectionEpochRef.current += 1;
         selectedRef.current = null;
+        deletedTenderIdsRef.current.clear();
+        lastTeamTenderIdRef.current = undefined;
         setSelected(null);
         setView('list');
+        setLastViewedId(null);
         setDetailError('当前账号无权查看团队商机');
         setConflict(null);
         setModal(null);
         setPendingWrite(null);
+        taskRuntimeRef.current?.store.resetForAccountSwitch();
         setItems((prev) => prev.filter((item) => isPrivate(item)));
         setError('当前账号无权查看团队商机');
         setOffline(false);
@@ -454,20 +463,29 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           || (current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim().length > 0);
         if (deleted) {
           const id = current.id;
+          deletedTenderIdsRef.current.add(id);
           setItems((prev) => prev.filter((item) => item.id !== id));
           if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
         } else {
+          deletedTenderIdsRef.current.delete(current.id);
           setItems((prev) => prev.map((item) => item.id === current.id && !isPrivate(item) ? mergeConflictCurrentIntoTender(item, current) : item));
           replaceSelected((prev) => prev && prev.id === current.id && !isPrivate(prev) ? mergeConflictCurrentIntoTender(prev, current) : prev);
         }
-        setConflict({
+        setConflict((prev) => ({
           code: event.code ?? (deleted ? 'TENDER_DELETED' : 'REVISION_CONFLICT'),
           current, tenderId: current.id, ...(deleted ? { deleted: true } : {}),
-        });
+          ...(prev?.action ? { action: prev.action } : {}),
+        }));
       } else if (event.deleted && event.tenderId) {
         const id = event.tenderId;
+        deletedTenderIdsRef.current.add(id);
         setItems((prev) => prev.filter((item) => item.id !== id));
         if (selectedRef.current?.id === id) { selectionEpochRef.current += 1; selectedRef.current = null; setSelected(null); setView('list'); }
+        // B18: deleted broadcasts without current (auto detail refresh 404) still establish the offline card.
+        setConflict((prev) => ({
+          code: 'TENDER_DELETED', tenderId: id, deleted: true,
+          ...(prev?.action ? { action: prev.action } : {}),
+        }));
       }
     });
     return () => { off?.(); };
@@ -1126,6 +1144,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const openItem = (item: Opportunity) => {
     // Survives 返回列表 (which clears `selected`) so the list can show where you were.
+    if (!isPrivate(item)) lastTeamTenderIdRef.current = item.id;
     setLastViewedId(item.id);
     selectionEpochRef.current += 1;
     replaceSelected(item); setView('detail'); setDetailError(null); setDetailFailure(null); setAttachmentWarning(null);
@@ -1412,7 +1431,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   };
   const handleWriteFailure = (
     reason: unknown,
-    context: { action: ConflictAction; item?: Opportunity; status?: string },
+    context: { action: ConflictAction; item?: Opportunity; status?: string; tenderId?: string },
   ): boolean => {
     if (!(reason instanceof TenderRadarError)) {
       setDetailError(describeError(reason));
@@ -1420,13 +1439,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     const code = reason.code;
     const current = reason.current;
-    const contextId = context.item && !isPrivate(context.item) ? context.item.id : undefined;
+    const contextId = context.item && !isPrivate(context.item) ? context.item.id
+      : context.action.startsWith('annotation.') ? lastTeamTenderIdRef.current : undefined;
     const tenderId = current?.id ?? contextId;
     const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
+    const knownDeleted = Boolean(tenderId && deletedTenderIdsRef.current.has(tenderId));
     // R3/N6: unified with main — only NOT_FOUND on tender-level writes deletes; analysis child 404 and
     // legacy TARGET_UNKNOWN are action-level errors (no row/cache deletion).
     const deleteByNotFound = isTenderLevelNotFound(code, context.action);
-    const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound;
+    const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound || knownDeleted;
     const displayCode = deleted ? 'TENDER_DELETED' : code;
     if (current && !deleted) applyCurrentToLocal(current);
     else if (code === 'TENDER_ARCHIVED' && tenderId) {
@@ -1449,7 +1470,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         : reason.message;
       setConflict({
         code: displayCode,
-        ...(current ? { current } : {}),
+        ...(current && !knownDeleted ? { current } : {}),
         ...(tenderId ? { tenderId } : {}),
         action: context.action,
         ...(context.status ? { status: context.status } : {}),

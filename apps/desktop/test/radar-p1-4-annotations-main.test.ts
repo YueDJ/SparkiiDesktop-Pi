@@ -9,8 +9,9 @@ import type { ConnectorRequest, ConnectorRequestResult } from '../electron/prelo
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
 import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
-import { handleRadarReadForbidden } from '../electron/main/external-service-registry.js';
+import { handleRadarReadForbidden, requestRadarAccountStillCurrent } from '../electron/main/external-service-registry.js';
 import { RadarCapabilityProbe } from '../electron/main/radar-capability-probe.js';
+import { RadarSyncCoordinator } from '../electron/main/radar-sync-coordinator.js';
 import { TenderRadarAttachmentCache } from '../electron/main/tender-radar-attachment-cache.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
@@ -19,6 +20,7 @@ import type { Runtime } from '../electron/main/runtime.js';
 
 const bases: string[] = [];
 const services: RadarLifecycleService[] = [];
+const coordinators: RadarSyncCoordinator[] = [];
 const OWNER = 'session:session-1';
 const PRINCIPAL = { principalId: 'user-1', sessionId: 'session-1' };
 const API_BASE = 'https://radar.example';
@@ -26,6 +28,7 @@ const FIXTURE_CREDENTIAL = 'fixture-credential-not-a-real-token';
 
 afterEach(() => {
   vi.restoreAllMocks();
+  for (const coordinator of coordinators.splice(0)) { try { coordinator.dispose(); } catch { /* already disposed */ } }
   for (const service of services.splice(0)) { try { service.close(); } catch { /* already closed */ } }
   for (const base of bases.splice(0)) rmSync(base, { recursive: true, force: true });
 });
@@ -87,7 +90,7 @@ function fullCurrent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createFixture(initialHandler?: Handler, options: { platformMode?: boolean } = {}) {
+function createFixture(initialHandler?: Handler, options: { platformMode?: boolean; withCoordinator?: boolean } = {}) {
   const platformMode = options.platformMode !== false;
   const base = tempDir('radar-p1-4-');
   let handler: Handler = initialHandler ?? (() => undefined);
@@ -115,6 +118,27 @@ function createFixture(initialHandler?: Handler, options: { platformMode?: boole
     dataDir: base, audit, subject: { userId: 'user-1' }, agentData, agentDataSessions,
     chatSessions: new Map(), executor: { register: vi.fn() }, platform, radarLifecycle: lifecycle, radarSnapshots: snapshots,
   } as unknown as Runtime;
+  let coordinator: RadarSyncCoordinator | undefined;
+  let attachmentCache: TenderRadarAttachmentCache | undefined;
+  if (options.withCoordinator) {
+    attachmentCache = new TenderRadarAttachmentCache({
+      agentData, lifecycle,
+      resolveAccount: () => resolution,
+    });
+    coordinator = new RadarSyncCoordinator({
+      lifecycle,
+      capabilities: new RadarCapabilityProbe(),
+      resolveAccount: () => resolution,
+      request: async () => ({ ok: false, error: { code: 'CONNECTOR_IO', message: 'unused in read-403 fixture' } }),
+      clearAccountAttachmentBytes: async (accountKey, reason) => {
+        const principal = agentDataSessions.currentDesktop('user-1');
+        if (!principal) return;
+        await attachmentCache!.clearAccountAttachments(accountKey, principal, reason);
+      },
+    });
+    coordinators.push(coordinator);
+    runtime.radarSyncCoordinator = coordinator;
+  }
   const fetchImpl = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
@@ -139,14 +163,22 @@ function createFixture(initialHandler?: Handler, options: { platformMode?: boole
       platformTicket: () => FIXTURE_CREDENTIAL,
       platformRoute: () => true,
       platformBaseUrl: () => API_BASE,
+      radarAccount: () => resolution,
     } : {}),
-    onReadForbidden: async ({ serviceId, code }) => {
+    onReadForbidden: async ({ serviceId, code, accountKey }) => {
+      const currentAccountKey = requestRadarAccountStillCurrent(runtime, accountKey);
+      if (!currentAccountKey) return;
+      if (runtime.radarSyncCoordinator) {
+        const normalized = code === 'PLATFORM_ACCESS_DISABLED' || code === 'ACCESS_DISABLED' ? 'ACCESS_DISABLED' : 'FORBIDDEN';
+        await runtime.radarSyncCoordinator.handleReadForbidden(currentAccountKey, normalized);
+        return;
+      }
       await handleRadarReadForbidden(runtime, { serviceId, ...(code ? { code } : {}) });
     },
   });
   registerTenderRadarExternalService(hub, runtime);
   return {
-    base, audit, agentData, agentDataSessions, lifecycle, runtime, platform, hub, calls, fetchImpl, cleanupErrors, events,
+    base, audit, agentData, agentDataSessions, lifecycle, runtime, platform, hub, calls, fetchImpl, cleanupErrors, events, coordinator, attachmentCache,
     setHandler(next: Handler) { handler = next; },
     setResolution(next: typeof resolution) { resolution = next; },
     async ready() {
@@ -181,6 +213,11 @@ function seedTender(fixture: ReturnType<typeof createFixture>, accountKey = 'use
 
 function tableCount(fixture: ReturnType<typeof createFixture>, table: string, accountKey = 'user-A'): number {
   const row = fixture.lifecycle.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ?`).get(accountKey) as { count: number };
+  return row.count;
+}
+
+function tableCountForTender(fixture: ReturnType<typeof createFixture>, table: string, tenderId: string, accountKey = 'user-A'): number {
+  const row = fixture.lifecycle.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_key = ? AND tender_id = ?`).get(accountKey, tenderId) as { count: number };
   return row.count;
 }
 
@@ -817,7 +854,7 @@ describe('P1-4 R2 review — B13 auto-refresh 404 tombstone and B15 legacy 403 g
       method: 'PATCH', path: '/v1/annotations/A1', action: 'annotation.update', json: { body: '改' },
       headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'auto-404-key',
     });
-    expect(result).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+    expect(result).toMatchObject({ ok: false, error: { code: 'TENDER_DELETED' } });
     expect(fixture.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
     expect(fixture.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T1')).toHaveLength(1);
     expect(fixture.lifecycle.getTender('user-A', 'T1')).toBeUndefined();
@@ -884,6 +921,111 @@ describe('P1-4 R2 review — B13 auto-refresh 404 tombstone and B15 legacy 403 g
     expect(platform.lifecycle.getAnnotationState('user-A', 'T1')).toBeUndefined();
     expect(platform.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 1, lastErrorCode: 'FORBIDDEN' });
     expect(platform.events.some((event) => event.reason === 'read-forbidden')).toBe(true);
+  });
+
+  it('B16 production coordinator read 403 clears all metadata/annotation state/attachment index+bytes, broadcasts read-forbidden, keeps identity, and is idempotent', async () => {
+    const fixture = createFixture(undefined, { withCoordinator: true });
+    await fixture.ready();
+    seedTender(fixture);
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T2', revision: 2, title: '二号商机' }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.writeRemoved('user-A', { id: 'T2', reason: 'deleted', revision: 2 });
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-before-coordinator-403', { full: true });
+    expect(await fixture.attachmentCache!.writeAttachment(PRINCIPAL, { id: 'T1', version: 1, attachmentsVersion: 1, archiveState: 'active' }, 'att1', 'a.pdf', new Uint8Array([1, 2, 3])))
+      .toMatchObject({ ok: true });
+    const attachmentIndex = fixture.lifecycle.getAttachmentIndex('user-A', 'T1', 'att1', 1)!;
+    expect(await fixture.agentData.read('tender-radar', attachmentIndex.path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(tableCount(fixture, 'radar_tender')).toBe(2);
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(1);
+    expect(tableCount(fixture, 'radar_tender_removed')).toBe(1);
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(1);
+    fixture.events.length = 0;
+    fixture.setHandler((call) => call.method === 'GET' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ error: { code: 'FORBIDDEN', message: 'no' } }, 403) : undefined);
+
+    const denied = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(tableCount(fixture, 'radar_tender')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_cache')).toBe(0);
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
+    expect(tableCount(fixture, 'radar_tender_removed')).toBe(0);
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(0);
+    expect(fixture.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, rebuilding: 0, lastErrorCode: 'FORBIDDEN' });
+    expect(fixture.platform.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+    expect(await fixture.agentData.read('tender-radar', attachmentIndex.path, PRINCIPAL)).toMatchObject({ ok: false });
+    expect(fixture.events.some((event) => event.reason === 'read-forbidden' && event.code === 'FORBIDDEN')).toBe(true);
+    expect(fixture.events.some((event) => event.reason === 'permission-revoked' && event.errorCode === 'FORBIDDEN')).toBe(true);
+    expect(fixture.coordinator!.getStatus()).toMatchObject({ errorCode: 'FORBIDDEN' });
+    const generationAfterFirst = fixture.lifecycle.getSyncState('user-A')?.generation;
+
+    // Consecutive 403 is idempotent: no leftover rows, token stays null, generation unchanged, identity untouched.
+    const deniedAgain = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(deniedAgain).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(fixture.lifecycle.getSyncState('user-A')).toMatchObject({
+      syncToken: null, rebuilding: 0, lastErrorCode: 'FORBIDDEN', generation: generationAfterFirst,
+    });
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(0);
+    expect(fixture.platform.resolveAccount()).toEqual({ state: 'confirmed', accountKey: 'user-A' });
+  });
+
+  it('B16 production coordinator read 403 byte cleanup failure keeps attachment index/bytes retryable and reports onAttachmentCleanupError; retry clears', async () => {
+    const fixture = createFixture(undefined, { withCoordinator: true });
+    await fixture.ready();
+    seedTender(fixture);
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.commitSyncToken('user-A', 'tok-retry-403', { full: true });
+    expect(await fixture.attachmentCache!.writeAttachment(PRINCIPAL, { id: 'T1', version: 1, attachmentsVersion: 1, archiveState: 'active' }, 'att1', 'a.pdf', new Uint8Array([1, 2, 3])))
+      .toMatchObject({ ok: true });
+    const attachmentIndex = fixture.lifecycle.getAttachmentIndex('user-A', 'T1', 'att1', 1)!;
+    fixture.setHandler((call) => call.method === 'GET' && call.path === '/v1/tenders/T1/annotations'
+      ? json({ error: { code: 'FORBIDDEN', message: 'no' } }, 403) : undefined);
+    const spy = vi.spyOn(fixture.agentData, 'delete').mockResolvedValueOnce({ ok: false, error: { code: 'EACCES', message: 'denied' } });
+
+    const denied = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(tableCount(fixture, 'radar_annotation_state')).toBe(0);
+    expect(tableCount(fixture, 'radar_tender')).toBe(0);
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(1);
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', attachmentIndex.path, PRINCIPAL)).toMatchObject({ ok: true });
+    expect(fixture.cleanupErrors.at(-1)).toMatchObject({ reason: 'attachment-cleanup-failed', code: 'EACCES', count: 1 });
+    expect(fixture.lifecycle.getSyncState('user-A')).toMatchObject({ syncToken: null, lastErrorCode: 'FORBIDDEN' });
+
+    spy.mockRestore();
+    const retried = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders/T1/annotations' });
+    expect(retried).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(tableCount(fixture, 'radar_attachment_cache')).toBe(0);
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T1')).toEqual([]);
+    expect(await fixture.agentData.read('tender-radar', attachmentIndex.path, PRINCIPAL)).toMatchObject({ ok: false });
+  });
+
+  it('B17 coordinator delta removed deleted/excluded deletes both annotation_cache and annotation_state rows', () => {
+    const fixture = createFixture();
+    seedTender(fixture);
+    seedTender(fixture, 'user-A', tenderFixture({ id: 'T2', revision: 5, title: '二号商机' }));
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T1', [annotationFixture({ id: 'A1' })], { tenderRevision: 5, complete: true });
+    fixture.lifecycle.replaceTenderAnnotations('user-A', 'T2', [annotationFixture({ id: 'A2', tenderId: 'T2' })], { tenderRevision: 5, complete: true });
+    const state = fixture.lifecycle.getSyncState('user-A')!;
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T1')).toMatchObject({ tenderRevision: 5, complete: true });
+    expect(fixture.lifecycle.getAnnotationState('user-A', 'T2')).toMatchObject({ tenderRevision: 5, complete: true });
+    const result = fixture.lifecycle.applyDeltaPageForCoordinator('user-A', {
+      items: [], removed: [
+        { id: 'T1', reason: 'deleted', revision: 6 },
+        { id: 'T2', reason: 'excluded', revision: 6 },
+      ],
+      full: false, generation: state.generation, hasMore: false, syncToken: 'tok-after-removed',
+    });
+    expect(result).toMatchObject({ applied: true, removedApplied: 2, committed: true });
+    for (const id of ['T1', 'T2']) {
+      expect(fixture.lifecycle.getTender('user-A', id)).toBeUndefined();
+      expect(fixture.lifecycle.listAnnotations('user-A', id)).toEqual([]);
+      expect(fixture.lifecycle.getAnnotationState('user-A', id)).toBeUndefined();
+      expect(tableCountForTender(fixture, 'radar_annotation_cache', id)).toBe(0);
+      expect(tableCountForTender(fixture, 'radar_annotation_state', id)).toBe(0);
+    }
+    expect(fixture.lifecycle.getRemoved('user-A', 'T1')).toMatchObject({ reason: 'deleted' });
+    expect(fixture.lifecycle.getRemoved('user-A', 'T2')).toMatchObject({ reason: 'excluded' });
   });
 
   it('B14 ensureMetadataCleared idempotency: consecutive read 403s advance generation once and leave zero state rows', async () => {

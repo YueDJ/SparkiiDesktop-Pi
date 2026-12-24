@@ -169,9 +169,11 @@ export async function handleTenderRadarAnnotationAction(input: {
       lifecycle.applyAnnotationImport(accountKey, requestItems, parsed, lifecycleFieldsOf(result.data));
     }
   }
+  let deletedByRefresh = false;
+  let normalized: ReturnType<typeof normalizeConflictCurrent> | undefined;
   if (!result.ok && lifecycle && accountKey && CONFLICT_CODES.has(result.error.code)) {
     const currentRaw = (result.error as { current?: unknown }).current;
-    const normalized = normalizeConflictCurrent(currentRaw);
+    normalized = normalizeConflictCurrent(currentRaw) ?? undefined;
     const tenderId = parentTenderId ?? normalized?.id;
     let deletedByConflict = false;
     if (result.error.code === 'TENDER_DELETED') {
@@ -190,9 +192,25 @@ export async function handleTenderRadarAnnotationAction(input: {
           lifecycle.upsertTenderFromDetail(accountKey, refreshed.data);
         } else if (refreshed.error.status === 404 || refreshed.error.code === 'NOT_FOUND' || refreshed.error.code === 'TENDER_DELETED') {
           await lifecycle.markTenderDeleted(accountKey, tenderId, 'deleted', undefined, refreshed.error.code);
+          deletedByRefresh = true;
         }
       } catch { /* best effort */ }
     }
+  }
+  if (deletedByRefresh && !result.ok) {
+    // B18: 404 detail refresh tombstone overrides the original conflict so renderer shows TENDER_DELETED offline state.
+    const deletedCurrent = normalized
+      ? { ...normalized, deletedAt: normalized.deletedAt ?? new Date().toISOString() }
+      : undefined;
+    return {
+      ...result,
+      error: {
+        ...result.error,
+        code: 'TENDER_DELETED',
+        message: '商机已删除',
+        ...(deletedCurrent ? { current: deletedCurrent } : {}),
+      },
+    };
   }
   return result;
 }

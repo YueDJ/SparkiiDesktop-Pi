@@ -1017,6 +1017,28 @@ describe('P1-4 review blockers — UI refresh, retry keys, IME, migration and re
     expect(screen.getByText('当前账号无权查看团队商机')).toBeTruthy();
   });
 
+  it.each([
+    { label: 'permission-revoked', event: { type: 'radar-cache-changed', reason: 'permission-revoked', errorCode: 'FORBIDDEN' } },
+    { label: 'sync-status forbidden', event: { type: 'radar-cache-changed', reason: 'sync-status', status: 'forbidden', errorCode: 'FORBIDDEN' } },
+  ])('B16 production coordinator forbidden event (%s) clears selected team detail/rows, modal and shows forbidden state', async ({ event }) => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 200, headers: {}, data: { items: [ann('A1', { body: '旧团队正文' })], page: { hasMore: false } } }
+      : undefined;
+    renderSurface(fixture);
+    await openAnnotationTab();
+    await screen.findByText('旧团队正文');
+    fireEvent.click(screen.getByTestId('annotation-edit-A1'));
+    await screen.findByRole('textbox', { name: '编辑团队批注' });
+    act(() => fixture.emit('radar-cache-changed', event));
+    await waitFor(() => expect(screen.queryByText('旧团队正文')).toBeNull());
+    expect(screen.getByText('当前账号无权查看团队商机')).toBeTruthy();
+    expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
+    expect(screen.queryByTestId('annotation-edit-A1')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '编辑团队批注' })).toBeNull();
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+  });
+
   it('B5 create failed 503 then body changed: retry sends new key + new body (same body retry covered separately)', async () => {
     const fixture = createUiFixture();
     let posts = 0;
@@ -1710,6 +1732,44 @@ describe('P1-4 R2 review — B12 retry-skipped, B13 shared conflict convergence'
     fireEvent.click(screen.getByTestId('generate-detail'));
     expect(analysisPosts).toBe(0);
     expect(screen.getByTestId('radar-conflict-card').textContent).toContain('这条商机已归档');
+    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it.each([
+    { label: '409 REVISION_CONFLICT with current', status: 409, error: { code: 'REVISION_CONFLICT', message: 'stale', current: conflictCurrent({ revision: 8 }) } },
+    { label: '428 PRECONDITION_REQUIRED without current', status: 428, error: { code: 'PRECONDITION_REQUIRED', message: 'need refresh' } },
+  ])('B18 auto detail 404 broadcast + $label converges on one offline card, no conflict copy/refresh, no replay', async ({ status, error }) => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => {
+      if (request.method === 'GET' && request.path === '/v1/tenders/T1/annotations') {
+        return { status: 200, headers: {}, data: { items: [ann('A1', { canEdit: true, body: '原文' })], page: { hasMore: false } } };
+      }
+      if (request.method === 'PATCH' && request.path === '/v1/annotations/A1') {
+        // Main process already tombstoned + broadcast deleted without current after auto detail GET 404.
+        fixture.emit('radar-cache-changed', {
+          type: 'radar-cache-changed', reason: 'tender-removed', tenderId: 'T1', deleted: true, code: 'NOT_FOUND',
+        });
+        return { status, headers: {}, data: { error } };
+      }
+      return undefined;
+    };
+    renderSurface(fixture);
+    await openAnnotationTab();
+    fireEvent.click(await screen.findByTestId('annotation-edit-A1'));
+    fireEvent.change(await screen.findByRole('textbox', { name: '编辑团队批注' }), { target: { value: '冲突后404' } });
+    fireEvent.click(screen.getByTestId('annotation-edit-save'));
+    await screen.findByTestId('radar-conflict-card');
+    await waitFor(() => expect(screen.getAllByTestId('radar-conflict-card')).toHaveLength(1));
+    const card = screen.getByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('内容已下线');
+    expect(card.textContent).toContain('已导入的标书项目仍可在本机打开');
+    expect(card.textContent).not.toContain('这条商机已被其他人更新');
+    expect(card.textContent).not.toContain('需要先刷新');
+    expect(screen.queryByTestId('conflict-refresh')).toBeNull();
+    expect(screen.queryByText('原文')).toBeNull();
+    expect(screen.queryByTestId('annotation-team-zone')).toBeNull();
+    expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fixture.transport.requests.filter((request) => request.method === 'PATCH')).toHaveLength(1);
   });
 
