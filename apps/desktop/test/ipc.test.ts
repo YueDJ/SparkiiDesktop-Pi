@@ -7875,13 +7875,13 @@ describe('ipc user skill library', () => {
     }))).rejects.toThrow('合同审核工作区不可用');
     expect(existsSync(reparseTarget)).toBe(false);
 
-    // 5) 正规绝对路径仍成功创建，并写 workspace-file.mkdir allowed 审计
+    // 5) 正规绝对路径仍成功创建；按 P1 审计矩阵，区内成功 mkdir 不写 allowed 审计（仅失败/拒绝记）
     const created = await handlers.get('sparkii:createSession')!(null, {
       profileId: 'contract-review', workspacePath, workspaceKind: 'user',
     }) as { ok: boolean; sessionId?: string };
     expect(created).toMatchObject({ ok: true, sessionId });
     expect(existsSync(workspacePath)).toBe(true);
-    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'allowed' && e.resource === '.')).toBe(true);
+    expect(auditEvents.some((e) => e.action === 'workspace-file.mkdir' && e.decision === 'allowed')).toBe(false);
 
     // 6) 旧/已有会话打开分支：记录里的 workspacePath 落到受保护根也拒绝且不创建
     const validRow = rows.get(sessionId)!;
