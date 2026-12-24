@@ -19,6 +19,7 @@ import {
 import {
   LawLibraryClient,
   compareLawVersions,
+  lawCacheDir,
   lawCacheFilePath,
   type LawLibraryFs,
 } from '../electron/main/contract-review/law-library-client.js';
@@ -387,7 +388,8 @@ describe('law-library-client (N6 error semantics / ETag / cache / D4)', () => {
     expect(calls[0]!.url).toBe('https://platform.example/api/v1/client/contract-review/law-library/prc-contract-law?version=2026.12');
     expect(calls[0]!.headers.Authorization).toBe('Bearer spk_test');
     const expectedPath = lawCacheFilePath('/data', 'u1', 'prc-contract-law', '2026.12', snapA.checksum);
-    expect(expectedPath.replace(/\\/g, '/')).toContain('/users/u1/law-library/prc-contract-law/2026.12-');
+    expect(expectedPath.replace(/\\/g, '/')).toMatch(/^\/data\/contract-review\/users\/u1\/law-library\/prc-contract-law\/2026\.12-[0-9a-f]{16}\.json$/);
+    expect(lawCacheDir('/data', 'u1', 'prc-contract-law').replace(/\\/g, '/')).toBe('/data/contract-review/users/u1/law-library/prc-contract-law');
     expect(fs.files.has(expectedPath)).toBe(true);
     const written = JSON.parse(fs.files.get(expectedPath)!);
     expect(written.id).toBe('prc-contract-law');
