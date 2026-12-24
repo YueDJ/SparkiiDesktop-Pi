@@ -846,7 +846,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           workspaceRoot: rec?.workspacePath,
           profileId: rec?.profileId,
           audit: rt.audit,
-          logger,
         });
       });
     }

@@ -4958,7 +4958,8 @@ describe('ipc provider handlers', () => {
     expect(appended).toHaveLength(1);
     const row = JSON.stringify(appended[0]);
     expect(row).toContain('ontology.query');
-    expect(row).toContain('SELECT ?s WHERE');
+    expect(row).toContain('querySha256:');
+    expect(row).not.toContain('SELECT ?s WHERE');
     expect(row).not.toContain('token-');
   });
 

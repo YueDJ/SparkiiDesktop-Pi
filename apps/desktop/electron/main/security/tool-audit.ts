@@ -23,6 +23,7 @@ export interface RecordToolAuditInput {
   workspaceRoot?: string;
   profileId?: string;
   audit: ToolAuditSink;
+  /** @deprecated 不再写入日志，仅为兼容旧调用保留 */
   logger?: ToolAuditLogger;
 }
 
@@ -77,19 +78,6 @@ export async function recordToolAuditEvent(input: RecordToolAuditInput): Promise
       payloadSummary: JSON.stringify(payload),
     });
   } catch {
-    // Audit failure must never break tool execution or logging.
-  }
-  try {
-    input.logger?.log({
-      level: event.decision === 'denied' ? 'warn' : 'info',
-      msg: action,
-      ctx: {
-        sessionId: input.sessionId,
-        ...(input.profileId ? { profileId: input.profileId } : {}),
-        ...payload,
-      },
-    });
-  } catch {
-    // Logging must not break tool execution or audit.
+    // Audit failure must never break tool execution.
   }
 }

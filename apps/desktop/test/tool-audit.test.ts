@@ -57,12 +57,8 @@ describe('Main tool audit handler (local guard denials / failures)', () => {
     });
     expect(event.payloadSummary).not.toContain('TOP-SECRET-BODY');
     expect(event.payloadSummary).not.toContain('spk_secret-ticket');
-    expect(JSON.stringify(h.logEntries)).not.toContain('TOP-SECRET-BODY');
-    expect(h.logEntries[0]).toMatchObject({
-      level: 'warn',
-      msg: 'tool.local.denied',
-      ctx: expect.objectContaining({ sessionId: 's1', profileId: 'bid-writing', code: 'OUTSIDE_WORKSPACE' }),
-    });
+    expect(h.logEntries).toEqual([]);
+    expect(h.logger.log).not.toHaveBeenCalled();
   });
 
   it('redacts user home segments from external paths in audit payload and logs', async () => {
@@ -86,7 +82,7 @@ describe('Main tool audit handler (local guard denials / failures)', () => {
     expect(payload.rawPath).toBe('C:\\Users\\<user>\\Secrets\\note.txt');
     expect(payload.resolvedPath).toBe('C:\\Users\\<user>\\Secrets\\note.txt');
     expect(h.auditEvents[0].payloadSummary).not.toContain('alice');
-    expect(JSON.stringify(h.logEntries)).not.toContain('alice');
+    expect(h.logEntries).toEqual([]);
   });
 
   it('swallows synchronous audit sink failures instead of rejecting', async () => {
@@ -131,7 +127,7 @@ describe('Main tool audit handler (local guard denials / failures)', () => {
       resource: 'read',
       sessionId: 's2',
     });
-    expect(h.logEntries[0]).toMatchObject({ level: 'info', msg: 'tool.local.failed' });
+    expect(h.logEntries).toEqual([]);
     expect(JSON.parse(h.auditEvents[0].payloadSummary)).toMatchObject({ code: 'ENOENT' });
   });
 });

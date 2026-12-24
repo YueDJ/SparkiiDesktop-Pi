@@ -173,7 +173,7 @@ describe('executeOntologyTool', () => {
     expect(out.truncated).toBe(true);
   });
 
-  it('query 的审计摘要包含查询全文', async () => {
+  it('query 的审计摘要只含 querySha256 与长度，不含查询原文', async () => {
     const { fetchImpl } = routedFetch({
       '/api/v1/info': () => jsonValue(INFO),
       '/api/sparql': () => jsonValue({ rows: [] }),
@@ -186,9 +186,11 @@ describe('executeOntologyTool', () => {
       credential: 't',
       fetch: fetchImpl,
     });
-    expect(ontologyAuditSummary('ontology.query', { query: 'SELECT ?s WHERE { ?s ?p ?o }' }, out)).toContain(
-      'SELECT ?s WHERE { ?s ?p ?o }',
-    );
+    const summary = ontologyAuditSummary('ontology.query', { query: 'SELECT ?s WHERE { ?s ?p ?o }' }, out);
+    expect(summary).toContain('ontology.query');
+    expect(summary).toContain('querySha256:');
+    expect(summary).toContain('length:28');
+    expect(summary).not.toContain('SELECT ?s');
   });
 
   it('未知工具名被拒绝', async () => {
