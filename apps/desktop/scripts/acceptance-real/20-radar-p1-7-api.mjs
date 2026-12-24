@@ -6,20 +6,49 @@ import { createPublicKey, randomUUID, publicEncrypt, constants } from 'node:cryp
 
 const args = process.argv.slice(2);
 const credsFileArg = args.indexOf('--creds-file');
-const creds = { ...process.env };
+// Whitelist-only environment copy: never clone the full process.env into a script object.
+const ENV_KEYS = new Set([
+  'BASE_URL', 'RADAR_TEST_BASE_URL', 'ALLOW_TEST_HOST',
+  'TEST_ADMIN_EMAIL', 'TEST_ADMIN_PASSWORD', 'TEST_ADMIN_ID',
+  'TEST_MEMBER_EMAIL', 'TEST_MEMBER_PASSWORD', 'TEST_MEMBER_ID',
+  'SAMPLE_ARCHIVED_CLAIMED_BY_MEMBER', 'SAMPLE_ARCHIVED_CLAIMED_BY_ADMIN',
+  'SAMPLE_ARCHIVED_UNCLAIMED', 'SAMPLE_WITH_ATTACHMENTS',
+]);
+const creds = {};
+for (const key of ENV_KEYS) {
+  if (typeof process.env[key] === 'string') creds[key] = process.env[key];
+}
 if (credsFileArg >= 0) {
   const file = args[credsFileArg + 1];
   if (!file) throw new Error('missing --creds-file path');
   for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
     const match = /^([A-Z0-9_]+)=(.*?)(?:\s+#.*)?$/.exec(line.trim());
-    if (match) creds[match[1]] = match[2].trim();
+    if (match && ENV_KEYS.has(match[1])) creds[match[1]] = match[2].trim();
   }
 }
 const base = (creds.RADAR_TEST_BASE_URL || creds.BASE_URL || '').replace(/\/$/, '');
 if (!base) throw new Error('BASE_URL missing');
+// Hard safety boundary: refuse production and any non-whitelisted host BEFORE login/write requests.
+const PROD_HOST = '113.46.158.86';
+const ALLOWED_HOSTS = new Set(['1.94.55.61', ...(creds.ALLOW_TEST_HOST ?? '').split(',').map((host) => host.trim()).filter(Boolean)]);
+let targetUrl;
+try { targetUrl = new URL(base); } catch { throw new Error('BASE_URL is not a valid URL'); }
+if (!['http:', 'https:'].includes(targetUrl.protocol)) throw new Error('BASE_URL must be http(s)');
+if (targetUrl.hostname === PROD_HOST || !ALLOWED_HOSTS.has(targetUrl.hostname)) {
+  console.error(`[radar-p1-7] refusing target host (not a whitelisted test host): ${targetUrl.hostname}`);
+  process.exit(3);
+}
+console.error(`[radar-p1-7] validated test host: ${targetUrl.host}`);
+const CONFLICT_KEYS = ['id', 'revision', 'contentVersion', 'attachmentsVersion', 'archiveState', 'archivedAt', 'archiveReason', 'deadline', 'followUpStatus', 'claimedBy', 'title', 'updatedAt', 'deletedAt'].sort();
 const checks = [];
 const mutations = { annotations: [], feedback: null, archive: [], status: null, claim: null, tenderRevisions: {} };
 const attach = (name, pass, detail) => checks.push({ name, pass: Boolean(pass), detail });
+const hasLifecycle6 = (body, expectedArchive) => Boolean(body) && typeof body.revision === 'number' && Number.isSafeInteger(body.revision)
+  && typeof body.contentVersion === 'number' && typeof body.attachmentsVersion === 'number'
+  && (body.archiveState === 'active' || body.archiveState === 'archived')
+  && Object.prototype.hasOwnProperty.call(body, 'archivedAt')
+  && Object.prototype.hasOwnProperty.call(body, 'archiveReason')
+  && (expectedArchive === undefined || body.archiveState === expectedArchive);
 
 async function login(email, password, deviceName) {
   const keyRes = await fetch(base + '/api/v1/client/login/public_key');
@@ -34,7 +63,7 @@ async function login(email, password, deviceName) {
   });
   const body = await res.json();
   if (body.code !== 0 || !body.data?.token) throw new Error(`login failed code=${body.code}`);
-  return body.data.token;
+  return { token: body.data.token, userId: body.data.user?.id ?? null };
 }
 
 function auth(token) { return { Authorization: `Bearer ${token}` }; }
@@ -73,15 +102,17 @@ function decodedCursor(cursor) {
 const isOffsetCursor = (cursor) => /^o:\d+$/.test(decodedCursor(cursor));
 
 try {
-  const admin = await login(creds.TEST_ADMIN_EMAIL, creds.TEST_ADMIN_PASSWORD, 'p1-7-admin');
-  const member = await login(creds.TEST_MEMBER_EMAIL, creds.TEST_MEMBER_PASSWORD, 'p1-7-member');
+  const adminLogin = await login(creds.TEST_ADMIN_EMAIL, creds.TEST_ADMIN_PASSWORD, 'p1-7-admin');
+  const memberLogin = await login(creds.TEST_MEMBER_EMAIL, creds.TEST_MEMBER_PASSWORD, 'p1-7-member');
+  const admin = adminLogin.token;
+  const member = memberLogin.token;
+  const adminUserId = adminLogin.userId;
 
   const me = await readJson(admin, '/v1/me');
   const meMember = await readJson(member, '/v1/me');
   const caps = me.body?.capabilities ?? {};
   attach('capabilities all true (admin)', caps.lifecycle === true && caps.delta === true && caps.annotations === true && caps.writeIdempotency === true, caps);
   attach('capabilities all true (member)', meMember.body?.capabilities?.lifecycle === true && meMember.body?.capabilities?.delta === true && meMember.body?.capabilities?.annotations === true && meMember.body?.capabilities?.writeIdempotency === true, meMember.body?.capabilities);
-  attach('sync token version 3 in /v1/me?', !('syncToken' in (me.body ?? {})) || true, 'capabilities presence is the gate; version verified by deploy baseline');
 
   const SAMPLE_ARCHIVED = creds.SAMPLE_ARCHIVED_CLAIMED_BY_MEMBER;
   const SAMPLE_ATTACH = creds.SAMPLE_WITH_ATTACHMENTS;
@@ -91,14 +122,14 @@ try {
   const activeEtag = activeList.headers.get('etag');
   attach('list active 200 + counts/page/items', activeList.status === 200 && Array.isArray(activeList.body?.items) && activeList.body?.page && activeList.body?.counts, { status: activeList.status, count: activeList.body?.items?.length, etag: Boolean(activeEtag) });
   const firstActive = activeList.body?.items?.[0] ?? {};
-  attach('list omits withdrawn annotationCount/claimedByName', !('annotationCount' in firstActive) && !('claimedByName' in firstActive), { keys: Object.keys(firstActive).filter((k) => /annotation|claimedBy/.test(k)) });
+  attach('list omits withdrawn annotationCount/claimedByName', Array.isArray(activeList.body?.items) && activeList.body.items.every((item) => !('annotationCount' in item) && !('claimedByName' in item)), { firstKeys: Object.keys(firstActive).filter((k) => /annotation|claimedBy/.test(k)) });
   const active304 = activeEtag ? await readJson(admin, '/v1/tenders?limit=5&archiveState=active', { 'If-None-Match': activeEtag }) : null;
   attach('list ETag conditional -> 304', active304?.status === 304, { status: active304?.status });
   const offsetList = await readJson(admin, '/v1/tenders?limit=5&archiveState=active');
   attach('legacy/offset cursor o:N for active window (opaque base64)', isOffsetCursor(offsetList.body?.page?.cursor), { decodedCursor: decodedCursor(offsetList.body?.page?.cursor) });
 
   const archivedList = await readJson(admin, '/v1/tenders?limit=10&archiveState=archived');
-  attach('list archived 200 contains archived samples', archivedList.status === 200 && archivedList.body?.items?.every((item) => item.archiveState === 'archived') && archivedList.body?.items?.some((item) => item.id === SAMPLE_ARCHIVED), { count: archivedList.body?.items?.length, keysetCursor: typeof archivedList.body?.page?.cursor === 'string' && !archivedList.body.page.cursor.startsWith('o:') });
+  attach('list archived 200 all archived + keyset cursor shape', archivedList.status === 200 && Array.isArray(archivedList.body?.items) && archivedList.body.items.length > 0 && archivedList.body.items.every((item) => item.archiveState === 'archived') && !isOffsetCursor(archivedList.body?.page?.cursor), { count: archivedList.body?.items?.length, hasCursor: Boolean(archivedList.body?.page?.cursor), decodedCursor: decodedCursor(archivedList.body?.page?.cursor) });
 
   const detailActive = await readJson(admin, `/v1/tenders/${SAMPLE_ATTACH}`);
   const detailActiveEtag = detailActive.headers.get('etag');
@@ -107,7 +138,7 @@ try {
   const detail304 = detailActiveEtag ? await readJson(admin, `/v1/tenders/${SAMPLE_ATTACH}`, { 'If-None-Match': detailActiveEtag }) : null;
   attach('detail ETag conditional -> 304', detail304?.status === 304, { status: detail304?.status });
   const detailArchived = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
-  attach('archived detail shape', detailArchived.status === 200 && detailArchived.body?.archiveState === 'archived' && detailArchived.body?.archiveReason === 'manual' && detailArchived.body?.archiveOverride === false, { revision: detailArchived.body?.revision, archiveOverride: detailArchived.body?.archiveOverride });
+  attach('sample detail read 200 + lifecycle fields', detailArchived.status === 200 && typeof detailArchived.body?.revision === 'number' && hasLifecycle6(detailArchived.body), { revision: detailArchived.body?.revision, archiveState: detailArchived.body?.archiveState, archiveOverride: detailArchived.body?.archiveOverride });
 
   const timeline0 = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}/timeline`);
   attach('timeline top-level array', timeline0.status === 200 && Array.isArray(timeline0.body), { len: Array.isArray(timeline0.body) ? timeline0.body.length : null, kinds: Array.isArray(timeline0.body) ? [...new Set(timeline0.body.map((event) => event.kind))] : [] });
@@ -160,14 +191,31 @@ try {
   attach('news legacy array vs parameterized page', newsLegacy.status === 200 && Array.isArray(newsLegacy.body) && newsPage.status === 200 && Array.isArray(newsPage.body?.items), { legacy: Array.isArray(newsLegacy.body) ? newsLegacy.body.length : null, page: newsPage.body?.items?.length });
 
   // ── Write paths on archived sample ──────────────────────────────────────
-  let rev = detailArchived.body.revision;
-  const initialArchived = { id: SAMPLE_ARCHIVED, revision: rev, archiveState: detailArchived.body.archiveState, archiveOverride: detailArchived.body.archiveOverride };
   const ts = Date.now();
+  let preDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
+  const initialSample = { revision: preDetail.body?.revision, archiveState: preDetail.body?.archiveState };
+  if (preDetail.body?.archiveState !== 'archived') {
+    const preArchive = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${preDetail.body?.revision}"`, idempotencyKey: `p1-7-pre-archive-${ts}` });
+    const preData = preArchive.body?.data ?? {};
+    attach('admin archive creates archived sample state (+6 lifecycle fields)', platformCode(preArchive) === 0 && preData.archiveState === 'archived' && preData.archiveOverride === false && hasLifecycle6(preData, 'archived'), { http: preArchive.status, code: platformCode(preArchive), beforeRevision: preDetail.body?.revision, afterRevision: preData.revision });
+    const preArchiveMutation = { id: SAMPLE_ARCHIVED, action: 'pre-archive', beforeRevision: preDetail.body?.revision ?? null, afterRevision: preData.revision ?? null, auditId: null };
+    mutations.archive.push(preArchiveMutation);
+    preDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
+    const preArchiveTimeline = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}/timeline`);
+    const preArchiveAudit = (preArchiveTimeline.body ?? []).find((event) => event.kind === 'archived' && typeof event.id === 'string' && event.id.startsWith('audit-'));
+    if (preArchiveAudit) preArchiveMutation.auditId = preArchiveAudit.id;
+  }
+  let rev = preDetail.body?.revision;
+  const initialArchived = { id: SAMPLE_ARCHIVED, revision: initialSample.revision, archiveState: initialSample.archiveState, archiveOverride: preDetail.body?.archiveOverride };
+  attach('archived detail shape before writes (manual, override=false)', preDetail.status === 200 && preDetail.body?.archiveState === 'archived' && preDetail.body?.archiveReason === 'manual' && preDetail.body?.archiveOverride === false, { revision: rev, archiveOverride: preDetail.body?.archiveOverride });
+
   const archivedClaim = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/claim`, { body: {}, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-claim-archived-${ts}` });
-  attach('archived claim -> 409 TENDER_ARCHIVED with current (13 keys, no claimedByName)', archivedClaim.status === 409 && errCode(archivedClaim) === 'TENDER_ARCHIVED' && archivedClaim.body?.error?.current?.revision === rev && !('claimedByName' in (archivedClaim.body?.error?.current ?? {})), { status: archivedClaim.status, code: errCode(archivedClaim), currentKeys: Object.keys(archivedClaim.body?.error?.current ?? {}) });
+  const claimCurrent = archivedClaim.body?.error?.current ?? {};
+  const claimCurrentKeys = Object.keys(claimCurrent).sort();
+  attach('archived claim -> 409 TENDER_ARCHIVED with exact 13-key current (no claimedByName)', archivedClaim.status === 409 && errCode(archivedClaim) === 'TENDER_ARCHIVED' && claimCurrent.revision === rev && claimCurrentKeys.length === 13 && JSON.stringify(claimCurrentKeys) === JSON.stringify(CONFLICT_KEYS) && !('claimedByName' in claimCurrent), { status: archivedClaim.status, code: errCode(archivedClaim), currentKeys: claimCurrentKeys });
 
   const adminMissingKey = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${rev}"` });
-  attach('admin archive requires Idempotency-Key', platformCode(adminMissingKey) === 400 && (adminMissingKey.body?.data?.errorCode === 'VALIDATION_ERROR'), { http: adminMissingKey.status, code: platformCode(adminMissingKey), errorCode: adminMissingKey.body?.data?.errorCode });
+  attach('admin archive requires Idempotency-Key', platformCode(adminMissingKey) === 400 && adminMissingKey.body?.data?.errorCode === 'VALIDATION_ERROR', { http: adminMissingKey.status, code: platformCode(adminMissingKey), errorCode: adminMissingKey.body?.data?.errorCode });
   const adminMissingIfMatch = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, idempotencyKey: `p1-7-missing-ifmatch-${ts}` });
   attach('admin archive requires If-Match', platformCode(adminMissingIfMatch) === 400 && adminMissingIfMatch.body?.data?.errorCode === 'PRECONDITION_REQUIRED', { http: adminMissingIfMatch.status, code: platformCode(adminMissingIfMatch), errorCode: adminMissingIfMatch.body?.data?.errorCode });
 
@@ -175,21 +223,26 @@ try {
   const annBody = `P1-7 真机验收批注 ${ts}`;
   const annCreate = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/annotations`, { body: { body: annBody, visibility: 'team' }, ifMatch: `W/"${rev}"`, idempotencyKey: annCreateKey });
   const ann = annCreate.body ?? {};
-  attach('annotation create on archived tender (201 + 6 lifecycle fields)', (annCreate.status === 201 || annCreate.status === 200) && typeof ann.id === 'string' && typeof ann.revision === 'number' && ann.archiveState === 'archived', { status: annCreate.status, id: ann.id, revision: ann.revision });
-  rev = ann.revision ?? rev;
-  mutations.annotations.push({ id: ann.id, action: 'create+update+delete', createRevision: rev, archiveState: 'archived' });
+  const annMutation = { id: ann.id, action: 'create+update+delete', createRevision: ann.revision ?? null, updateRevision: null, deleteRevision: null, archiveState: 'archived' };
+  mutations.annotations.push(annMutation);
+  attach('annotation create on archived tender (201 + 6 lifecycle fields)', (annCreate.status === 201 || annCreate.status === 200) && typeof ann.id === 'string' && hasLifecycle6(annCreate.body, 'archived'), { status: annCreate.status, id: ann.id, revision: ann.revision, keys: Object.keys(annCreate.body ?? {}) });
+  if (typeof ann.revision === 'number') rev = ann.revision;
   const annReplay = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/annotations`, { body: { body: annBody, visibility: 'team' }, ifMatch: `W/"${rev - 1}"`, idempotencyKey: annCreateKey });
-  attach('annotation create idempotent replay same id/revision', annReplay.status === 200 || annReplay.status === 201 ? annReplay.body?.id === ann.id && annReplay.body?.revision === ann.revision : false, { status: annReplay.status, replayed: annReplay.headers.get('idempotent-replayed') === 'true', sameId: annReplay.body?.id === ann.id });
+  attach('annotation create idempotent replay same id/revision + 6 fields', (annReplay.status === 200 || annReplay.status === 201) && annReplay.body?.id === ann.id && annReplay.body?.revision === ann.revision && hasLifecycle6(annReplay.body, 'archived'), { status: annReplay.status, replayed: annReplay.headers.get('idempotent-replayed') === 'true', sameId: annReplay.body?.id === ann.id });
 
+  const revBeforeMember = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
   const memberPatch = await writeJson(member, 'PATCH', `/v1/annotations/${ann.id}`, { body: { body: 'member edit attempt' }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-member-edit-${ts}` });
-  attach('member cannot edit admin annotation (403, no revision bump)', memberPatch.status === 403 && (errCode(memberPatch) === 'FORBIDDEN' || memberPatch.status === 403), { status: memberPatch.status, code: errCode(memberPatch) });
+  const revAfterMember = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
+  attach('member cannot edit admin annotation (403 FORBIDDEN, revision unchanged)', memberPatch.status === 403 && errCode(memberPatch) === 'FORBIDDEN' && revAfterMember === revBeforeMember, { status: memberPatch.status, code: errCode(memberPatch), revisionBefore: revBeforeMember, revisionAfter: revAfterMember });
 
   const annPatch = await writeJson(admin, 'PATCH', `/v1/annotations/${ann.id}`, { body: { body: `P1-7 真机验收批注（已编辑） ${ts}` }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-ann-update-${ts}` });
-  attach('annotation update 200 + editedAt + revision', annPatch.status === 200 && Boolean(annPatch.body?.editedAt) && typeof annPatch.body?.revision === 'number' && annPatch.body.revision > rev, { status: annPatch.status, revision: annPatch.body?.revision });
+  attach('annotation update 200 + editedAt + revision + 6 lifecycle fields', annPatch.status === 200 && Boolean(annPatch.body?.editedAt) && typeof annPatch.body?.revision === 'number' && annPatch.body.revision > rev && hasLifecycle6(annPatch.body, 'archived'), { status: annPatch.status, revision: annPatch.body?.revision });
   if (typeof annPatch.body?.revision === 'number') rev = annPatch.body.revision;
+  annMutation.updateRevision = annPatch.body?.revision ?? null;
   const annDelete = await writeJson(admin, 'DELETE', `/v1/annotations/${ann.id}`, { ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-ann-delete-${ts}` });
-  attach('annotation delete 200 + revision', annDelete.status === 200 && typeof annDelete.body?.revision === 'number' && Boolean(annDelete.body?.deletedAt), { status: annDelete.status, revision: annDelete.body?.revision });
+  attach('annotation delete 200 + deletedAt + 6 lifecycle fields', annDelete.status === 200 && typeof annDelete.body?.revision === 'number' && Boolean(annDelete.body?.deletedAt) && hasLifecycle6(annDelete.body, 'archived'), { status: annDelete.status, revision: annDelete.body?.revision });
   if (typeof annDelete.body?.revision === 'number') rev = annDelete.body.revision;
+  annMutation.deleteRevision = annDelete.body?.revision ?? null;
 
   const sourceLocalId = `p1-7-import-${ts}`;
   const importBody = { items: [{ tenderId: SAMPLE_ARCHIVED, sourceLocalId, body: `P1-7 真机验收导入 ${ts}`, createdAt: new Date().toISOString() }] };
@@ -197,55 +250,61 @@ try {
   const imported = await writeJson(admin, 'POST', '/v1/annotations/import', { body: importBody, idempotencyKey: importKey });
   const importedItem = imported.body?.importedItems?.[0];
   const importedRev = imported.body?.tenderRevisions?.find((row) => row.tenderId === SAMPLE_ARCHIVED)?.revision;
-  attach('import 200 importedItems + per-tender revision', imported.status === 200 && imported.body?.imported === 1 && importedItem?.sourceLocalId === sourceLocalId && typeof importedItem?.tenderId === 'string' && typeof importedRev === 'number', { status: imported.status, imported: imported.body?.imported, revision: importedRev });
+  const importMutation = { id: importedItem?.id ?? null, action: 'import+delete', sourceLocalId, createRevision: importedRev ?? null, deleteRevision: null };
+  mutations.annotations.push(importMutation);
+  attach('import 200 importedItems + per-tender revision + 6 lifecycle fields', imported.status === 200 && imported.body?.imported === 1 && importedItem?.sourceLocalId === sourceLocalId && typeof importedItem?.tenderId === 'string' && typeof importedRev === 'number' && hasLifecycle6(imported.body, 'archived'), { status: imported.status, imported: imported.body?.imported, revision: importedRev });
   if (typeof importedRev === 'number') rev = importedRev;
-  mutations.annotations.push({ id: importedItem?.id, action: 'import+delete', sourceLocalId, createRevision: importedRev });
   const importReplay = await writeJson(admin, 'POST', '/v1/annotations/import', { body: importBody, idempotencyKey: importKey });
-  attach('import same key replay keeps same id', importReplay.status === 200 && importReplay.body?.importedItems?.[0]?.id === importedItem?.id, { status: importReplay.status, replayed: importReplay.headers.get('idempotent-replayed') === 'true' });
+  attach('import same key replay keeps same id + 6 lifecycle fields', importReplay.status === 200 && importReplay.body?.importedItems?.[0]?.id === importedItem?.id && hasLifecycle6(importReplay.body, 'archived'), { status: importReplay.status, replayed: importReplay.headers.get('idempotent-replayed') === 'true' });
   const importDup = await writeJson(admin, 'POST', '/v1/annotations/import', { body: importBody, idempotencyKey: `p1-7-import-dup-${ts}` });
   attach('import duplicate sourceLocalId -> skipped duplicate(existingId)', importDup.status === 200 && importDup.body?.imported === 0 && importDup.body?.skipped?.[0]?.reason === 'duplicate' && importDup.body?.skipped?.[0]?.existingId === importedItem?.id, { status: importDup.status, skipped: importDup.body?.skipped?.[0]?.reason });
   if (typeof importedItem?.id === 'string') {
     const curDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
     const curRev = curDetail.body?.revision ?? rev;
     const importedDelete = await writeJson(admin, 'DELETE', `/v1/annotations/${importedItem.id}`, { ifMatch: `W/"${curRev}"`, idempotencyKey: `p1-7-import-delete-${ts}` });
-    attach('imported annotation delete 200', importedDelete.status === 200 && typeof importedDelete.body?.revision === 'number', { status: importedDelete.status, revision: importedDelete.body?.revision });
+    attach('imported annotation delete 200 + 6 lifecycle fields', importedDelete.status === 200 && typeof importedDelete.body?.revision === 'number' && hasLifecycle6(importedDelete.body, 'archived'), { status: importedDelete.status, revision: importedDelete.body?.revision });
     if (typeof importedDelete.body?.revision === 'number') rev = importedDelete.body.revision;
+    importMutation.deleteRevision = importedDelete.body?.revision ?? null;
   }
 
-  // ── Archive lifecycle: unarchive -> active -> status writes -> re-archive restore ──
+  // ── Archived status backfill (must run while still archived) -> unarchive -> restore status ──
+  const beforeStatus = preDetail.body?.followUp?.status ?? 'new';
+  const statusArchived = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/status`, { body: { status: 'won', note: `p1-7-archived-result-${ts}` }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-status-archived-${ts}` });
+  attach('archived row status backfill (won) 200 + 6 lifecycle fields', statusArchived.status === 200 && statusArchived.body?.status === 'won' && typeof statusArchived.body?.revision === 'number' && statusArchived.body.revision > rev && hasLifecycle6(statusArchived.body, 'archived'), { status: statusArchived.status, revision: statusArchived.body?.revision, keys: Object.keys(statusArchived.body ?? {}) });
+  if (typeof statusArchived.body?.revision === 'number') rev = statusArchived.body.revision;
+
   const beforeUnarchiveRev = rev;
   const unarchive = await writeJson(admin, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/unarchive`, { body: {}, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-unarchive-${ts}` });
   const unarchiveData = unarchive.body?.data ?? {};
-  attach('admin unarchive: active + override=true + revision bump', platformCode(unarchive) === 0 && unarchiveData.archiveState === 'active' && unarchiveData.archiveOverride === true && unarchiveData.revision > beforeUnarchiveRev, { http: unarchive.status, code: platformCode(unarchive), revisionBefore: beforeUnarchiveRev, revisionAfter: unarchiveData.revision, archiveOverride: unarchiveData.archiveOverride });
+  attach('admin unarchive: active + override=true + revision bump + 6 lifecycle fields', platformCode(unarchive) === 0 && unarchiveData.archiveState === 'active' && unarchiveData.archiveOverride === true && unarchiveData.revision > beforeUnarchiveRev && hasLifecycle6(unarchiveData, 'active'), { http: unarchive.status, code: platformCode(unarchive), revisionBefore: beforeUnarchiveRev, revisionAfter: unarchiveData.revision, archiveOverride: unarchiveData.archiveOverride });
   if (typeof unarchiveData.revision === 'number') rev = unarchiveData.revision;
-  mutations.archive.push({ id: SAMPLE_ARCHIVED, action: 'unarchive', beforeRevision: beforeUnarchiveRev, afterRevision: rev });
+  const unarchiveMutation = { id: SAMPLE_ARCHIVED, action: 'unarchive', beforeRevision: beforeUnarchiveRev, afterRevision: rev, auditId: null };
+  mutations.archive.push(unarchiveMutation);
 
   const afterUnarchiveTimeline = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}/timeline`);
   const restoredEvents = (afterUnarchiveTimeline.body ?? []).filter((event) => event.kind === 'restored');
   const restoredAudit = restoredEvents.map((event) => event.id).find((id) => id.startsWith('audit-')) ?? null;
-  if (restoredAudit) mutations.archive.at(-1).auditId = restoredAudit;
+  unarchiveMutation.auditId = restoredAudit;
 
-  const beforeStatus = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.followUp?.status;
-  const statusSet = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/status`, { body: { status: 'following', note: `p1-7-acceptance-${ts}` }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-status-set-${ts}` });
-  attach('status write 200 with revision + note', statusSet.status === 200 && typeof statusSet.body?.revision === 'number' && statusSet.body?.status === 'following', { status: statusSet.status, revision: statusSet.body?.revision });
-  if (typeof statusSet.body?.revision === 'number') rev = statusSet.body.revision;
-  const statusRestore = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/status`, { body: { status: beforeStatus ?? 'new', note: '' }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-status-restore-${ts}` });
-  attach('status restore 200 with fresh revision', statusRestore.status === 200 && typeof statusRestore.body?.revision === 'number', { status: statusRestore.status, restoresTo: beforeStatus ?? 'new', revision: statusRestore.body?.revision });
+  const statusRestore = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ARCHIVED}/status`, { body: { status: beforeStatus, note: '' }, ifMatch: `W/"${rev}"`, idempotencyKey: `p1-7-status-restore-${ts}` });
+  attach('active status restore 200 + 6 lifecycle fields', statusRestore.status === 200 && statusRestore.body?.status === beforeStatus && typeof statusRestore.body?.revision === 'number' && statusRestore.body.revision > rev && hasLifecycle6(statusRestore.body, 'active'), { status: statusRestore.status, restoresTo: beforeStatus, revision: statusRestore.body?.revision });
   if (typeof statusRestore.body?.revision === 'number') rev = statusRestore.body.revision;
-  mutations.status = { id: SAMPLE_ARCHIVED, beforeStatus: beforeStatus ?? null, restoreStatus: beforeStatus ?? 'new', revisions: [statusSet.body?.revision, statusRestore.body?.revision] };
+  mutations.status = { id: SAMPLE_ARCHIVED, beforeStatus, archivedWrite: { status: 'won', revision: statusArchived.body?.revision ?? null }, restore: { status: beforeStatus, revision: statusRestore.body?.revision ?? null } };
 
   // Active sample claim/release round trip.
   const claimDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ATTACH}`);
   const claimRev = claimDetail.body?.revision;
   const claimStart = await writeJson(admin, 'POST', `/v1/tenders/${SAMPLE_ATTACH}/claim`, { body: {}, ifMatch: `W/"${claimRev}"`, idempotencyKey: `p1-7-claim-${ts}` });
-  attach('claim active tender 200 + revision', claimStart.status === 200 && typeof claimStart.body?.revision === 'number' && claimStart.body.revision > claimRev, { status: claimStart.status, revision: claimStart.body?.revision });
+  attach('claim active tender 200 + owner + revision + 6 lifecycle fields', claimStart.status === 200 && claimStart.body?.userId === adminUserId && typeof claimStart.body?.revision === 'number' && claimStart.body.revision > claimRev && hasLifecycle6(claimStart.body, 'active'), { status: claimStart.status, revision: claimStart.body?.revision, owner: claimStart.body?.userId ?? null, keys: Object.keys(claimStart.body ?? {}) });
   let claimRevAfter = claimStart.body?.revision ?? claimRev;
   const release = await writeJson(admin, 'DELETE', `/v1/tenders/${SAMPLE_ATTACH}/claim`, { ifMatch: `W/"${claimRevAfter}"`, idempotencyKey: `p1-7-release-${ts}` });
-  attach('release claim 200 + revision', release.status === 200 && typeof release.body?.revision === 'number', { status: release.status, revision: release.body?.revision });
+  attach('release claim 200 + revision + 6 lifecycle fields', release.status === 200 && typeof release.body?.revision === 'number' && hasLifecycle6(release.body, 'active'), { status: release.status, revision: release.body?.revision, keys: Object.keys(release.body ?? {}) });
   claimRevAfter = release.body?.revision ?? claimRevAfter;
   const claimFinal = await readJson(admin, `/v1/tenders/${SAMPLE_ATTACH}`);
   attach('claim released state restored (no current claim)', claimFinal.body?.claim == null || !claimFinal.body?.claim?.userId, { revision: claimFinal.body?.revision, claim: claimFinal.body?.claim?.userId ?? null });
-  mutations.claim = { id: SAMPLE_ATTACH, beforeRevision: claimRev, afterRevision: claimFinal.body?.revision ?? claimRevAfter };
+  const claimTimeline = await readJson(admin, `/v1/tenders/${SAMPLE_ATTACH}/timeline`);
+  const claimEvents = (claimTimeline.body ?? []).filter((event) => event.kind === 'claimed' || event.kind === 'released').slice(0, 2).map((event) => event.id);
+  mutations.claim = { id: SAMPLE_ATTACH, beforeRevision: claimRev, claimRevision: claimStart.body?.revision ?? null, releaseRevision: release.body?.revision ?? null, afterRevision: claimFinal.body?.revision ?? claimRevAfter, timelineEventIds: claimEvents };
 
   // Feedback on a tender with a succeeded team analysis.
   const withDetail = await readJson(admin, '/v1/tenders?hasDetail=true&limit=1&archiveState=all');
@@ -258,7 +317,7 @@ try {
     const timeline = await readJson(admin, `/v1/tenders/${feedbackTender.id}/timeline`);
     const feedbackEvent = (timeline.body ?? []).find((event) => event.kind === 'feedback'
       && (event.id === `feedback-${feedback.body?.feedbackId}` || event.payload?.feedbackId === feedback.body?.feedbackId));
-    attach('feedback write 200 + feedbackId/revision + timeline event', feedback.status === 200 && (typeof feedback.body?.feedbackId === 'string' || typeof feedback.body?.revision === 'number') && typeof feedback.body?.revision === 'number', { status: feedback.status, revision: feedback.body?.revision, feedbackId: feedback.body?.feedbackId, timelineEvent: feedbackEvent?.id ?? null });
+    attach('feedback write 200 + feedbackId/revision/timeline event + 6 lifecycle fields', feedback.status === 200 && typeof feedback.body?.feedbackId === 'string' && feedback.body.feedbackId.length > 0 && Boolean(feedbackEvent) && typeof feedback.body?.revision === 'number' && feedback.body.revision > fRev && hasLifecycle6(feedback.body, 'active'), { status: feedback.status, revision: feedback.body?.revision, feedbackId: feedback.body?.feedbackId ?? null, timelineEvent: feedbackEvent?.id ?? null, keys: Object.keys(feedback.body ?? {}) });
     mutations.feedback = { tenderId: feedbackTender.id, analysisId, feedbackId: feedback.body?.feedbackId ?? null, revisionBefore: fRev, revisionAfter: feedback.body?.revision ?? null, timelineEventId: feedbackEvent?.id ?? null };
   } else {
     attach('feedback write (no analysis sample found)', false, 'no tender with analysisSummary.analysisId');
@@ -268,8 +327,11 @@ try {
   // unarchive; do NOT archive it again — that was a P1-7 acceptance-script mistake corrected after
   // PlatformOwner review).
   const finalDetail = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`);
-  attach('sample left active after unarchive (override=true, reason/archivedAt cleared)', finalDetail.body?.archiveState === 'active' && finalDetail.body?.archiveOverride === true && finalDetail.body?.archiveReason == null && finalDetail.body?.archivedAt == null, { revision: finalDetail.body?.revision, archiveState: finalDetail.body?.archiveState, archiveOverride: finalDetail.body?.archiveOverride });
-  mutations.tenderRevisions[SAMPLE_ARCHIVED] = { initial: initialArchived.revision, final: finalDetail.body?.revision };
+  attach('sample left active after unarchive (override=true, reason/archivedAt cleared, 6 fields)', finalDetail.body?.archiveState === 'active' && finalDetail.body?.archiveOverride === true && finalDetail.body?.archiveReason == null && finalDetail.body?.archivedAt == null && hasLifecycle6(finalDetail.body, 'active'), { revision: finalDetail.body?.revision, archiveState: finalDetail.body?.archiveState, archiveOverride: finalDetail.body?.archiveOverride });
+  const finalActiveList = await readJson(admin, '/v1/tenders?archiveState=active&limit=100');
+  const finalArchivedList = await readJson(admin, '/v1/tenders?archiveState=archived&limit=20');
+  attach('final lists reflect active sample (active contains / archived excludes)', finalActiveList.status === 200 && finalActiveList.body?.items?.some((item) => item.id === SAMPLE_ARCHIVED) && finalArchivedList.status === 200 && !(finalArchivedList.body?.items ?? []).some((item) => item.id === SAMPLE_ARCHIVED), { activeCount: finalActiveList.body?.items?.length, archivedCount: finalArchivedList.body?.items?.length });
+  mutations.tenderRevisions[SAMPLE_ARCHIVED] = { initial: initialArchived.revision, preArchiveState: initialArchived.archiveState, final: finalDetail.body?.revision };
   mutations.tenderRevisions[SAMPLE_ATTACH] = { initial: detailActive.body?.revision, final: claimFinal.body?.revision };
 
   const timelineFinal = await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}/timeline`);
@@ -279,16 +341,16 @@ try {
   const auditIds = timelineAuditIds(events).slice(-4);
   const archiveAudit = events.filter((event) => (event.kind === 'archived' || event.kind === 'restored') && event.id?.startsWith('audit-')).slice(0, 2);
   attach('final timeline has annotation deleted payload + restored audit id', annEvents.some((event) => event.payload?.deleted === true) && archiveAudit.some((event) => event.kind === 'restored') && kinds.includes('restored'), { kinds, annotationDeleted: annEvents.some((event) => event.payload?.deleted === true), archiveAuditIds: archiveAudit.map((event) => event.id) });
-  const unarchiveMutation = mutations.archive.find((entry) => entry.action === 'unarchive');
-  if (unarchiveMutation) unarchiveMutation.auditId = archiveAudit.find((event) => event.kind === 'restored')?.id ?? unarchiveMutation.auditId ?? null;
+  const restoredEvent = archiveAudit.find((event) => event.kind === 'restored');
+  if (restoredEvent) unarchiveMutation.auditId = restoredEvent.id;
   mutations.archiveAuditIds = archiveAudit.map((event) => event.id);
   mutations.timelineAuditIdsTail = auditIds;
 
   // ── Permission boundary as member ──────────────────────────────────────
-  const revBeforeMember = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
-  const memberAdmin = await writeJson(member, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${revBeforeMember}"`, idempotencyKey: `p1-7-member-admin-${ts}` });
-  const revAfterMember = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
-  attach('member denied admin archive (no state change)', platformCode(memberAdmin) !== 0 && revAfterMember === revBeforeMember, { http: memberAdmin.status, code: platformCode(memberAdmin), errorCode: memberAdmin.body?.data?.errorCode, revisionUnchanged: revAfterMember === revBeforeMember });
+  const revBeforeMemberAdmin = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
+  const memberAdmin = await writeJson(member, 'POST', `/api/v1/radar/admin/tenders/${SAMPLE_ARCHIVED}/archive`, { body: {}, ifMatch: `W/"${revBeforeMemberAdmin}"`, idempotencyKey: `p1-7-member-admin-${ts}` });
+  const revAfterMemberAdmin = (await readJson(admin, `/v1/tenders/${SAMPLE_ARCHIVED}`)).body?.revision;
+  attach('member denied admin archive (no state change)', platformCode(memberAdmin) !== 0 && revAfterMemberAdmin === revBeforeMemberAdmin, { http: memberAdmin.status, code: platformCode(memberAdmin), errorCode: memberAdmin.body?.data?.errorCode, revisionUnchanged: revAfterMemberAdmin === revBeforeMemberAdmin });
 
   const memberAnnList = await readJson(member, `/v1/tenders/${SAMPLE_ARCHIVED}/annotations?limit=100`);
   attach('member can read annotations list (soft-deleted rows hidden)', memberAnnList.status === 200 && Array.isArray(memberAnnList.body?.items) && memberAnnList.body.items.every((item) => item.deletedAt === undefined), { status: memberAnnList.status, visible: memberAnnList.body?.items?.length });

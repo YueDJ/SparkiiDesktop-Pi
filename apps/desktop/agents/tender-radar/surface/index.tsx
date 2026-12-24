@@ -643,6 +643,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         submittingRef.current.clear();
         setSubmittingIds(new Set());
         cancelPendingRef.current.clear();
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        setNextCursor(null);
+        setHasMore(false);
         lastAttachmentSyncKeyRef.current = '';
         setAttachmentWarning(null);
         setAttachmentCacheRevision(0);
@@ -897,6 +901,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const privacyRevision = privacyRevisionRef.current;
     const epoch = ++loadEpochRef.current;
     const stale = () => !mounted.current || epoch !== loadEpochRef.current;
+    // Any list reload invalidates an in-flight loadMore from the previous account/epoch.
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setNextCursor(null);
+    setHasMore(false);
     setLoading(true); setError(null); setOffline(false); setListForbidden(false);
     try {
       const recovered = await storeRef.current.recoverPrivacy();
@@ -1804,7 +1813,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     try {
       if (containsContactData(text) || (anchor !== undefined && containsContactData(anchor))) throw new Error('个人补充不能包含联系人或电话');
       const current = notes[item.id] ?? [];
-      const next = noteId ? current.map((note) => note.id === noteId ? { ...note, text, anchor, createdAt: new Date().toISOString() } : note) : [...current, { id: id('note'), tenderId: item.id, text, anchor, createdAt: new Date().toISOString(), basedOn: isPrivate(item) ? 0 : item.analysisSummary?.version ?? 0 }];
+      const next = noteId ? current.map((note) => note.id === noteId ? { ...note, text, anchor } : note) : [...current, { id: id('note'), tenderId: item.id, text, anchor, createdAt: new Date().toISOString(), basedOn: isPrivate(item) ? 0 : item.analysisSummary?.version ?? 0 }];
       await storeRef.current.setNotes(item.id, next);
       if (accountGen !== storeRef.current.accountGeneration()) return;
       setNotes((value) => ({ ...value, [item.id]: next }));
@@ -3021,7 +3030,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }}
     >
       <p className="confirm-body" data-testid="write-confirm-body">{writeCopy.body}</p>
-      {writeCopy.hint ? <p className="state-banner error" data-testid="archived-result-hint" role="alert">{writeCopy.hint}</p> : null}
+      {writeCopy.hint ? <p className="archived-result-hint" data-testid="archived-result-hint" role="status">{writeCopy.hint}</p> : null}
       {pendingWrite.intent === 'status' ? <div className="field full">
         <label htmlFor="write-status-note">结果说明（选填）</label>
         <textarea
@@ -3036,7 +3045,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
             setPendingWrite((current) => current && current.intent === 'status' ? { ...current, note: value } : current);
           }}
         />
-        {writeValidationError ? <div className="error-text" role="alert" data-testid="status-note-error">{writeValidationError}</div> : null}
+        {writeValidationError ? <DecisionCard
+          title={writeValidationError}
+          tone="error"
+          testId="status-note-error"
+          actions={<button type="button" className="btn small ghost" data-testid="status-note-error-close" onClick={() => setWriteValidationError(null)}>关闭</button>}
+        /> : null}
       </div> : null}
       <p className="form-hint" data-testid="write-confirm-hint">取消不会发起任何请求。</p>
     </ConfirmModal> : null}

@@ -58,9 +58,10 @@ function accountKeyOf(rt: Runtime | undefined): { ok: true; accountKey: string }
 }
 
 function annotationCapabilityBlock(rt: Runtime | undefined, accountKey: string, write: boolean): { code: string; message: string } | undefined {
-  // Missing probe (never in production runtime) must not silently downgrade to legacy.
-  if (rt && !rt.radarCapabilities) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };
-  if (!rt?.radarCapabilities) return undefined;
+  // No runtime at all (pure unit calls) stays ungated; a runtime without a probe is
+  // capability_unknown (never a silent legacy downgrade — production always injects the probe).
+  if (!rt) return undefined;
+  if (!rt.radarCapabilities) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };
   const snapshot = rt.radarCapabilities.snapshot(accountKey);
   if (!snapshot.confirmed) return { code: 'CAPABILITY_UNKNOWN', message: '正在确认平台能力，请稍后重试' };
   if (snapshot.state === 'legacy') return { code: 'FORBIDDEN', message: '当前平台不支持团队批注写入' };

@@ -9,6 +9,10 @@ import {
 } from '../model.js';
 
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
+/** True fixed slot heights (px): empty and non-empty slots have exactly the same height.
+ *  Taller alert content scrolls inside the slot instead of pushing the KPI/table down. */
+export const RADAR_ALERT_SLOT_HEIGHT = 76;
+export const RADAR_REMOVED_SLOT_HEIGHT = 60;
 export interface RadarFacets { categories: string[]; regions: string[] }
 export interface RadarCounts { total: number; strong: number; dueWithin7d: number; following: number }
 /** A tombstone shown in the removed bar/view (design §4.4). */
@@ -238,7 +242,7 @@ export function RadarList({
       text={offline ? (items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机') : ''}
       action={offline ? <button type="button" className="btn small" onClick={onRefresh}>重试</button> : undefined}
     />
-    <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty={!forbidden && !error && pendingRemoved.length === 0 ? 'true' : 'false'}>
+    <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty={!forbidden && !error ? 'true' : 'false'} style={{ height: RADAR_ALERT_SLOT_HEIGHT }}>
       {forbidden ? <div role="alert" className="radar-forbidden-slot" data-testid="radar-forbidden-card"><DecisionCard
         tone="error"
         testId="radar-forbidden-decision"
@@ -255,6 +259,8 @@ export function RadarList({
           <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
         </>}
       /></div> : null}
+    </div>
+    <div className="radar-removed-slot" data-testid="radar-removed-slot" data-empty={pendingRemoved.length === 0 ? 'true' : 'false'} style={{ height: RADAR_REMOVED_SLOT_HEIGHT }}>
       {pendingRemoved.length > 0 ? <DecisionCard
         tone="info"
         testId="removed-bar"
@@ -265,7 +271,7 @@ export function RadarList({
         </>}
       /> : null}
     </div>
-    {searchMode ? <div className="state-banner offline" data-testid="search-mode-note" role="status">搜索显示平台商机；本机手动商机请清除搜索后查看</div> : null}
+    <StatusSlot testId="search-mode-note" tone="info" text={searchMode ? '搜索显示平台商机；本机手动商机请清除搜索后查看' : ''} />
     {!searchMode ? <section className="kpi-grid" aria-label="商机概览">
       <button className="kpi-card card" onClick={reset}><span className="kpi-label">{hasMore ? '已加载商机' : '全部商机'}</span><strong>{kpis.total}</strong><small>{hasMore ? '继续滚动加载更多' : '当前可见范围'}</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'strong', status: 'all', urgent: false, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot green" />强匹配</span><strong>{kpis.strong}</strong><small>匹配度 ≥ 80</small></button>

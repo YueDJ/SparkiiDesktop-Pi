@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuditStore } from '@sparkii/approval';
-import { TENDER_RADAR_SERVICE, type TenderConflictCurrent, type ToolResult } from '@sparkii/connectors';
+import { TENDER_RADAR_SERVICE, TenderRadarClient, type TenderConflictCurrent, type TenderRadarTransport, type ToolResult } from '@sparkii/connectors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
@@ -1566,11 +1566,11 @@ describe('R3 反例：分析子资源 cancel/feedback/export 404 不删除 tende
 describe('P1-7 legacy 0.1.7 main-process regression: no /delta, no sync_state, old query/write bodies, capability unknown', () => {
   it('old /v1/me without capabilities + empty list => legacy; no /delta; no radar_sync_state rows; no P1 list query keys', async () => {
     const base = tempDir('radar-p1-7-legacy-main-');
-    const requests: Array<{ path: string; method: string; query: URLSearchParams }> = [];
+    const requests: Array<{ path: string; method: string; query: URLSearchParams; headers: Headers }> = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? 'GET';
-      requests.push({ path: url.pathname, method, query: url.searchParams });
+      requests.push({ path: url.pathname, method, query: url.searchParams, headers: new Headers(init?.headers) });
       if (url.pathname === '/v1/me') return json({ userId: 'user-A', displayName: '旧用户', tenantId: 't1', roles: ['sales'], permissions: [] });
       if (url.pathname === '/v1/tenders') return json({ items: [], page: { hasMore: false, total: 0 }, counts: { all: 0 } });
       if (url.pathname === '/v1/tenders/delta') return json({ error: { code: 'NOT_FOUND', message: 'old stub' } }, 404);
@@ -1584,14 +1584,34 @@ describe('P1-7 legacy 0.1.7 main-process regression: no /delta, no sync_state, o
     const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: probe });
 
     // Empty tender list does not misclassify the server (capability detection is /v1/me only).
-    const list = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, { method: 'GET', path: '/v1/tenders', query: { limit: 100 } });
-    expect(list).toMatchObject({ ok: true });
+    // Drive the legacy list through the real renderer client -> hub chain (never self-compose the
+    // query in the test): the captured wire query/headers must be exactly old-params-only.
+    const hubTransport: TenderRadarTransport = {
+      request: async <T>(request: Parameters<TenderRadarTransport['request']>[0]) => {
+        const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+          method: request.method, path: request.path,
+          ...(request.query ? { query: request.query } : {}),
+          ...(request.headers ? { headers: request.headers } : {}),
+        });
+        if (!result.ok) return { status: result.error.status ?? 500, headers: {}, data: { error: result.error } } as never;
+        return { status: result.status, headers: result.headers ?? {}, data: result.data as T };
+      },
+      subscribe: () => (async function* () {})() as AsyncIterable<never>,
+    };
+    const legacyClient = new TenderRadarClient({ transport: hubTransport, maxRetries: 0 });
+    const list = await legacyClient.listTenders({ limit: 100 });
+    expect(list.items).toEqual([]);
     const listRequest = requests.filter((entry) => entry.path === '/v1/tenders').at(-1)!;
     expect([...listRequest.query.keys()].sort()).toEqual(['limit']);
+    expect([...listRequest.query.entries()]).toEqual([['limit', '100']]);
     expect(listRequest.query.has('archiveState')).toBe(false);
     expect(listRequest.query.has('buyer')).toBe(false);
     expect(listRequest.query.has('deadlineFrom')).toBe(false);
     expect(listRequest.query.has('deadlineTo')).toBe(false);
+    expect(listRequest.headers.get('if-match')).toBeNull();
+    expect([...listRequest.headers.keys()].some((key) => key.toLowerCase() === 'if-match')).toBe(false);
+    // The legacy server must not be asked for /delta by the renderer path either.
+    expect(requests.some((entry) => entry.path === '/v1/tenders/delta')).toBe(false);
 
     const sync = await fixture.hub.invokeLocalAction(OWNER, TENDER_RADAR_SERVICE, 'radar.lifecycle.sync', { archiveState: 'active' });
     expect(sync).toMatchObject({ ok: true, data: { ok: true, skipped: true, reason: 'legacy' } });

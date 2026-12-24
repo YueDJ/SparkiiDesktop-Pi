@@ -71,11 +71,12 @@ function detailActions(loadCases: () => Promise<SimilarCasesResult>): DetailActi
   };
 }
 
-function openCases(loadCases: () => Promise<SimilarCasesResult>) {
+function openCases(loadCases: () => Promise<SimilarCasesResult>, options: { onReadForbidden?: (code?: 'FORBIDDEN' | 'ACCESS_DISABLED') => void } = {}) {
   const onError = vi.fn();
   render(<RadarDetail
     item={item as never} items={[item as never]} notes={[]} analysis={null} progress={null}
     busy={false} error={null} onError={onError} onSelect={vi.fn()} actions={detailActions(loadCases)} localContactAvailable={false}
+    {...(options.onReadForbidden ? { onReadForbidden: options.onReadForbidden } : {})}
   />);
   fireEvent.click(screen.getByRole('tab', { name: '相似案例' }));
   const panel = globalThis.document.getElementById('radar-panel-cases');
@@ -152,12 +153,21 @@ describe('同类中标 · 四种「少」互不冒充', () => {
     expect(within(panel).queryByTestId('case-basis')).toBeNull();
   });
 
-  it('keeps a 403 out of both empty states', async () => {
+  it('production wiring: cases load 403 calls onReadForbidden (whole-account revoke) instead of rendering a local cases error card', async () => {
+    const onReadForbidden = vi.fn();
+    const { panel, onError } = openCases(async () => {
+      throw Object.assign(new Error('没有雷达读权限'), { code: 'FORBIDDEN', status: 403 });
+    }, { onReadForbidden });
+    await vi.waitFor(() => expect(onReadForbidden).toHaveBeenCalledWith('FORBIDDEN'));
+    expect(onError).not.toHaveBeenCalled();
+    expect(within(panel).queryByTestId('cases-error-card')).toBeNull();
+    expect(within(panel).queryByTestId('cases-empty')).toBeNull();
+  });
+
+  it('fallback without onReadForbidden: 403 renders the independent cases-error-card (never onError/empty states)', async () => {
     const { panel, onError } = openCases(async () => {
       throw Object.assign(new Error('没有雷达读权限'), { code: 'FORBIDDEN', status: 403 });
     });
-
-    // Read 403 or failure stays in the independent sub-resource error card (never onError/empty states).
     const card = await within(panel).findByTestId('cases-error-card');
     expect(card.textContent).toContain('没有雷达读权限');
     expect(onError).not.toHaveBeenCalled();

@@ -44,9 +44,19 @@ describe('P1-7 §9.2 feedback channels: no native dialogs, shared feedback only,
       }
     }
     const index = readFileSync(resolve(surfaceDir, 'index.tsx'), 'utf8');
-    expect(index).not.toMatch(/RadarToast/);
     expect(index).toContain('NoticeToast');
     expect(index).toContain("from '../../../shared/feedback/index.js'");
+    // No P1 surface file may render the private RadarToast (definition file kept only for legacy tests)
+    // and no P1 surface TS/TSX may keep the old state-banner / error-text channels.
+    for (const file of filesUnder(surfaceDir, /\.(?:ts|tsx)$/)) {
+      const source = readFileSync(file, 'utf8');
+      const name = relative(file);
+      if (!name.endsWith('/surface/components/radar-toast.tsx')) {
+        expect(source, `${name} renders/imports RadarToast`).not.toMatch(/RadarToast/);
+      }
+      expect(source, `${name} uses old state-banner channel`).not.toMatch(/state-banner/);
+      expect(source, `${name} uses old error-text channel`).not.toMatch(/error-text/);
+    }
   });
 
   it('error/status tones use --fb-* tokens with AA contrast in both light and dark themes', () => {

@@ -1876,7 +1876,7 @@ describe('P1-7 closeout — read-403 keeps local notes, closable shared feedback
     };
   }
 
-  it('read GET 403 hides team annotations/composer/import but keeps local notes usable even after closing the forbidden card', async () => {
+  it('standalone fallback (NO onReadForbidden prop): read GET 403 shows forbidden card + keeps local notes usable', async () => {
     const fixture = createUiFixture();
     fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
       ? { status: 403, headers: {}, data: { error: { code: 'FORBIDDEN', message: '无权读取' } } }
@@ -1892,6 +1892,20 @@ describe('P1-7 closeout — read-403 keeps local notes, closable shared feedback
     fireEvent.click(screen.getByTestId('annotation-forbidden-close'));
     await waitFor(() => expect(screen.queryByTestId('annotation-forbidden')).toBeNull());
     expect(screen.getByTestId('annotation-local-zone').textContent).toContain('本机可用批注');
+  });
+
+  it('production wiring (onReadForbidden provided): read GET 403 delegates to parent account-level revoke and never renders the standalone local-zone fallback', async () => {
+    const fixture = createUiFixture();
+    fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
+      ? { status: 403, headers: {}, data: { error: { code: 'ACCESS_DISABLED', message: '未开放客户端接入' } } }
+      : undefined;
+    const onReadForbidden = vi.fn();
+    const note = { id: 'n-local', tenderId: 'T1', text: '本机可用批注', createdAt: '2026-12-24T00:00:00Z', basedOn: 0 };
+    render(<RadarAnnotations {...props(fixture, { notes: [note], allNotes: { T1: [note] }, onReadForbidden })} />);
+    await waitFor(() => expect(onReadForbidden).toHaveBeenCalledWith('ACCESS_DISABLED'));
+    // Standalone local-zone fallback is NOT used in production wiring; the parent surface handles
+    // the account-level forbidden panel (covered by radar-p1-2-read-path-archive B6 surface test).
+    expect(screen.queryByTestId('annotation-forbidden')).toBeNull();
   });
 
   it('list failure and draft validation use closable shared DecisionCard (not inline state-banner/error-text)', async () => {

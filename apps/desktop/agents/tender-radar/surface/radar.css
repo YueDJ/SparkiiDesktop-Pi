@@ -965,13 +965,20 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .radar-error-card,
 .tender-radar .removed-bar,
 .tender-radar .ui-fb.bw-decision-card { margin-bottom: 10px; }
-/* Fixed-height reserved alert slot (design §4.4/§9.2): list alerts replace text inside a
-   constant-height container so showing/dismissing them never pushes the list down. */
-.tender-radar .radar-alert-slot { min-height: 54px; flex: 0 0 auto; }
-.tender-radar .archive-slot { min-height: 64px; flex: 0 0 auto; }
-.tender-radar .radar-alert-slot[data-empty="true"],
-.tender-radar .archive-slot[data-empty="true"] { min-height: 54px; }
-.tender-radar .archive-slot[data-empty="true"] { min-height: 64px; }
+/* True fixed-height reserved slots (design §4.4/§9.2): the components set the exact pixel
+   height inline (empty and non-empty are identical). Longer cards scroll INSIDE the slot so
+   showing/dismissing an alert or archive banner never pushes KPI/table/body down. */
+.tender-radar .radar-alert-slot,
+.tender-radar .radar-removed-slot,
+.tender-radar .archive-slot {
+  overflow: auto; flex: 0 0 auto; box-sizing: border-box;
+}
+.tender-radar .radar-alert-slot > .ui-fb.bw-decision-card,
+.tender-radar .radar-removed-slot > .ui-fb.bw-decision-card,
+.tender-radar .detail-alert-slot > div > .ui-fb.bw-decision-card { margin-bottom: 0; }
+.tender-radar .detail-alert-slot { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.tender-radar .archive-slot { margin-bottom: 4px; }
+.tender-radar .archive-slot .archive-banner { margin-bottom: 0; }
 .tender-radar .lifecycle-note { padding: 0 14px 8px; font-size: var(--fs-xs); }
 .tender-radar .removed-row { opacity: .7; cursor: not-allowed; }
 .tender-radar .removed-view { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
