@@ -15,11 +15,14 @@ import {
   type ResourceRef,
   type SecurityAction,
   type SecurityRisk,
+  type ShellAuditMeta,
+  type ShellSafetyInfo,
   type TaskGrant,
   type WorkspacePathProbe,
 } from '@sparkii/approval';
 import type { ExternalToolDefinition } from '@sparkii/connectors';
 import { isPlatformReservedPath, type RuntimeActionRequest } from '@sparkii/agent-host';
+import { classifyShellCommand, shellAuditCwdKey } from './shell-command-safety.js';
 
 export interface NormalizedToolDescriptor {
   toolName: string;
@@ -55,56 +58,8 @@ export class ActionNormalizationError extends Error {
   }
 }
 
-const HIGH_RISK_PROCESS =
-  /\brm\s+-rf\b|\bgit\s+reset\s+--hard\b|\bdrop\s+(table|database)\b|\bmkfs\b|\bformat\s+/i;
-
-/** A recursive-destructive `rm` invocation, for example `rm -rf`, `rm -fr`, `rm -r -f`. */
-const RECURSIVE_FORCE_RM =
-  /(^|[\s;|&])rm\s+(?:-[^\s|]*\s+)*-{1,2}[A-Za-z]*(?:[rR][A-Za-z]*[fF]|[fF][A-Za-z]*[rR])[A-Za-z]*(\s|$)/;
-
-/** Deterministic disk destruction, independent of the target path. */
-const DISK_DESTRUCTION =
-  /(^|[\s;|&])mkfs(?:\.\w+)?(\s|$)|(^|[\s;|&])format\s+[A-Za-z]:(\s|$)|(^|[\s;|&])dd\s[^\n|;&]*\bof=\/dev\//i;
-
-/** Any Git command that writes to a remote is a typed external write. */
-const GIT_REMOTE_WRITE = /(^|[\s;|&])git\b[^\n]*\bpush\b/;
-
 export const CATASTROPHIC_TARGET_RULE = 'platform.catastrophic-target';
 export const HARD_DENY_POLICY_VERSION = 'hard-deny-v1';
-
-/**
- * Matches a whole argument that names an OS root, a home root or a drive root.
- * Anchored on argument boundaries so `rm -rf src/` stays an ordinary workspace
- * delete while `rm -rf /`, `rm -rf ~/` and `rm -rf C:/` are recognised.
- */
-const ROOT_ARGUMENT = new RegExp(
-  '(?:^|[\\s"\'`])'
-  + '(?:/\\*?|~/|~|\\$\\{?HOME\\}?|%USERPROFILE%|[A-Za-z]:[\\\\/]{0,2})'
-  + '(?=$|[\\s"\'`;&|])',
-);
-
-/**
- * Deterministic Shell classification. This only ever *tightens* a decision: an
- * unrecognised command stays reviewable instead of being treated as safe.
- */
-export function classifyShellCommand(command: string): {
-  approvalClass: ActionApprovalClass;
-  risk: SecurityRisk;
-  hardDenyRule?: string;
-} {
-  const catastrophic = DISK_DESTRUCTION.test(command)
-    || (RECURSIVE_FORCE_RM.test(command) && ROOT_ARGUMENT.test(command));
-  if (catastrophic) {
-    return { approvalClass: 'shell', risk: 'high-risk', hardDenyRule: CATASTROPHIC_TARGET_RULE };
-  }
-  if (GIT_REMOTE_WRITE.test(command)) {
-    return { approvalClass: 'human_required', risk: 'high-risk' };
-  }
-  return {
-    approvalClass: 'shell',
-    risk: HIGH_RISK_PROCESS.test(command) ? 'high-risk' : 'write',
-  };
-}
 
 export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
   {
@@ -175,7 +130,7 @@ export const DEFAULT_TOOL_DESCRIPTORS: NormalizedToolDescriptor[] = [
     toolName: 'bash',
     capability: 'process.exec',
     approvalClass: 'shell',
-    risk: (args) => classifyShellCommand(String(args.command ?? '')).risk,
+    risk: 'write',
     processName: 'bash',
     externalEffect: 'local-process',
     reason: '以宿主 Git Bash 执行本地命令',
@@ -407,10 +362,40 @@ export function createActionNormalizer(
       }
       let approvalClass = descriptor.approvalClass;
       let hardDenyRule: string | undefined;
+      let shellSafety: ShellSafetyInfo | undefined;
+      let shellMeta: ShellAuditMeta | undefined;
+      let riskOverride: SecurityRisk | undefined;
       if (descriptor.capability === 'process.exec') {
-        const shell = classifyShellCommand(String(args.command ?? ''));
-        approvalClass = shell.approvalClass;
-        hardDenyRule = shell.hardDenyRule;
+        const command = String(args.command ?? '');
+        const classification = await classifyShellCommand(command, {
+          cwd: grant.workspaceRoot,
+          probe: options.probe,
+          inspectPath: async (absolutePath) => {
+            try {
+              const resource = await classifyPath(absolutePath, grant, options);
+              return {
+                hardDeny: resource.scope === 'critical' || resource.hardDenyReason !== undefined,
+                highRisk: resource.highRiskReason !== undefined || resource.scope === 'high-risk',
+                safeRead: resource.scope === 'workspace' || resource.scope === 'trusted',
+              };
+            } catch {
+              return { hardDeny: true, highRisk: false, safeRead: false };
+            }
+          },
+        });
+        approvalClass = classification.approvalClass;
+        riskOverride = classification.risk;
+        hardDenyRule = classification.hardDenyRule;
+        shellSafety = {
+          tier: classification.tier,
+          reason: classification.reason,
+          sessionEligible: classification.sessionEligible,
+        };
+        shellMeta = {
+          commandSha256: classification.commandSha256,
+          commandLength: classification.commandLength,
+          cwdKey: shellAuditCwdKey(grant.workspaceRoot),
+        };
         resources.push({
           kind: 'process',
           value: descriptor.processName ?? descriptor.toolName,
@@ -439,12 +424,14 @@ export function createActionNormalizer(
         resources,
         payload: freezePayload(args),
         payloadHash: hashPayload(args),
-        risk: derivedRisk,
+        risk: riskOverride ?? derivedRisk,
         reason: descriptor.reason,
         ...(descriptor.externalEffect
           ? { externalEffect: descriptor.externalEffect }
           : {}),
         ...(hardDenyRule ? { hardDenyRule } : {}),
+        ...(shellSafety ? { shellSafety } : {}),
+        ...(shellMeta ? { shellMeta } : {}),
       };
     },
   };

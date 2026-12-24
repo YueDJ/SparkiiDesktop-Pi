@@ -330,13 +330,51 @@ describe('ActionNormalizer', () => {
       capability: 'process.exec',
       approvalClass: 'shell',
       risk: 'write',
+      shellSafety: { tier: 'ask', sessionEligible: true },
+      shellMeta: { commandLength: 9, cwdKey: 'c:/ws' },
       resources: [{
         kind: 'process',
         value: 'bash',
         scope: 'workspace',
       }],
     });
+    expect(action.shellMeta?.commandSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(action.hardDenyRule).toBeUndefined();
+  });
+
+  it('attaches shellSafety metadata for safe, git and high-risk shell commands', async () => {
+    const safe = await normalizer().normalize({
+      requestId: 'r8',
+      toolName: 'bash',
+      args: { command: 'ls -l' },
+    }, grant);
+    expect(safe).toMatchObject({
+      capability: 'process.exec',
+      approvalClass: 'shell',
+      risk: 'read',
+      shellSafety: { tier: 'allow', sessionEligible: false },
+      shellMeta: { commandLength: 5, cwdKey: 'c:/ws' },
+    });
+    const git = await normalizer().normalize({
+      requestId: 'r9',
+      toolName: 'bash',
+      args: { command: 'git status --porcelain=v1' },
+    }, grant);
+    expect(git).toMatchObject({
+      approvalClass: 'shell',
+      risk: 'write',
+      shellSafety: { tier: 'ask', sessionEligible: false },
+    });
+    const highRisk = await normalizer().normalize({
+      requestId: 'r10',
+      toolName: 'bash',
+      args: { command: 'git push origin main' },
+    }, grant);
+    expect(highRisk).toMatchObject({
+      approvalClass: 'human_required',
+      risk: 'high-risk',
+      shellSafety: { tier: 'high-risk', sessionEligible: false },
+    });
   });
 
   it('hard-denies a recursive delete aimed at an OS, home or drive root', async () => {
@@ -366,7 +404,9 @@ describe('ActionNormalizer', () => {
       args: { command: 'rm -rf src/' },
     }, grant);
     expect(action.hardDenyRule).toBeUndefined();
-    expect(action.approvalClass).toBe('shell');
+    expect(action.approvalClass).toBe('human_required');
+    expect(action.risk).toBe('high-risk');
+    expect(action.shellSafety?.tier).toBe('high-risk');
   });
 
   it('treats a remote Git push as a human-only external write', async () => {
