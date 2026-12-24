@@ -16,13 +16,14 @@ function definitions() {
   return resolveToolDefinitions([
     'read', 'ls', 'grep', 'find', 'write', 'edit', 'delete', 'move', 'bash',
     'memory_search', 'memory_remember', 'memory_forget', 'report.export', 'document.read',
+    'knowledge.search', 'ontology.graph_summary',
   ], ctx as any) as any[];
 }
 
 describe('tool annotations contract', () => {
   it('annotates every local/external tool and matches Main trusted descriptor direction', () => {
     const byName = new Map(definitions().map((def) => [def.name, def]));
-    const expectedReadOnly = ['read', 'ls', 'grep', 'find', 'memory_search', 'document_read'];
+    const expectedReadOnly = ['read', 'ls', 'grep', 'find', 'memory_search', 'document_read', 'knowledge_search', 'ontology_graph_summary'];
     const expectedWrite = ['write', 'edit', 'move'];
     const expectedDestructive = ['delete', 'memory_forget'];
     const expectedDestructiveOpenWorld = ['bash', 'report_export'];
@@ -45,6 +46,7 @@ describe('tool annotations contract', () => {
       { name: 'tender.generate_analysis', description: 'x', sideEffect: 'high-risk', host: 'main', params: { type: 'object', properties: {} } } as any,
     ]);
     expect(external[0]).toMatchObject({ toolName: 'tender.generate_analysis', approvalClass: 'human_required' });
+    expect(Object.prototype.hasOwnProperty.call(external[0], 'annotations')).toBe(false);
     const externalSdk = resolveToolDefinitions(['tender.generate_analysis'], {
       cwd: 'C:/ws', workspaceRoot: 'C:/ws',
       extraTools: [{ name: 'tender.generate_analysis', description: 'x', sideEffect: 'high-risk', host: 'main', params: { type: 'object', properties: {} } }] as any,

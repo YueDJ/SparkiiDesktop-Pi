@@ -67,7 +67,8 @@ function isExpired(entry: Record<string, unknown>, now: number): boolean {
 
 function truncationDigest(text: string): { bytes: number; sha256: string } {
   const match = TRUNCATION_MARKER_RE.exec(text);
-  if (match) {
+  // 只信任策略自身能产出的尺寸范围内（截断后的正文 <= 上限）的 marker；超限原文末尾的字面 marker 不算。
+  if (match && utf8Bytes(text) <= SESSION_TOOL_RESULT_MAX_BYTES) {
     return { bytes: Number(match[1]), sha256: match[2]! };
   }
   return { bytes: utf8Bytes(text), sha256: sha256Hex(text) };
@@ -100,9 +101,6 @@ function normalizeToolResultContent(content: unknown[], expired: boolean, toolNa
       };
     });
     return { content: changed ? next : content, changed };
-  }
-  if (textParts.some((part) => TRUNCATION_MARKER_RE.test(part.text))) {
-    return { content, changed: false };
   }
   const combined = textParts.map((part) => part.text).join('');
   const totalBytes = utf8Bytes(combined);
@@ -189,8 +187,12 @@ function scrubEditArgs(args: Record<string, unknown>): { args: Record<string, un
     const refs = rawEdits.map((edit, index) => {
       const oldText = olds[index]!;
       const newText = news[index]!;
-      const startLine = typeof edit.startLine === 'number' ? edit.startLine : 1;
-      const endLine = typeof edit.endLine === 'number' ? edit.endLine : Math.max(1, lineCount(oldText));
+      const startLine = typeof edit.startLine === 'number'
+        ? edit.startLine
+        : typeof args.startLine === 'number' ? args.startLine : 1;
+      const endLine = typeof edit.endLine === 'number'
+        ? edit.endLine
+        : typeof args.endLine === 'number' ? args.endLine : Math.max(1, lineCount(oldText));
       return {
         range: { startLine, endLine },
         oldTextSha256: sha256Hex(oldText),
@@ -234,10 +236,11 @@ function scrubBashArgs(args: Record<string, unknown>, expired: boolean): { args:
       },
     };
   }
-  if (args.truncated === true && typeof args.commandSha256 === 'string' && typeof args.commandLength === 'number') {
+  const command = args.command;
+  if (args.truncated === true && typeof args.commandSha256 === 'string' && typeof args.commandLength === 'number'
+    && utf8Bytes(command) <= SESSION_BASH_COMMAND_MAX_BYTES) {
     return { args, changed: false };
   }
-  const command = args.command;
   const totalBytes = utf8Bytes(command);
   if (totalBytes <= SESSION_BASH_COMMAND_MAX_BYTES) return { args, changed: false };
   const sha256 = sha256Hex(command);
@@ -255,32 +258,44 @@ function scrubBashArgs(args: Record<string, unknown>, expired: boolean): { args:
   };
 }
 
-function scrubToolResultMessage(message: Record<string, unknown>, expired: boolean): { message: Record<string, unknown>; changed: boolean; error?: SessionContentPolicyError } {
+function scrubToolResultMessage(message: Record<string, unknown>, expired: boolean): { message: Record<string, unknown>; changed: boolean; errors?: SessionContentPolicyError[] } {
   const toolName = typeof message.toolName === 'string' ? message.toolName.trim() : '';
   if (toolName === 'write' || toolName === 'edit') {
-    if (!Array.isArray(message.content)) return { message, changed: false };
+    const markerText = JSON.stringify({ redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE });
+    const errors: SessionContentPolicyError[] = [];
+    if (!Array.isArray(message.content)) {
+      if (!Object.prototype.hasOwnProperty.call(message, 'content')) return { message, changed: false };
+      errors.push({ code: 'serialize-error', message: 'write/edit toolResult content 不是数组' });
+      return { message: { ...message, content: [{ type: 'text', text: markerText }] }, changed: true, errors };
+    }
     let changed = false;
-    let error: SessionContentPolicyError | undefined;
     const allowedKeys = new Set(['ok', 'path', 'bytes', 'backupPath']);
     const content = message.content.map((part) => {
-      if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
+      if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') {
+        changed = true;
+        errors.push({ code: 'serialize-error', message: 'write/edit toolResult 包含非文本内容' });
+        return { type: 'text', text: markerText };
+      }
       let parsed: unknown;
       try { parsed = JSON.parse(part.text); } catch {
-        // 不可解析的旧结果：写成 serialize-error 标记，下次幂等跳过。
-        if (part.text.includes('"redacted":"serialize-error"') || part.text.includes('"redacted": "serialize-error"')) return part;
         changed = true;
-        error = { code: 'serialize-error', message: 'write/edit toolResult 不是合法 JSON' };
-        return { ...part, text: JSON.stringify({ redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE }) };
+        errors.push({ code: 'serialize-error', message: 'write/edit toolResult 不是合法 JSON' });
+        return { ...part, text: markerText };
       }
       if (!isRecord(parsed)) {
         changed = true;
-        error = { code: 'serialize-error', message: 'write/edit toolResult 不是对象' };
-        return { ...part, text: JSON.stringify({ redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE }) };
+        errors.push({ code: 'serialize-error', message: 'write/edit toolResult 不是对象' });
+        return { ...part, text: markerText };
       }
       const keys = Object.keys(parsed);
       const onlyAllowed = keys.every((key) => allowedKeys.has(key));
       const alreadySerializeError = parsed.redacted === 'serialize-error' && keys.every((key) => key === 'redacted' || key === 'note');
       if (alreadySerializeError) return part;
+      if (parsed.redacted === 'serialize-error') {
+        changed = true;
+        errors.push({ code: 'serialize-error', message: 'write/edit toolResult serialize-error 形状非法' });
+        return { ...part, text: markerText };
+      }
       if (onlyAllowed) return part; // 已是元数据形状：不再改写，保证幂等
       const meta: Record<string, unknown> = {};
       for (const key of ['ok', 'path', 'bytes', 'backupPath']) {
@@ -290,7 +305,7 @@ function scrubToolResultMessage(message: Record<string, unknown>, expired: boole
       return { ...part, text: JSON.stringify(meta) };
     });
     if (!changed) return { message, changed: false };
-    return { message: { ...message, content }, changed: true, ...(error ? { error } : {}) };
+    return { message: { ...message, content }, changed: true, ...(errors.length ? { errors } : {}) };
   }
   if (toolName !== 'read' && toolName !== 'bash') return { message, changed: false };
   const content = typeof message.content === 'string'
@@ -351,11 +366,11 @@ export function redactSessionEntryForPersistence(entry: unknown, now = Date.now(
   if (message.role === 'toolResult') {
     const scrubbed = scrubToolResultMessage(message, expired);
     if (!scrubbed.changed) return { value: entry, changed: false };
-    const errors = scrubbed.error ? [scrubbed.error] : [];
+    const errors = scrubbed.errors ?? [];
     return {
       value: { ...entry, message: scrubbed.message },
       changed: true,
-      ...(errors.length ? { error: errors[0], errors } : {}),
+      ...(errors.length ? { error: errors[errors.length - 1], errors } : {}),
     };
   }
   return { value: entry, changed: false };
@@ -383,15 +398,16 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
           return { ...block, arguments: { ...args, note: WRITE_REFERENCE_NOTE } };
         }
         if (toolName === 'bash' && args.redacted === 'ttl-expired') {
-          if (typeof args.command === 'string' && args.command.length > 0
-            && typeof args.note === 'string' && args.note.length > 0) return block;
+          const command = args.command === BASH_TTL_COMMAND_PLACEHOLDER ? args.command : BASH_TTL_COMMAND_PLACEHOLDER;
+          const note = typeof args.note === 'string' && args.note.length > 0 ? args.note : BASH_TTL_COMMAND_NOTE;
+          if (args.command === command && args.note === note) return block;
           localChanged = true;
           return {
             ...block,
             arguments: {
               ...args,
-              command: typeof args.command === 'string' && args.command.length > 0 ? args.command : BASH_TTL_COMMAND_PLACEHOLDER,
-              note: typeof args.note === 'string' && args.note.length > 0 ? args.note : BASH_TTL_COMMAND_NOTE,
+              command,
+              note,
             },
           };
         }

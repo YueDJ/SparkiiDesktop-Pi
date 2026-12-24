@@ -103,6 +103,15 @@ describe('write/edit reference redaction', () => {
     expect(redactSessionEntryForPersistence(out.value, NOW).changed).toBe(false);
   });
 
+  it('uses top-level startLine/endLine as edit range fallback when per-edit range is absent', () => {
+    const entry = assistantToolCall('edit', {
+      path: 'C:/ws/a.txt', startLine: 5, endLine: 9,
+      edits: [{ oldText: 'one\ntwo', newText: 'three' }],
+    });
+    const out = redactSessionEntryForPersistence(entry, NOW);
+    expect((argsOf(out.value).edits as any[])[0].range).toEqual({ startLine: 5, endLine: 9 });
+  });
+
   it('write/edit toolResult keeps only ok/path/bytes/backupPath metadata and is idempotent', () => {
     const writeResult = toolResult('write', JSON.stringify({ ok: true, path: 'C:/ws/a.txt', bytes: 12, backupPath: 'C:/b/a', content: 'SECRET_CONTENT' }));
     const out = redactSessionEntryForPersistence(writeResult, NOW);
@@ -112,6 +121,36 @@ describe('write/edit reference redaction', () => {
     const again = redactSessionEntryForPersistence(out.value, NOW);
     expect(again.changed).toBe(false);
     expect(again.value).toEqual(out.value);
+  });
+
+  it('B4 fail-safe covers non-array toolResult content, marker-substring malformed JSON and non-text parts', () => {
+    for (const toolName of ['write', 'edit']) {
+      const stringResult = redactSessionEntryForPersistence({
+        type: 'message', id: 'r-string', timestamp: new Date(FRESH).toISOString(),
+        message: { role: 'toolResult', toolCallId: 'c1', toolName, content: 'RAW_CONTENT_SECRET' },
+      }, NOW);
+      expect(stringResult.changed).toBe(true);
+      expect(JSON.stringify(stringResult.value)).not.toContain('RAW_CONTENT_SECRET');
+      expect(stringResult.errors?.length).toBeGreaterThanOrEqual(1);
+      expect(redactSessionEntryForPersistence(stringResult.value, NOW).changed).toBe(false);
+    }
+    const markerSubstring = redactSessionEntryForPersistence(toolResult('write', '{"redacted":"serialize-error" RAW_BODY_SECRET_BROKEN'), NOW);
+    expect(markerSubstring.changed).toBe(true);
+    expect(JSON.stringify(markerSubstring.value)).not.toContain('RAW_BODY_SECRET_BROKEN');
+    expect(markerSubstring.error).toMatchObject({ code: 'serialize-error' });
+    expect(redactSessionEntryForPersistence(markerSubstring.value, NOW).changed).toBe(false);
+
+    const oddParts = redactSessionEntryForPersistence({
+      type: 'message', id: 'r-odd', timestamp: new Date(FRESH).toISOString(),
+      message: {
+        role: 'toolResult', toolCallId: 'c1', toolName: 'write',
+        content: [{ type: 'text', text: '{"redacted":"serialize-error" RAW_ONE' }, { type: 'text', text: 123 }, { type: 'image', data: 'RAW_IMAGE_SECRET' }],
+      },
+    } as any, NOW);
+    expect(oddParts.changed).toBe(true);
+    expect(oddParts.errors?.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(oddParts.value)).not.toContain('RAW_');
+    expect(redactSessionEntryForPersistence(oddParts.value, NOW).changed).toBe(false);
   });
 
   it('fail-safe marks malformed write/edit arguments as serialize-error and never keeps raw body', () => {
@@ -219,6 +258,27 @@ describe('read/bash truncation and TTL', () => {
     expect(freshBash.changed).toBe(false);
   });
 
+  it('does not trust a literal truncation marker in an oversized raw read result or an oversized bash command marked truncated', () => {
+    const fakeMarker = `\n[truncated: totalBytes=1, sha256=${'0'.repeat(64)}]`;
+    const raw = 'X'.repeat(SESSION_TOOL_RESULT_MAX_BYTES) + fakeMarker;
+    const out = redactSessionEntryForPersistence(toolResult('read', raw), NOW);
+    expect(out.changed).toBe(true);
+    const text = resultTextOf(out.value);
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(SESSION_TOOL_RESULT_MAX_BYTES);
+    expect(text).toContain(`totalBytes=${Buffer.byteLength(raw, 'utf8')}`);
+    expect(text).toContain(sha(raw));
+
+    const command = 'y'.repeat(SESSION_BASH_COMMAND_MAX_BYTES + 200);
+    const bashOut = redactSessionEntryForPersistence(assistantToolCall('bash', {
+      command,
+      commandSha256: sha(command),
+      commandLength: Buffer.byteLength(command, 'utf8'),
+      truncated: true,
+    }), NOW);
+    expect(bashOut.changed).toBe(true);
+    expect(Buffer.byteLength(String(argsOf(bashOut.value).command), 'utf8')).toBeLessThanOrEqual(SESSION_BASH_COMMAND_MAX_BYTES);
+  });
+
   it('TTL uses original digest even when the read result was previously truncated', () => {
     const huge = 'Q'.repeat(SESSION_TOOL_RESULT_MAX_BYTES + 10);
     const truncated = redactSessionEntryForPersistence(toolResult('read', huge, OLD), NOW);
@@ -268,5 +328,18 @@ describe('context projection normalization', () => {
     // 不修改原数组对象
     expect((messages[0] as any).content[0].arguments.note).toBeUndefined();
     expect((messages[0] as any).content[2].arguments.command).toBeUndefined();
+  });
+
+  it('B5 replaces a non-placeholder TTL bash command with the synthetic placeholder even when note exists', () => {
+    const rawArgs = {
+      command: 'echo RAW_OLD_SECRET', commandSha256: 'c'.repeat(64), commandLength: 18,
+      redacted: 'ttl-expired', note: '命令正文已过 TTL，需要时重新执行',
+    };
+    const messages = [{ role: 'assistant', content: [{ type: 'toolCall', id: '1', name: 'bash', arguments: rawArgs }] }];
+    const normalized = normalizeHistoryMessagesForProvider(messages) as any[];
+    expect(normalized[0].content[0].arguments.command).toBe(BASH_TTL_COMMAND_PLACEHOLDER);
+    expect(normalized[0].content[0].arguments.commandSha256).toBe('c'.repeat(64));
+    expect(JSON.stringify(normalized)).not.toContain('RAW_OLD_SECRET');
+    expect(rawArgs.command).toBe('echo RAW_OLD_SECRET');
   });
 });

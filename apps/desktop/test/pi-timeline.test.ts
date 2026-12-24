@@ -219,7 +219,6 @@ describe('applyChatEvent', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ kind: 'tool', toolCallId: 'bash_1', partialResult: 'x'.repeat(20) });
   });
-});
 
   it('normalizes redacted write/edit/TTL bash and truncated read entries without blank or bad JSON', () => {
     const entries = normalizeSessionEntries([
@@ -237,3 +236,4 @@ describe('applyChatEvent', () => {
     expect(tools[2]).toMatchObject({ toolName: 'edit', input: { path: 'a.txt', redacted: true } });
     expect(JSON.stringify(entries)).not.toContain('undefined');
   });
+});

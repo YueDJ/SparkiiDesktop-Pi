@@ -23,56 +23,62 @@ function rangeText(args: Record<string, unknown>): string {
 export function summarizeToolInput(toolName: string, input: unknown): string {
   const rec = isRecord(input) ? input : {};
   const path = typeof rec.path === 'string' ? rec.path : '';
-  if (toolName === 'write' && rec.redacted === true) {
+  const looksLikeEdit = rec.redacted === true && (Array.isArray(rec.edits) || typeof rec.sha256After === 'string');
+  const looksLikeWrite = rec.redacted === true && !looksLikeEdit && (typeof rec.sha256 === 'string' || typeof rec.lineCount === 'number');
+  if ((toolName === 'write' && rec.redacted === true) || looksLikeWrite) {
     return `已引用化 · ${path} · sha256:${shortHash(rec.sha256)} · ${String(rec.bytes ?? 0)} B · ${String(rec.lineCount ?? 0)} 行`;
   }
-  if (toolName === 'edit' && rec.redacted === true) {
+  if ((toolName === 'edit' && rec.redacted === true) || looksLikeEdit) {
     const range = rangeText(rec);
     return `已引用化 · ${path} · ${(Array.isArray(rec.edits) ? rec.edits.length : 0)} 处 · sha256→${shortHash(rec.sha256After)} · ${String(rec.bytesAfter ?? 0)} B${range ? ` · ${range}` : ''}`;
   }
-  if (toolName === 'bash') {
+  if (toolName === 'bash' || rec.redacted === 'ttl-expired' || (rec.truncated === true && typeof rec.commandSha256 === 'string')) {
     if (rec.redacted === 'ttl-expired') {
       return `TTL 已过期 · sha256:${shortHash(rec.commandSha256)} · ${String(rec.commandLength ?? 0)} B · ${BASH_TTL_COMMAND_PLACEHOLDER}`;
     }
     if (rec.truncated === true) {
       return `已截断 · sha256:${shortHash(rec.commandSha256)} · ${String(rec.commandLength ?? 0)} B`;
     }
-    return typeof rec.command === 'string' ? rec.command : 'bash';
+    return typeof rec.command === 'string' ? rec.command : '';
   }
   if (path) return path;
-  return toolName;
+  return '';
 }
 
 export function summarizeToolResult(result: unknown): string | undefined {
-  const text = extractResultText(result);
-  if (!text) return undefined;
-  const truncation = TRUNCATION_MARKER_RE.exec(text);
-  if (truncation) {
-    return `已截断 · 原始 ${truncation[1]} B · sha256:${shortHash(truncation[2])}`;
-  }
-  try {
-    const parsed = JSON.parse(text);
-    if (isRecord(parsed) && parsed.redacted === 'ttl-expired') {
-      return `TTL 已过期 · sha256:${shortHash(parsed.sha256)} · ${String(parsed.bytes ?? 0)} B`;
+  const texts = extractResultTexts(result);
+  if (!texts.length) return undefined;
+  for (const text of texts) {
+    const truncation = TRUNCATION_MARKER_RE.exec(text);
+    if (truncation) {
+      return `已截断 · 原始 ${truncation[1]} B · sha256:${shortHash(truncation[2])}`;
     }
-  } catch {
-    return undefined;
+  }
+  for (const text of texts) {
+    try {
+      const parsed = JSON.parse(text);
+      if (isRecord(parsed) && parsed.redacted === 'ttl-expired') {
+        return `TTL 已过期 · sha256:${shortHash(parsed.sha256)} · ${String(parsed.bytes ?? 0)} B`;
+      }
+    } catch {
+      // 非 JSON 正文：继续检查其余 part。
+    }
   }
   return undefined;
 }
 
-function extractResultText(result: unknown): string | undefined {
-  if (typeof result === 'string') return result;
-  if (!isRecord(result)) return undefined;
-  if (Array.isArray(result.content)) {
-    for (const part of result.content) {
-      if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') return part.text;
+function extractResultTexts(result: unknown): string[] {
+  if (typeof result === 'string') return [result];
+  if (!isRecord(result)) return [];
+  const texts: string[] = [];
+  const pushContent = (content: unknown): void => {
+    if (!Array.isArray(content)) return;
+    for (const part of content) {
+      if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') texts.push(part.text);
     }
-  }
-  if (isRecord(result.message) && Array.isArray(result.message.content)) {
-    for (const part of result.message.content) {
-      if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') return part.text;
-    }
-  }
-  return undefined;
+  };
+  pushContent(result.content);
+  if (isRecord(result.message)) pushContent(result.message.content);
+  if (typeof result.output === 'string') texts.push(result.output);
+  return texts;
 }

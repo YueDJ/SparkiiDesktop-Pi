@@ -5,17 +5,17 @@ export interface ToolAnnotations {
   openWorldHint: boolean;
 }
 
-export const TOOL_ANNOTATIONS = {
-  readOnly: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  write: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  destructive: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-  destructiveOpenWorld: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-  remember: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-} as const satisfies Record<string, ToolAnnotations>;
+export const TOOL_ANNOTATIONS = Object.freeze({
+  readOnly: Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  write: Object.freeze({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  destructive: Object.freeze({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }),
+  destructiveOpenWorld: Object.freeze({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }),
+  remember: Object.freeze({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
+}) satisfies Record<string, ToolAnnotations>;
 
 export function withToolAnnotations<T extends object>(
   definition: T,
   annotations: ToolAnnotations,
 ): T & { annotations: ToolAnnotations } {
-  return { ...definition, annotations };
+  return { ...definition, annotations: { ...annotations } };
 }

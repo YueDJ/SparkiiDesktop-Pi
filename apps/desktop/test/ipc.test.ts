@@ -287,6 +287,9 @@ async function makeRuntime(opts: {
         (rt as unknown as { __onAction?: (req: unknown, originToken?: string) => Promise<unknown> }).__onAction = requestContext(cb);
         return () => {};
       },
+      onContentPolicyError: (cb: (error: unknown, context: unknown) => unknown) => {
+        (rt as unknown as { __onContentPolicyError?: (error: unknown, originToken?: string) => unknown }).__onContentPolicyError = requestContext(cb as never);
+      },
       onExit: (cb: (code: number | null) => void) => {
         opts.exitCbs?.push(cb);
         return () => {
@@ -10514,5 +10517,48 @@ describe('approval memory IPC', () => {
     expect(await handlers.get('sparkii:deleteChatSession')!(null, 's1')).toEqual({ ok: true });
     expect(memory.allowsShell('s1')).toBe(false);
     expect(memory.allowsTool('s1', 'tool', 'r')).toBe(false);
+  });
+});
+
+describe('session content policy error forwarding', () => {
+  it('records content policy serialization errors in the Main error store', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const errors = { append: vi.fn() };
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => command.type === 'get_state'
+        ? { success: true, data: { sessionId: 's-policy', sessionFile: null, isStreaming: false } }
+        : { success: true, data: {} },
+    };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, errors,
+      profile: {
+        dir: join(dataDir, 'profiles', 'general'),
+        profile: {
+          manifest: { name: 'general', displayName: '通用智能体' },
+          agent: { tools: [], prompts: { system: 'test' } },
+          security: { approval: { requireApproval: [], timeoutMs: 60_000 } },
+        },
+        router: { resolve: () => undefined },
+      },
+    } as any);
+    const sessions = new Map<string, any>();
+    (rt as any).chatSessions.create = (rec: any) => { sessions.set(rec.id, rec); };
+    (rt as any).chatSessions.get = (id: string) => sessions.get(id) ?? null;
+    const handlers = await registeredHandlers();
+    const opened = await handlers.get('sparkii:promptSession')!(null, null, 'hi', undefined, [], {
+      profileId: 'general', workspaceKind: 'user', workspacePath: 'C:/ws',
+    });
+    expect(opened).toMatchObject({ ok: true });
+    const onContentPolicyError = (rt as any).__onContentPolicyError;
+    expect(typeof onContentPolicyError).toBe('function');
+    onContentPolicyError({ code: 'serialize-error', message: 'bad json' });
+    expect(errors.append).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'session-content-policy',
+      message: expect.stringContaining('bad json'),
+    }));
   });
 });

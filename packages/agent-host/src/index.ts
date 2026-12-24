@@ -14,6 +14,7 @@ export * from "./pi-runtime-tools.js";
 export * from "./write-tool-presentation.js";
 export * from "./knowledge-redaction.js";
 export * from "./session-content-policy.js";
+export * from "./tool-annotations.js";
 export * from "./pi-sdk-runtime.js";
 export * from "./skill-prompt.js";
 export * from "./session-catalog.js";
