@@ -823,12 +823,14 @@ export async function runContractOrchestrator(
     const detection = detectContractType({ structure, fileName });
     const inputContractType = args.input?.contractType;
     const contractType = inputContractType ?? detection.contractType;
-    const contractTypeSource: ReviewResultPackage['input']['contractTypeSource'] = inputContractType
+    // N2/B12：只有用户实际改了类型（与确定性识别结果不同）才记 source='user'；
+    // 未改（含 UI 预览回传同一值）仍记录 detected/fallback。
+    const userChangedContractType = inputContractType !== undefined
+      && inputContractType !== detection.contractType;
+    const contractTypeSource: ReviewResultPackage['input']['contractTypeSource'] = userChangedContractType
       ? 'user'
       : detection.source;
-    const contractTypeConfidence = inputContractType
-      ? (detection.contractType === inputContractType ? detection.confidence : 1)
-      : detection.confidence;
+    const contractTypeConfidence = userChangedContractType ? 1 : detection.confidence;
     const detectedRole = detectMyRoleFromElements(structure, company, clausesSplit);
     const myRole = args.input?.myRole ?? detectedRole ?? config.role?.defaultOurRole ?? 'party_b';
     const businessLines = normalizeBusinessLines(

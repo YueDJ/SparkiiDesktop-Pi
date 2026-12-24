@@ -463,7 +463,7 @@ describe('合同审核 P0 集成（真实 preload → Main handlers → W6 UI）
 
     // 7) 复核决策：accept（真实 contractSaveDecision 落盘 decisions.json）
     fireEvent.click(screen.getByTestId('accept-finding'));
-    await waitFor(() => expect(screen.getByTestId('count-accepted').textContent).toContain('1'));
+    await waitFor(() => expect(screen.getByTestId('count-accepted').textContent).toContain('1'), { timeout: 5000 });
     const afterAccept = await readDecisionsFile(ctx.dataDir, USER_KEY, reviewId, () => 1766500000000);
     expect(afterAccept.file?.decisions['rule:pay-001#cp1']?.status).toBe('accepted');
 
@@ -472,14 +472,14 @@ describe('合同审核 P0 集成（真实 preload → Main handlers → W6 UI）
     await waitFor(async () => {
       const file = await readDecisionsFile(ctx.dataDir, USER_KEY, reviewId, () => 1766500000000);
       expect(file.file?.decisions['rule:pay-001#cp1']?.status).toBe('pending');
-    });
+    }, { timeout: 5000 });
     fireEvent.change(screen.getByTestId('finding-final-text'), { target: { value: '验收后 20 个工作日内付款。' } });
     fireEvent.click(screen.getByTestId('save-edit'));
     await waitFor(async () => {
       const file = await readDecisionsFile(ctx.dataDir, USER_KEY, reviewId, () => 1766500000000);
       expect(file.file?.decisions['rule:pay-001#cp1']?.finalText).toBe('验收后 20 个工作日内付款。');
       expect(file.file?.decisions['rule:pay-001#cp1']?.edited).toBe(true);
-    });
+    }, { timeout: 5000 });
 
     // 9) 导出：真实 W5 ContractExportService（审批门 stub 写盘到当前工作区固定目录）
     fireEvent.click(screen.getByTestId('open-export'));

@@ -35,6 +35,7 @@ import { TenderRadarAttachmentCache } from "./tender-radar-attachment-cache.js";
 import { TenderRadarViewSnapshots } from "./tender-radar-view-snapshot.js";
 import { handleRadarAccountChange } from "./tender-radar-account-change.js";
 import { ContractConfigService } from "./contract-review/config-service.js";
+import { ContractLawLibraryRuntime, bundledLawPointer } from "./contract-review/law-library-runtime.js";
 import type { KnowledgeScrubber } from "./knowledge-scrub.js";
 import { AgentDataService, AgentDataSessionRegistry } from "./agent-data-service.js";
 import { assembleExternalServices } from "./external-service-registry.js";
@@ -86,6 +87,8 @@ export interface Runtime {
   platform: PlatformSession;
   /** 合同审核平台配置消费（W1；启动/登录/登出经 platform 回调接线）。 */
   contractConfig?: ContractConfigService;
+  /** 合同审核法规库运行时（N4：复用 LawLibraryClient/ETag；连接 config pin 与审核链路）。 */
+  contractLaw?: ContractLawLibraryRuntime;
   /** 启动清扫 + 诊断（会话 JSONL 的知识正文）。装配层在 index.ts 注入。 */
   knowledgeScrub?: KnowledgeScrubber;
   /** 应用版本：所有平台与雷达请求的 x-client-version。 */
@@ -334,6 +337,7 @@ export async function assemble(opts: {
   // 平台票与 device-id 在 keyring；其余配置只在内存 read model（§3.3）。
   const runtimeRef: { current?: Runtime } = {};
   const contractConfigRef: { current?: ContractConfigService } = {};
+  const contractLawRef: { current?: ContractLawLibraryRuntime } = {};
   const platformRef: { current?: PlatformSession } = {};
   const radarLifecycle = new RadarLifecycleService({
     dataDir: opts.dataDir,
@@ -378,9 +382,17 @@ export async function assemble(opts: {
       await runtimeRef.current?.externalServices?.purgeLegacyCredentials();
     },
     onBootstrapChanged: (slice, userKey) => {
-      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4。
+      // 登录/换号/切设备首次及 bootstrap 更新：先消费 app_configs/partial，再强制刷新 §4；
+      // 配置拿到后解析法规库快照（复用 runtime 级 LawLibraryClient，结果供 config pin/设置来源使用）。
       void contractConfigRef.current?.onBootstrapChanged(slice, userKey)
         .then(() => contractConfigRef.current?.ensureFresh({ forceAcl: true, reason: 'login' }))
+        .then(async () => {
+          const active = contractConfigRef.current?.getActiveConfig();
+          const pointer = active?.lawLibrary?.id
+            ? { id: active.lawLibrary.id, version: active.lawLibrary.version, checksum: active.lawLibrary.checksum }
+            : bundledLawPointer();
+          await contractLawRef.current?.resolve(pointer, userKey).catch(() => undefined);
+        })
         .catch(() => undefined);
     },
     onAuthOrLogout: (prevUserKey) => {
@@ -408,10 +420,16 @@ export async function assemble(opts: {
     },
   });
   platformRef.current = platform;
+  const contractLaw = new ContractLawLibraryRuntime({
+    dataDir: opts.dataDir,
+    platform,
+  });
+  contractLawRef.current = contractLaw;
   const contractConfig = new ContractConfigService({
     dataDir: opts.dataDir,
     platform,
     clientVersion: opts.version ?? "0.0.0",
+    resolveLawSnapshot: () => contractLaw.resolveSnapshot(),
     ...(opts.logger
       ? {
           log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => {
@@ -538,6 +556,7 @@ export async function assemble(opts: {
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
     contractConfig,
+    contractLaw,
     radarLifecycle,
     radarCapabilities,
     radarAttachments,
