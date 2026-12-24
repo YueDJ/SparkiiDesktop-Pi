@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef, type ExternalToolDefinition } from "@sparkii/connectors";
 import { classifyHighRiskSegment, type ProposalRequest } from "@sparkii/approval";
-import { buildPiRuntimeTools } from "./pi-runtime-tools.js";
+import { buildPiRuntimeTools, buildUnifiedPiRuntimeTools } from "./pi-runtime-tools.js";
 import { TOOL_ANNOTATIONS, withToolAnnotations } from "./tool-annotations.js";
 import { createCodingToolDefinitions } from "./coding-tools.js";
 import {
@@ -41,6 +41,7 @@ export interface RegistryContext {
   connectorRead?(request: ConnectorReadRequest): Promise<ConnectorReadResult>;
   /** Runtime-registered main tools, selected by the serialized saddle. */
   extraTools?: Array<ToolDef | ExternalToolDefinition>;
+  unifiedTools?: string[];
   recordSessionEntry?(customType: string, data: Record<string, unknown>): void;
   reportToolOutcome?: ToolAuditReporter;
 }
@@ -230,6 +231,10 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
   }));
   const memoryTools = new Map(createMemoryToolDefinitions({ requestAction }).map((d) => [d.name, d]));
   const searchByName = new Map(createWorkspaceSearchToolDefinitions(pathCwd).map((d) => [d.name, d]));
+  const unified = new Set((ctx.unifiedTools ?? []).map((name) => name.toLowerCase()));
+  const wrap = (tool: ToolDef | ExternalToolDefinition) => unified.has(tool.name.toLowerCase())
+    ? buildUnifiedPiRuntimeTools({ tools: [tool], requestAction })[0]
+    : buildPiRuntimeTools({ tools: [tool], propose: ctx.propose, connectorRead: ctx.connectorRead })[0];
   const extraByName = new Map<string, ToolDef | ExternalToolDefinition>();
   for (const tool of ctx.extraTools ?? []) {
     if (extraByName.has(tool.name) || CONNECTOR_TOOLS.has(tool.name) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tool.name)) {
@@ -271,11 +276,7 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     }
     const connector = CONNECTOR_TOOLS.get(name);
     if (connector) {
-      const wrapped = buildPiRuntimeTools({
-        tools: [connector],
-        propose: ctx.propose,
-        connectorRead: ctx.connectorRead,
-      })[0];
+      const wrapped = wrap(connector);
       // buildPiRuntimeTools already exposes an API-safe name ([a-zA-Z0-9_-])
       // while keeping the original connector name for proposals; do not
       // override it back, or OpenAI-compatible endpoints reject the tool.
@@ -284,11 +285,7 @@ export function resolveToolDefinitions(toolNames: string[], ctx: RegistryContext
     }
     const external = extraByName.get(name);
     if (external) {
-      const wrapped = buildPiRuntimeTools({
-        tools: [external],
-        propose: ctx.propose,
-        connectorRead: ctx.connectorRead,
-      })[0];
+      const wrapped = wrap(external);
       out.push(wrapped as unknown as ToolDefinition);
       continue;
     }

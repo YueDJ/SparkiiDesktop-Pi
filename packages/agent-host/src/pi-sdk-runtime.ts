@@ -337,6 +337,7 @@ export async function createPiSdkSessionHost(
       requestAction: requestActionFromTool,
       connectorRead: connectorReadFromTool,
       extraTools: saddle.extraTools,
+      unifiedTools: saddle.unifiedTools,
       recordSessionEntry: (customType, data) => {
         if (liveSession) appendCustomEntryAndEmit(liveSession, customType, data);
       },

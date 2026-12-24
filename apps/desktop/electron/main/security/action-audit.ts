@@ -30,6 +30,7 @@ export function auditScopeOf(action: SecurityAction): string {
 }
 
 function summary(ruleId: string, detail: string): string {
+  if (detail.trimStart().startsWith('{')) return detail.replace(/[\r\n]+/g, ' ').slice(0, 512);
   const clean = detail.replace(/[\r\n]+/g, ' ').slice(0, 200);
   return `${ruleId}: ${clean}`.slice(0, 512);
 }

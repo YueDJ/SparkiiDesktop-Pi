@@ -3,15 +3,18 @@ import {
   type ExecutionAuthorization,
   type PlatformProfilePolicy,
   type PolicyOutcome,
+  type Proposal,
   type SecurityAction,
   type TaskGrant,
 } from '@sparkii/approval';
 import type {
   ActionExecutionResult,
+  RuntimeActionHints,
   RuntimeActionRequest,
 } from '@sparkii/agent-host';
 import type { SessionApprovalMemory } from './approval-memory.js';
-import type { ActionNormalizer } from './action-normalizer.js';
+import { ActionNormalizationError, type ActionNormalizer } from './action-normalizer.js';
+import { auditActionDecision, auditScopeOf, ZERO_AUDIT_ALLOW_RULES } from './action-audit.js';
 import type { TaskLifecycle, TaskAdmissionToken } from './task-lifecycle.js';
 
 interface AuditSink {
@@ -35,8 +38,17 @@ interface AuditSink {
 }
 
 export type ApprovalResolution =
-  | { choice: 'deny' }
+  | { choice: 'deny'; code?: string; ruleId?: string; reason?: string }
   | { choice: 'once' | 'session' | 'trust-dir'; proposalId: string };
+
+export interface RuntimeActionExecuteContext {
+  proposal?: Proposal;
+  canonicalProposal?: Proposal;
+  executionHints?: RuntimeActionHints;
+  assertOwner: () => void;
+  assertTask: () => void;
+  admission?: TaskAdmissionToken;
+}
 
 export interface RuntimeActionRouterOptions {
   lifecycle: TaskLifecycle;
@@ -47,7 +59,8 @@ export interface RuntimeActionRouterOptions {
     action: SecurityAction,
     grant: TaskGrant,
     auth: ExecutionAuthorization,
-  ): Promise<{ result?: unknown }>;
+    context?: RuntimeActionExecuteContext,
+  ): Promise<{ result?: unknown } | { failure: { decision: 'denied' | 'failed'; code: string; message: string; ruleId: string; audited: boolean } }>;
   requestApproval(
     action: SecurityAction,
     grant: TaskGrant,
@@ -69,7 +82,7 @@ export interface RuntimeActionRouterOptions {
   validateApproval(
     action: SecurityAction,
     approval: ApprovalResolution,
-  ): SecurityAction | null;
+  ): SecurityAction | { action: SecurityAction; canonicalProposal?: Proposal } | null;
   audit: AuditSink;
   actor?: () => string;
   now?: () => number;
@@ -77,6 +90,8 @@ export interface RuntimeActionRouterOptions {
   sandboxVersion?: string;
   hardDenyPolicyVersion?: string;
   allowShellExecution?: boolean;
+  declaredToolsOf?(profileId: string): ReadonlySet<string>;
+  proposalOfApproval?(proposalId: string): Proposal | undefined;
 }
 
 type ApprovalSettlement = {
@@ -100,32 +115,25 @@ function denied(
   };
 }
 
-const ZERO_AUDIT_ALLOW_RULES = new Set([
-  'workspace.read',
-  'workspace.crud',
-  'trusted.read',
-  'trusted.crud',
-  'task-grant',
-]);
-
-function auditScopeOf(action: SecurityAction): string {
-  if (action.resources.some((resource) => resource.highRiskReason !== undefined || resource.scope === 'high-risk')) {
-    return 'high-risk';
-  }
-  if (action.capability === 'process.exec') return 'system';
-  const scopes = action.resources.map((resource) => resource.scope);
-  if (scopes.includes('external')) return 'external';
-  if (scopes.includes('trusted')) return 'trusted';
-  if (scopes.includes('workspace')) return 'workspace';
-  if (scopes.includes('input')) return 'input';
-  if (scopes.includes('scratch')) return 'scratch';
-  if (scopes.includes('plugin')) return 'plugin';
-  if (scopes.includes('critical')) return 'system';
-  return 'system';
-}
-
 function sanitizeFailureReason(message: string): string {
   return message.replace(/[\r\n]+/g, ' ').slice(0, 200);
+}
+
+function sanitizeExecutionHints(raw: RuntimeActionHints | undefined): RuntimeActionHints | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: RuntimeActionHints = {};
+  if (typeof raw.supportsImages === 'boolean') out.supportsImages = raw.supportsImages;
+  const limits = raw.imageLimits;
+  if (limits && typeof limits === 'object') {
+    const clean: NonNullable<RuntimeActionHints['imageLimits']> = {};
+    const bounded = (v: unknown, max: number, min: number) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+    if (bounded(limits.maxWidth, 4096, 1)) clean.maxWidth = Math.floor(limits.maxWidth!);
+    if (bounded(limits.maxHeight, 4096, 1)) clean.maxHeight = Math.floor(limits.maxHeight!);
+    if (bounded(limits.maxBytes, 16 * 1024 * 1024, 1)) clean.maxBytes = Math.floor(limits.maxBytes!);
+    if (bounded(limits.jpegQuality, 100, 1)) clean.jpegQuality = Math.floor(limits.jpegQuality!);
+    if (Object.keys(clean).length > 0) out.imageLimits = clean;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
@@ -139,26 +147,40 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
     decision?: string,
     outcomeRisk?: PolicyOutcome['risk'],
   ): Promise<void> => {
-    const payloadSummary = action.shellMeta
+    const summaryDetail = action.shellMeta
       ? JSON.stringify({ ruleId, reason: detail, ...action.shellMeta })
       : detail;
-    await options.audit.append({
-      actor: actor(),
-      action: event,
-      resource: action.toolName,
-      payloadSummary,
-      sessionId: action.sessionId,
-      taskId: action.taskId,
-      actionId: action.id,
-      ruleId,
-      capability: action.capability,
-      payloadHash: action.payloadHash,
-      platform: options.platformName,
-      sandboxVersion: options.sandboxVersion,
-      risk: outcomeRisk ?? action.risk,
-      scope: auditScopeOf(action),
-      ...(decision ? { decision } : {}),
-    });
+    if (event.startsWith('action.')) {
+      await auditActionDecision(options.audit, {
+        action,
+        type: event as 'action.ask' | 'action.approved' | 'action.denied' | 'action.allowed' | 'action.failed',
+        ruleId,
+        detail: summaryDetail,
+        actor: actor(),
+        decision: decision as 'approved' | 'denied' | 'failed' | undefined,
+        outcomeRisk,
+        platformName: options.platformName,
+        sandboxVersion: options.sandboxVersion,
+      });
+    } else {
+      await options.audit.append({
+        actor: actor(),
+        action: event,
+        resource: action.toolName,
+        payloadSummary: action.shellMeta ? summaryDetail : `${ruleId}: ${detail}`,
+        sessionId: action.sessionId,
+        taskId: action.taskId,
+        actionId: action.id,
+        ruleId,
+        capability: action.capability,
+        payloadHash: action.payloadHash,
+        platform: options.platformName,
+        sandboxVersion: options.sandboxVersion,
+        risk: outcomeRisk ?? action.risk,
+        scope: auditScopeOf(action),
+        ...(decision ? { decision } : {}),
+      });
+    }
   };
 
   // 拒绝类审计写入失败不能把整次派发变成异常：决策本身已经是 denied，调用方仍要拿到结构化拒绝。
@@ -192,10 +214,14 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       return { deniedResult: denied(requestId, outcome, 'TASK_REVOKED', 'Task grant is no longer active') };
     }
     if (approval.choice === 'deny') {
-      await auditDenial(action, 'action.denied', 'user denied', 'user.denied', 'denied');
-      return {
-        deniedResult: denied(requestId, outcome, 'USER_DENIED', 'Capability request was denied'),
-      };
+      const code = approval.code ?? 'USER_DENIED';
+      const ruleId = approval.ruleId ?? 'user.denied';
+      const reason = approval.reason ?? 'Capability request was denied';
+      if (code === 'AUDIT_FAILED') {
+        return { deniedResult: denied(requestId, outcome, 'AUDIT_FAILED', reason) };
+      }
+      await auditDenial(action, 'action.denied', `${ruleId}: ${reason}`, ruleId, 'denied');
+      return { deniedResult: denied(requestId, outcome, code, reason) };
     }
     const highRisk = outcome.risk === 'high-risk';
     if (approval.choice === 'session') {
@@ -309,6 +335,7 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       request: RuntimeActionRequest,
       sessionId: string,
       admission?: TaskAdmissionToken,
+      ownerAssert?: () => void,
     ): Promise<ActionExecutionResult> {
       let grant: TaskGrant;
       try {
@@ -331,11 +358,25 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
         'TASK_REVOKED',
         'Task grant is no longer active',
       );
+      const hints = sanitizeExecutionHints(request.executionHints);
+      const declared = options.declaredToolsOf?.(grant.profileId);
+      if (declared && !declared.has(request.toolName.toLowerCase())) {
+        const outcome: PolicyOutcome = { decision: 'deny', ruleId: 'profile.tool-not-declared', reason: '工具未在当前 Profile 的 tools 中声明' };
+        await options.audit.append({
+          actor: actor(), action: 'action.denied', resource: request.toolName, sessionId, taskId: grant.taskId,
+          ruleId: outcome.ruleId, capability: 'unknown', scope: 'system', decision: 'denied',
+          payloadSummary: `${outcome.ruleId}: ${outcome.reason}`,
+        }).catch(() => {});
+        return denied(request.requestId, outcome, 'TOOL_NOT_DECLARED', outcome.reason);
+      }
 
       let action: SecurityAction;
       try {
         action = await options.normalizer.normalize(request, grant);
       } catch (error) {
+        if (error instanceof ActionNormalizationError && error.code === 'PRIVACY_REDACTED') {
+          return denied(request.requestId, { decision: 'deny', ruleId: error.ruleId ?? 'privacy.redacted', reason: 'memory preview all redacted' }, 'PRIVACY_REDACTED', error.message);
+        }
         return denied(request.requestId, {
           decision: 'deny',
           ruleId: 'platform.action-invalid',
@@ -454,21 +495,35 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
       }
       try { assertTask(); } catch { return taskRevoked(outcome); }
       let executionAction = action;
+      let validated: SecurityAction | { action: SecurityAction; canonicalProposal?: Proposal } | null = null;
+      let canonicalProposal: Proposal | undefined;
       if (approval) {
-        let canonical: SecurityAction | null = null;
         try {
-          canonical = options.validateApproval(action, approval);
+          validated = options.validateApproval(action, approval);
         } catch {
           // Missing or failing canonical accessors fail closed.
         }
-        if (!canonical) {
+        if (!validated) {
           await auditDenial(action, 'action.denied',
             'approval was invalidated before execution', 'approval.invalidated', 'denied');
           return denied(request.requestId, outcome, 'APPROVAL_INVALIDATED',
             'Approval was invalidated before execution');
         }
-        executionAction = canonical;
+        if ('action' in validated) {
+          executionAction = validated.action;
+          canonicalProposal = validated.canonicalProposal;
+        } else {
+          executionAction = validated;
+        }
       }
+      const context: RuntimeActionExecuteContext = {
+        proposal: canonicalProposal ?? (approval && approval.choice !== 'deny' ? options.proposalOfApproval?.(approval.proposalId) : undefined),
+        canonicalProposal,
+        executionHints: hints,
+        assertTask,
+        assertOwner: () => { ownerAssert?.(); assertTask(); },
+        admission,
+      };
       const requiresHighRiskAuth = executionAction.resources.some(
         (resource) => resource.highRiskReason !== undefined || resource.scope === 'high-risk',
       ) || executionAction.risk === 'high-risk';
@@ -477,25 +532,23 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
         actionId: executionAction.id,
         approvedPayloadHash: executionAction.payloadHash,
       };
+      let execution: Awaited<ReturnType<RuntimeActionRouterOptions['execute']>>;
       try {
-        const execution = await options.execute(executionAction, grant, authorization);
-        return {
-          requestId: request.requestId,
-          status: 'executed',
-          decision: outcome,
-          result: execution.result,
-        };
+        execution = await options.execute(executionAction, grant, authorization, context);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         try {
-          await auditDecision(
-            executionAction,
-            'action.failed',
-            JSON.stringify({ ruleId: 'action.execution-failed', reason: sanitizeFailureReason(message) }),
-            'action.execution-failed',
-            'failed',
-            outcome.risk,
-          );
+          await auditActionDecision(options.audit, {
+            action: executionAction,
+            type: 'action.failed',
+            ruleId: 'action.execution-failed',
+            detail: sanitizeFailureReason(message),
+            actor: actor(),
+            decision: 'failed',
+            outcomeRisk: outcome.risk,
+            platformName: options.platformName,
+            sandboxVersion: options.sandboxVersion,
+          });
         } catch {
           // 失败路径审计 best effort：不改变已返回的 failed 结果。
         }
@@ -506,6 +559,34 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
           error: { code: 'ACTION_EXECUTION_FAILED', message },
         };
       }
+      if ('failure' in execution) {
+        const f = execution.failure;
+        if (!f.audited && f.code !== 'AUDIT_FAILED') {
+          await auditActionDecision(options.audit, {
+            action: executionAction,
+            type: f.decision === 'denied' ? 'action.denied' : 'action.failed',
+            ruleId: f.ruleId,
+            detail: f.code,
+            actor: actor(),
+            decision: f.decision,
+            outcomeRisk: outcome.risk,
+            platformName: options.platformName,
+            sandboxVersion: options.sandboxVersion,
+          }).catch(() => {});
+        }
+        return {
+          requestId: request.requestId,
+          status: f.decision === 'denied' ? 'denied' : 'failed',
+          decision: outcome,
+          error: { code: f.code, message: f.message },
+        };
+      }
+      return {
+        requestId: request.requestId,
+        status: 'executed',
+        decision: outcome,
+        result: execution.result,
+      };
     },
   };
 }

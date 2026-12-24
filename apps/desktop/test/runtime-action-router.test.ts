@@ -206,6 +206,7 @@ describe('workspace CRUD passthrough', () => {
       }),
       expect.objectContaining({ taskId: 't1' }),
       expect.objectContaining({ approvedHighRisk: false, actionId: expect.any(String) }),
+      expect.objectContaining({ assertOwner: expect.any(Function), assertTask: expect.any(Function) }),
     );
     expect(h.auditEvents).toEqual([]);
   });
@@ -471,5 +472,76 @@ describe('ask mode and session memory', () => {
     await h.lifecycle.end('s1', 'test');
     const out = await h.router.route(write({ path: 'C:/ws/a.txt', content: 'x' }), 's1');
     expect(out).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
+  });
+});
+
+import { ActionNormalizationError } from '../electron/main/security/action-normalizer.js';
+function makeP0bHarness(over: any = {}) {
+  const audits: any[] = [];
+  const grant = { taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', actorId: 'u1', unattended: false, planMode: 'execute', permissionMode: 'ask', workspaceRoot: 'C:/ws', workspaceIdentity: 'ws', inputRoots: [], scratchRoot: 'C:/scratch', networkDomains: [], externalCapabilities: [], createdAt: 1, expiresAt: Date.now() + 60000 } as any;
+  const r = createRuntimeActionRouter({
+    lifecycle: { assertActive: () => grant, assertCurrentAdmission: () => {} } as any,
+    normalizer: { normalize: vi.fn(async (req: any) => ({ id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: req.toolName, capability: 'connector.invoke', approvalClass: 'auto', resources: [{ kind: 'connector', value: req.toolName, scope: 'external' }], payload: req.args, payloadHash: 'h', risk: 'read', reason: 'r', ...(req.toolName === 'memory_forget' ? { resources: [{ kind: 'memory', value: 'memory', scope: 'external' }], capability: 'memory.write', approvalClass: 'human_required', risk: 'high-risk' } : {}) })), authorizeRead: vi.fn(), authorizeTarget: vi.fn() } as any,
+    profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 60000 }) as any,
+    platformReady: () => true,
+    approvalMemory: { allowsShell: () => false, allowsTool: () => false } as any,
+    revalidate: async () => true,
+    validateApproval: (action: any) => action,
+    audit: { append: vi.fn(async (e: any) => { audits.push(e); }) } as any,
+    requestApproval: vi.fn(async () => ({ choice: 'once', proposalId: 'p1' })),
+    execute: vi.fn(async () => ({ result: { ok: true } })),
+    ...over,
+  });
+  return { r, audits, grant };
+}
+
+describe('P0b router', () => {
+  it('denies undeclared tool before normalization with metadata-only action.denied', async () => {
+    const { r, audits } = makeP0bHarness({ declaredToolsOf: () => new Set(['read']) });
+    const res = await r.route({ requestId: 'r1', toolName: 'tender.status', args: {} }, 's1');
+    expect(res).toMatchObject({ status: 'denied', decision: { ruleId: 'profile.tool-not-declared' }, error: { code: 'TOOL_NOT_DECLARED' } });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ action: 'action.denied', ruleId: 'profile.tool-not-declared', scope: 'system' });
+  });
+
+  it('omitted declaredToolsOf keeps legacy compat', async () => {
+    const { r } = makeP0bHarness();
+    const res = await r.route({ requestId: 'r1', toolName: 'anything', args: {} }, 's1');
+    expect(res.status).toBe('executed');
+  });
+
+  it('PRIVACY_REDACTED normalization returns denied with zero action events', async () => {
+    const { r, audits } = makeP0bHarness({ normalizer: { normalize: async () => { throw new ActionNormalizationError('PRIVACY_REDACTED', 'memory preview all redacted', 'privacy.redacted'); }, authorizeRead: vi.fn(), authorizeTarget: vi.fn() } as any });
+    const res = await r.route({ requestId: 'r1', toolName: 'memory_forget', args: { query: 'q' } }, 's1');
+    expect(res).toMatchObject({ status: 'denied', decision: { ruleId: 'privacy.redacted' }, error: { code: 'PRIVACY_REDACTED' } });
+    expect(audits).toHaveLength(0);
+  });
+
+  it('deny preserves PRIVACY_REDACTED code/ruleId and execute context receives sanitized hints, proposal, assertOwner', async () => {
+    const seen: any[] = [];
+    const { r } = makeP0bHarness({
+      requestApproval: async () => ({ choice: 'deny', code: 'PRIVACY_REDACTED', ruleId: 'privacy.redacted', reason: 'privacy redacted' }),
+    });
+    const res = await r.route({ requestId: 'r1', toolName: 'memory_forget', args: { query: 'q' }, executionHints: { supportsImages: true, imageLimits: { maxWidth: 99999, maxHeight: 100, maxBytes: 999999999, jpegQuality: 70 } } }, 's1', { sessionId: 's1', generation: 1 } as any, () => {});
+    expect(res).toMatchObject({ status: 'denied', error: { code: 'PRIVACY_REDACTED' } });
+    const { r: r2 } = makeP0bHarness({ execute: async (_a: any, _g: any, _auth: any, ctx: any) => { seen.push(ctx); return { result: { ok: true } }; } });
+    await r2.route({ requestId: 'r2', toolName: 'knowledge.search', args: {}, executionHints: { supportsImages: true, imageLimits: { maxWidth: 5000, maxHeight: 100, maxBytes: 1000, jpegQuality: 70 } } }, 's1', { sessionId: 's1', generation: 1 } as any, () => {});
+    expect(seen[0].executionHints).toEqual({ supportsImages: true, imageLimits: { maxHeight: 100, maxBytes: 1000, jpegQuality: 70 } });
+    expect(typeof seen[0].assertOwner).toBe('function');
+    expect(typeof seen[0].assertTask).toBe('function');
+  });
+
+  it('failure with audited true or AUDIT_FAILED is not double-audited', async () => {
+    const { r, audits } = makeP0bHarness({ execute: async () => ({ failure: { decision: 'denied', code: 'TARGET_DENIED', message: 'x', ruleId: 'report.export.target-denied', audited: true } }) });
+    const res = await r.route({ requestId: 'r1', toolName: 'knowledge.search', args: {} }, 's1');
+    expect(res).toMatchObject({ status: 'denied', error: { code: 'TARGET_DENIED' } });
+    expect(audits).toHaveLength(0);
+  });
+
+  it('execute throw maps to ACTION_EXECUTION_FAILED with unique action.failed audit', async () => {
+    const { r, audits } = makeP0bHarness({ execute: async () => { throw new Error('disk full'); } });
+    const res = await r.route({ requestId: 'r1', toolName: 'knowledge.search', args: {} }, 's1');
+    expect(res).toMatchObject({ status: 'failed', error: { code: 'ACTION_EXECUTION_FAILED', message: 'disk full' } });
+    expect(audits.at(-1)).toMatchObject({ action: 'action.failed', ruleId: 'action.execution-failed' });
   });
 });

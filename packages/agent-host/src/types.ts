@@ -10,6 +10,7 @@ export interface SessionSaddle {
   workspaceRoot?: string;
   model?: { provider: string; modelId: string };
   thinkingLevel?: string;
+  unifiedTools?: string[];
 }
 
 export interface PiProviderInfo {

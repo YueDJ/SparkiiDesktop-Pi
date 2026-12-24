@@ -122,3 +122,18 @@ describe("buildPiRuntimeTools", () => {
     }));
   });
 });
+
+import { buildUnifiedPiRuntimeTools, actionResultToToolResult } from '../src/pi-runtime-tools.js';
+import { declareExternalTool } from '@sparkii/connectors';
+it('routes every unified tool through requestAction and never calls handler', async () => {
+  const handler = vi.fn();
+  const tool = declareExternalTool({ name: 'tender.status', description: 'x', params: { type: 'object', properties: {} }, sideEffect: 'write' } as any, handler);
+  const requestAction = vi.fn(async () => ({ requestId: 'c1', status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: { ok: true } }));
+  const [def] = buildUnifiedPiRuntimeTools({ tools: [tool], requestAction });
+  const out = await def.execute('c1', { a: 1 }, undefined, undefined, { model: { input: ['text', 'image'], inputLimits: { images: { resize: { maxWidth: 100, maxHeight: 100, maxBytes: 1000, jpegQuality: 80 } } } } });
+  expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'c1', toolCallId: 'c1', toolName: 'tender.status', args: { a: 1 }, executionHints: { supportsImages: true, imageLimits: { maxWidth: 100, maxHeight: 100, maxBytes: 1000, jpegQuality: 80 } } }));
+  expect(handler).not.toHaveBeenCalled();
+  expect(out.isError).toBeUndefined();
+  const denied = actionResultToToolResult({ requestId: 'c2', status: 'denied', decision: { decision: 'deny', ruleId: 'x', reason: 'nope' }, error: { code: 'ACTION_DENIED', message: 'nope' } });
+  expect(denied.isError).toBe(true);
+});

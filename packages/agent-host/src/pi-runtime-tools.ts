@@ -2,6 +2,7 @@ import type { ProposalRequest } from "@sparkii/approval";
 import type { ToolDef, ExternalToolDefinition } from "@sparkii/connectors";
 import { jsonSchemaToTypeBox } from "./bridge/typebox.js";
 import type { ConnectorReadRequest, ConnectorReadResult, ProposalDecision } from "./pi-runtime-transport.js";
+import type { ActionExecutionResult, RuntimeActionRequest } from "./runtime-actions.js";
 import { connectorWriteProposal } from "./write-tool-presentation.js";
 import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from "./tool-annotations.js";
 
@@ -84,6 +85,45 @@ function toolExecutionResult(result: unknown, opts?: { supportsImages?: boolean 
     details: {},
     ...(isToolFailure(result) ? { isError: true } : {}),
   };
+}
+
+export function actionResultToToolResult(actionResult: ActionExecutionResult): { content: PiToolContentBlock[]; details: unknown; isError?: boolean } {
+  if (actionResult.status === 'executed') return toolExecutionResult(actionResult.result);
+  if (actionResult.status === 'denied' || actionResult.status === 'failed') {
+    return toolExecutionResult({ ok: false, error: actionResult.error ?? { code: actionResult.status === 'denied' ? 'ACTION_DENIED' : 'ACTION_FAILED', message: actionResult.decision.reason } });
+  }
+  return toolExecutionResult({ ok: false, error: { code: 'ACTION_UNEXPECTED_STATUS', message: `unexpected action status: ${actionResult.status}` } });
+}
+
+export function buildUnifiedPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction: (request: RuntimeActionRequest) => Promise<ActionExecutionResult> }): PiToolDefinition[] {
+  return opts.tools.map((def) => {
+    const sdkName = def.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const definition = {
+      name: sdkName, label: sdkName, description: def.description,
+      parameters: jsonSchemaToTypeBox(def.params),
+      async execute(toolCallId: string, params: Record<string, unknown>, _signal?: AbortSignal, _onUpdate?: unknown, ctx?: any) {
+        const model = ctx?.model;
+        const supportsImages = ctx ? Array.isArray(model?.input) && model.input.includes('image') : undefined;
+        const resize = model?.inputLimits?.images?.resize;
+        const imageLimits = resize && typeof resize === 'object' ? {
+          ...(typeof resize.maxWidth === 'number' ? { maxWidth: resize.maxWidth } : {}),
+          ...(typeof resize.maxHeight === 'number' ? { maxHeight: resize.maxHeight } : {}),
+          ...(typeof resize.maxBytes === 'number' ? { maxBytes: resize.maxBytes } : {}),
+          ...(typeof resize.jpegQuality === 'number' ? { jpegQuality: resize.jpegQuality } : {}),
+        } : undefined;
+        const executionHints = supportsImages === undefined && !imageLimits ? undefined : {
+          ...(supportsImages !== undefined ? { supportsImages } : {}),
+          ...(imageLimits && Object.keys(imageLimits).length > 0 ? { imageLimits } : {}),
+        };
+        const result = await opts.requestAction({
+          requestId: toolCallId, toolCallId, toolName: def.name, args: params,
+          ...(executionHints ? { executionHints } : {}),
+        });
+        return actionResultToToolResult(result);
+      },
+    };
+    return withToolAnnotations(definition, def.sideEffect === 'read' ? TOOL_ANNOTATIONS.readOnly : TOOL_ANNOTATIONS.destructiveOpenWorld);
+  });
 }
 
 export function buildPiRuntimeTools(opts: {
