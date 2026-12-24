@@ -281,7 +281,12 @@ export function templateDisplayFromCheck(check: TemplateCheckSummary | null | un
       fillableDetail: `可填字段 ${fillableCount} 项`,
     };
   }
-  if (check.reason === 'comparison_disabled' || check.comparisonEnabled === false) {
+  // no_template 的 summary 也带 comparisonEnabled=false；必须先判 skipped 原因，否则误显示成
+  // 「模板检查未启用」并 showNameVersion=true（未配置模板时设置页/结果页文案不一致）。
+  const skippedNotDisabled = check.status === 'skipped'
+    && typeof check.reason === 'string'
+    && check.reason !== 'comparison_disabled';
+  if (!skippedNotDisabled && (check.reason === 'comparison_disabled' || check.comparisonEnabled === false)) {
     return {
       access: 'ok',
       statusText: '模板检查未启用',
@@ -297,14 +302,14 @@ export function templateDisplayFromCheck(check: TemplateCheckSummary | null | un
     };
   }
   if (check.status === 'skipped') {
-    const reasonText = check.reason === 'no_template' || check.templateAccess === 'none'
-      ? '未配置模板（模板检查已跳过）'
-      : check.reason === 'template_invalid'
-        ? '模板配置异常（模板检查已跳过）'
-        : check.reason === 'clauses_invalid'
-          ? '模板条款异常（模板检查已跳过）'
-          : check.reason === 'rule_missing'
-            ? '模板检查规则缺失（已跳过）'
+    const reasonText = check.reason === 'template_invalid'
+      ? '模板配置异常（模板检查已跳过）'
+      : check.reason === 'clauses_invalid'
+        ? '模板条款异常（模板检查已跳过）'
+        : check.reason === 'rule_missing'
+          ? '模板检查规则缺失（已跳过）'
+          : check.reason === 'no_template' || check.templateAccess === 'none'
+            ? '未配置模板（模板检查已跳过）'
             : '模板检查已跳过';
     return {
       access: check.templateAccess === 'ok' ? 'ok' : 'none',
@@ -760,6 +765,12 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
     return {
       title: '导出失败：工作区已变更',
       detail: '会话工作区已变更，不能写入旧位置。请确认当前会话工作区后重新提交导出（重试仍需经过审批门）。',
+    };
+  }
+  if (/workspace[_-]?missing/.test(all)) {
+    return {
+      title: '导出失败：工作区不存在',
+      detail: '当前会话工作区目录不存在或已被移除，请重新发起审核后重试（导出固定写入当前工作区 output/contract-review/）。',
     };
   }
   if (/invalid[_-]?filename|filename|文件名/.test(all)) {

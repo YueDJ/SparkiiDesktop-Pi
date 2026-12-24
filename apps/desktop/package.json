@@ -19,7 +19,7 @@
     "prestart": "node scripts/ensure-document-parse.mjs",
     "start": "pnpm build:renderer && pnpm build:main && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
-    "build:renderer": "vite build",
+    "build:renderer": "vite build && node scripts/check-renderer-bundle.mjs",
     "build:main:check": "tsc --noEmit -p tsconfig.electron.json",
     "smoke:pi-runtime": "node scripts/smoke-pi-runtime-bundle.mjs",
     "prebuild:main": "node native/windows-sandbox/build.mjs && node -e \"const fs=require('fs');fs.rmSync('dist-electron',{recursive:true,force:true})\"",

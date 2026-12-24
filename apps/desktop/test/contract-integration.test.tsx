@@ -316,6 +316,11 @@ async function setupIntegration(opts: SetupOpts = {}) {
     engine: 'txt',
     structure,
   }));
+  mocks.handlers.set('sparkii:workspaceMkdir', (_event: unknown, req: { sessionId?: string; path?: string }) => ({
+    ok: true,
+    op: 'mkdir',
+    path: String(req?.path ?? ''),
+  }));
 
   const ipcLike = {
     invoke: (channel: string, ...args: unknown[]) => {
