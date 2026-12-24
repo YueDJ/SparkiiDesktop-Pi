@@ -17,10 +17,11 @@ export interface AtomicWriteOptions {
   beforeRename?: () => Promise<void>;
 }
 
-export async function atomicWriteText(
+async function writeAtomicBuffer(
   target: string,
-  content: string,
-  opts: AtomicWriteOptions = {},
+  data: string | Buffer,
+  encoding: 'utf8' | undefined,
+  opts: AtomicWriteOptions,
 ): Promise<'created' | 'modified'> {
   const temp = join(dirname(target), `.${basename(target)}.sparkii-${randomUUID()}.tmp`);
   let handle: FileHandle | undefined;
@@ -39,7 +40,11 @@ export async function atomicWriteText(
       throw new AtomicWriteError('ATOMIC_WRITE_FAILED', 'write target is not a file');
     }
     handle = await open(temp, 'wx');
-    await handle.writeFile(content, 'utf8');
+    if (encoding) {
+      await handle.writeFile(data as string, encoding);
+    } else {
+      await handle.writeFile(data as Buffer);
+    }
     await handle.sync();
     await handle.close();
     handle = undefined;
@@ -55,4 +60,20 @@ export async function atomicWriteText(
       error instanceof Error ? error.message : String(error),
     );
   }
+}
+
+export async function atomicWriteText(
+  target: string,
+  content: string,
+  opts: AtomicWriteOptions = {},
+): Promise<'created' | 'modified'> {
+  return writeAtomicBuffer(target, content, 'utf8', opts);
+}
+
+export async function atomicWriteBytes(
+  target: string,
+  buffer: Buffer,
+  opts: AtomicWriteOptions = {},
+): Promise<'created' | 'modified'> {
+  return writeAtomicBuffer(target, buffer, undefined, opts);
 }

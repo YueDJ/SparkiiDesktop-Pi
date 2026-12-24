@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TaskGrant, WorkspacePathProbe } from '@sparkii/approval';
 import { createActionNormalizer, DEFAULT_TOOL_DESCRIPTORS } from '../electron/main/security/action-normalizer.js';
-import { authorizeDocumentReadPaths } from '../electron/main/security/document-access.js';
+import { verifyDocumentReadTargets } from '../electron/main/security/document-access.js';
 import { createWorkspaceFileService } from '../electron/main/security/workspace-file-service.js';
 
 function key(value: string): string {
@@ -85,7 +85,7 @@ describe('workspace path baseline parity (agent-host + main workspace IPC/docume
     expect(resource?.scope).toBe('workspace');
 
     // document.read authorization uses the same workspaceRoot-relative baseline.
-    const documentAuth = await authorizeDocumentReadPaths(['input/manifest.md'], grant, normalizer);
+    const documentAuth = await verifyDocumentReadTargets(['input/manifest.md'], grant, normalizer, { approvedHighRisk: false });
     expect(documentAuth.ok).toBe(true);
     if (documentAuth.ok) expect(documentAuth.paths).toEqual([join(ws, 'input', 'manifest.md')]);
   });

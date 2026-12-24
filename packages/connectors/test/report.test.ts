@@ -2,7 +2,7 @@ import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { buildReportDocx, reportConnector } from '../src/report/index.js';
+import { buildReportDocx, renderReportOutput, reportConnector } from '../src/report/index.js';
 
 describe('report', () => {
   it('returns a valid zip/docx byte buffer', async () => {
@@ -69,4 +69,14 @@ describe('report', () => {
     expect((tool.params as any).required).not.toContain('path');
     expect((tool.params as any).properties?.path).toBeUndefined();
   });
+});
+
+describe('renderReportOutput', () => {
+  it('returns ready-made bytes for content and builds docx otherwise', async () => {
+    const bytes = Buffer.from('PK ready-bytes');
+    const ready = await renderReportOutput({ content: bytes.toString('base64') });
+    expect(ready).toEqual(bytes);
+    const docx = await renderReportOutput({ title: '渲染测试', sections: [{ heading: '结论', body: '通过' }], format: 'docx' });
+    expect(docx.subarray(0, 2).toString()).toBe('PK');
+  }, 15_000);
 });

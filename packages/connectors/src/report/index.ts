@@ -46,6 +46,13 @@ export async function buildReportDocx(input: ReportInput): Promise<Buffer> {
   return Packer.toBuffer(doc);
 }
 
+export async function renderReportOutput(args: Record<string, unknown>): Promise<Buffer> {
+  if (typeof args.content === 'string' && args.content.trim()) {
+    return Buffer.from(args.content, 'base64');
+  }
+  return buildReportDocx(args as unknown as ReportInput);
+}
+
 async function writeFileAtomic(outPath: string, data: Buffer): Promise<void> {
   const dir = dirname(outPath);
   await mkdir(dir, { recursive: true });
@@ -63,12 +70,7 @@ const handler: ToolHandler = async (args) => {
   try {
     const payload = args as { path?: string; content?: string };
     const outPath = String(payload.path);
-    if (typeof payload.content === 'string' && payload.content.trim()) {
-      const buf = Buffer.from(payload.content, 'base64');
-      await writeFileAtomic(outPath, buf);
-      return { ok: true, data: { path: outPath, size: buf.length } };
-    }
-    const buf = await buildReportDocx(args as unknown as ReportInput);
+    const buf = await renderReportOutput(args);
     await writeFileAtomic(outPath, buf);
     return { ok: true, data: { path: outPath, size: buf.length } };
   } catch {
