@@ -251,22 +251,30 @@ describe('P1-1b ETag/If-None-Match/304 for list, detail and news (304 keeps loca
 });
 
 describe('normalizeConflictCurrent exact 13-key validation (review #5)', () => {
-  it('fills missing nullable fields with null and always returns the contract 13 keys; invalid id/revision rejected', () => {
-    const partial = normalizeConflictCurrent({ id: 'T-1', revision: 3, claimedByName: 'drop' });
+  it('N4: missing required fields return undefined (no fabricated 0/empty facts); nullable fields fill null; exact 13 keys', () => {
+    const required = {
+      id: 'T-1', revision: 3, contentVersion: 2, attachmentsVersion: 4, archiveState: 'active',
+      followUpStatus: 'following', claimedBy: '', title: '标题', updatedAt: '2026-12-24T18:00:00+08:00',
+    };
+    const partial = normalizeConflictCurrent({ ...required, claimedByName: 'drop' });
     expect(partial).toBeDefined();
     expect(Object.keys(partial!).sort()).toEqual([
       'archiveReason', 'archiveState', 'archivedAt', 'attachmentsVersion', 'claimedBy', 'contentVersion',
       'deadline', 'deletedAt', 'followUpStatus', 'id', 'revision', 'title', 'updatedAt',
     ]);
     expect(partial).toMatchObject({
-      id: 'T-1', revision: 3, contentVersion: 0, attachmentsVersion: 0, archiveState: 'active',
-      archivedAt: null, archiveReason: null, deadline: null, followUpStatus: 'new',
-      claimedBy: '', title: '', updatedAt: '', deletedAt: null,
+      ...required, archivedAt: null, archiveReason: null, deadline: null, deletedAt: null,
     });
     expect(partial).not.toHaveProperty('claimedByName');
-    expect(normalizeConflictCurrent({ id: '', revision: 3 })).toBeUndefined();
-    expect(normalizeConflictCurrent({ id: 'T-1', revision: -1 })).toBeUndefined();
-    expect(normalizeConflictCurrent({ id: 'T-1', revision: 1.5 })).toBeUndefined();
+    // Missing required fact fields -> undefined so service keeps existing cached values, never writes fake 0/empty.
+    for (const missing of ['contentVersion', 'attachmentsVersion', 'title', 'updatedAt', 'claimedBy', 'archiveState', 'followUpStatus'] as const) {
+      const copy: Record<string, unknown> = { ...required };
+      delete copy[missing];
+      expect(normalizeConflictCurrent(copy), missing).toBeUndefined();
+    }
+    expect(normalizeConflictCurrent({ ...required, id: '' })).toBeUndefined();
+    expect(normalizeConflictCurrent({ ...required, revision: -1 })).toBeUndefined();
+    expect(normalizeConflictCurrent({ ...required, revision: 1.5 })).toBeUndefined();
     expect(normalizeConflictCurrent({})).toBeUndefined();
   });
 });

@@ -1476,21 +1476,85 @@ describe('B4 主进程 status.note trim 校验与逐字透传', () => {
     const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
     fixture.lifecycle.upsertTenderFromList('user-A', baseTender({ id: 'T-1', revision: 5 }));
     const emoji4000 = '😀'.repeat(4000);
-    const spacedAccepted = '  ' + emoji4000 + '  ';
+    const spacedShort = '  已中标：含首尾空格逐字发送  ';
     const ok = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
       method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
-      json: { status: 'won', note: spacedAccepted }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'note-ok',
+      json: { status: 'won', note: emoji4000 }, headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'note-ok',
     });
     expect(ok.ok).toBe(true);
     expect(statusBodies).toHaveLength(1);
-    expect(statusBodies[0]).toEqual({ status: 'won', note: spacedAccepted });
-    const spacedTooLong = '  ' + '😀'.repeat(4001) + '  ';
+    expect(statusBodies[0]).toEqual({ status: 'won', note: emoji4000 });
+    const okSpaced = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'won', note: spacedShort }, headers: { 'If-Match': 'W/"6"' }, idempotencyKey: 'note-spaced',
+    });
+    expect(okSpaced.ok).toBe(true);
+    expect(statusBodies[1]).toEqual({ status: 'won', note: spacedShort });
+    // N1: platform counts raw runes; whitespace-padded 4000 emoji is 4004 raw runes -> local reject zero HTTP.
+    const rawTooLong = '  ' + emoji4000 + '  ';
+    const rawRejected = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
+      json: { status: 'won', note: rawTooLong }, headers: { 'If-Match': 'W/"7"' }, idempotencyKey: 'note-raw-too-long',
+    });
+    expect(rawRejected).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    const trimmedTooLong = '  ' + '😀'.repeat(4001) + '  ';
     const rejected = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
       method: 'POST', path: '/v1/tenders/T-1/status', action: 'tender.status',
-      json: { status: 'won', note: spacedTooLong }, headers: { 'If-Match': 'W/"6"' }, idempotencyKey: 'note-too-long',
+      json: { status: 'won', note: trimmedTooLong }, headers: { 'If-Match': 'W/"7"' }, idempotencyKey: 'note-too-long',
     });
     expect(rejected).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
-    expect(statusBodies).toHaveLength(1);
+    expect(statusBodies).toHaveLength(2);
     fixture.lifecycle.close();
   });
+});
+
+describe('R3 反例：分析子资源 cancel/feedback/export 404 不删除 tender 缓存/附件字节/列表行', () => {
+  it.each([
+    ['analysis.cancel', '/v1/analyses/A-1/cancel'],
+    ['analysis.feedback', '/v1/analyses/A-1/feedback'],
+    ['analysis.export', '/v1/analyses/A-1/export?format=md'],
+  ] as const)('%s 404 NOT_FOUND 仅动作级错误：父 tender/附件索引/字节/批注仍在，无删除事件', async (action, rawPath) => {
+    const base = tempDir('radar-r3-analysis-404-');
+    const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
+    const postPath = rawPath.split('?')[0]!;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/v1/me') return json({ userId: 'user-A', tenantId: 't1', roles: ['admin', 'sales'] });
+      if (url.pathname === '/v1/analyses/A-1' && method === 'GET') {
+        return json({ analysisId: 'A-1', tenderId: 'T-1', type: 'team', visibility: 'team', status: 'running', version: 2, tenantId: 't1' });
+      }
+      if (url.pathname === '/v1/tenders/T-1' && method === 'GET') {
+        return json(baseTender({
+          id: 'T-1', revision: 5, tenantId: 't1',
+          analysisSummary: { analysisId: 'A-1', type: 'team', version: 2, status: 'running' },
+        }));
+      }
+      if (url.pathname === postPath && method === 'POST') {
+        return json({ error: { code: 'NOT_FOUND', message: 'analysis not found' } }, 404);
+      }
+      return json({ code: 404 }, 404);
+    }) as unknown as typeof fetch;
+    const platform = { resolveAccount: () => resolution, knowledgeConnection: () => ({ baseUrl: 'https://platform.example', credential: 'spk_ticket' }) };
+    const fixture = radarRuntimeFixture(base, { platform, fetchImpl, capabilities: fakeProbe({ state: 'ready', confirmed: true }) });
+    fixture.lifecycle.upsertTenderFromDetail('user-A', baseTender({ id: 'T-1', revision: 5, title: '仍存在', attachments: [] }));
+    fixture.lifecycle.upsertAnnotation('user-A', { id: 'N-1', tenderId: 'T-1', body: 'x', authorId: 'u', authorName: 'u', createdAt: 't', updatedAt: 't' });
+    const written = await fixture.attachments.writeAttachment(PRINCIPAL, baseTender({ id: 'T-1', revision: 5 }), 'a1', 'a.pdf', new Uint8Array([1, 2]));
+    expect(written.ok).toBe(true);
+    const events: Array<Record<string, unknown>> = [];
+    fixture.lifecycle.onCacheChanged((event) => events.push(event as unknown as Record<string, unknown>));
+    const result = await fixture.hub.request(OWNER, TENDER_RADAR_SERVICE, {
+      method: 'POST', path: postPath, action,
+      ...(action === 'analysis.feedback' ? { json: { verdict: 'worthwhile', reason: '值得' } } : { json: {} }),
+      headers: { 'If-Match': 'W/"5"' }, idempotencyKey: `r3-${action}`,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', status: 404 } });
+    expect(fixture.lifecycle.getTender('user-A', 'T-1')).toMatchObject({ revision: 5, title: '仍存在' });
+    expect(fixture.lifecycle.getRemoved('user-A', 'T-1')).toBeUndefined();
+    expect(fixture.lifecycle.listAttachmentIndex('user-A', 'T-1')).toHaveLength(1);
+    expect(fixture.lifecycle.listAnnotations('user-A', 'T-1')).toHaveLength(1);
+    expect(await fixture.agentData.read('tender-radar', written.ok ? written.path : '', PRINCIPAL)).toMatchObject({ ok: true });
+    expect(events.some((event) => event.deleted === true || event.reason === 'tender-removed')).toBe(false);
+    fixture.lifecycle.close();
+  }, 20_000);
 });

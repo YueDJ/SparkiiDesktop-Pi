@@ -45,6 +45,8 @@ const CONFLICT_CODES = new Set(['REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_
  * merge error.current into cache (clears detail_revision), then at most ONE detail
  * refresh without If-None-Match; never replays the write request.
  */
+const TENDER_LEVEL_WRITE_ACTIONS = new Set(['tender.claim', 'tender.release', 'tender.status', 'analysis.create']);
+
 async function applyRadarWriteConflict(
   rt: Runtime,
   accountKey: string | undefined,
@@ -52,12 +54,17 @@ async function applyRadarWriteConflict(
   code: string,
   rawCurrent: unknown,
   refreshDetail: (tenderId: string) => Promise<{ ok: boolean; status?: number; data?: unknown; error?: { code?: string; message?: string } }>,
+  action?: string,
 ): Promise<void> {
   const lifecycle = rt.radarLifecycle;
   if (!lifecycle || !accountKey || !tenderId) return;
+  // R3: only tender-level writes treat 404 NOT_FOUND as proof the tender vanished.
+  // Analysis child resources (cancel/feedback/export 404) are action-level errors: no tender deletion.
+  const tenderLevelAction = action !== undefined && TENDER_LEVEL_WRITE_ACTIONS.has(action);
+  if (code === 'NOT_FOUND' && !tenderLevelAction) return;
   const current = radarConflictCurrentOf(rawCurrent);
   const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
-  const forceDelete = code === 'TENDER_DELETED' || code === 'NOT_FOUND' || currentDeleted;
+  const forceDelete = code === 'TENDER_DELETED' || (code === 'NOT_FOUND' && tenderLevelAction) || currentDeleted;
   let deleted = false;
   if (forceDelete) {
     // Even when error.current is present but deletedAt is empty, a TENDER_DELETED/404 write
@@ -281,6 +288,7 @@ export function tenderRadarRemoteExecutor(rt: Runtime): NonNullable<ExternalServ
               ? { ok: true, status: 200, data: refreshed.data }
               : { ok: false, status: refreshed.error?.status, error: refreshed.error };
           },
+          action,
         );
       }
       const normalizedCurrent = normalizeConflictCurrent(error.current);
@@ -468,7 +476,7 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
           // BLOCK 8: with If-Match let the server decide 428/409/404; no cleanup here.
         } else {
           if (rt && account?.accountKey && checked.error.code === 'NOT_FOUND') {
-            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }));
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }), action);
           }
           return fail(checked.error.code, checked.error.message);
         }
@@ -484,7 +492,7 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
       else if (json.reason !== undefined) return fail('INVALID_ARGS', 'invalid analysis reason');
     } else if (action === 'tender.status') {
       if (request.method !== 'POST' || targetMatch?.[2] !== 'status' || !json || !exactKeys(json, ['status', 'note']) || !['new', 'following', 'won', 'lost', 'paused'].includes(String(json.status))) return fail('INVALID_ARGS', 'invalid status request');
-      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note.trim()].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
+      if (json.note !== undefined && (typeof json.note !== 'string' || [...json.note].length > 4000 || [...json.note.trim()].length > 4000)) return fail('INVALID_ARGS', 'invalid status note');
     } else if (action === 'analysis.feedback') {
       if (request.method !== 'POST' || analysisMatch?.[2] !== 'feedback' || !json || !exactKeys(json, ['verdict', 'reason']) || !['worthwhile', 'not_worthwhile'].includes(String(json.verdict))) return fail('INVALID_ARGS', 'invalid feedback request');
       json = { verdict: json.verdict, reason: json.verdict === 'worthwhile' ? '值得' : '不值得' };
@@ -524,7 +532,7 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
           // BLOCK 8: pass through to server-ordered semantic error.
         } else {
           if (rt && account?.accountKey && rechecked.error.code === 'NOT_FOUND') {
-            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }));
+            await applyRadarWriteConflict(rt, account.accountKey, targetTenderId, 'NOT_FOUND', undefined, async () => ({ ok: false, status: 404 }), action);
           }
           return fail(rechecked.error.code, rechecked.error.message);
         }
@@ -557,6 +565,7 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
             ? { ok: true, status: refreshed.status, data: refreshed.data }
             : { ok: false, status: refreshed.error.status, error: refreshed.error };
         },
+        action,
       );
     }
     if (action === 'analysis.cancel' && !result.ok && result.error.status === 409) {

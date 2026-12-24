@@ -126,30 +126,48 @@ export function normalizeConflictCurrent(raw: unknown): TenderConflictCurrent | 
   const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
   const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
     ? source.revision : undefined;
-  if (!id || revision === undefined) return undefined;
-  const intOrZero = (value: unknown): number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  const stringOrEmpty = (value: unknown): string => typeof value === 'string' ? value : '';
-  const nullableString = (value: unknown): string | null => typeof value === 'string' ? value : null;
+  const nonNegativeInt = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const contentVersion = nonNegativeInt(source.contentVersion);
+  const attachmentsVersion = nonNegativeInt(source.attachmentsVersion);
+  const archiveState = source.archiveState === 'active' || source.archiveState === 'archived' ? source.archiveState : undefined;
   const followUpStatus = source.followUpStatus === 'new' || source.followUpStatus === 'following'
     || source.followUpStatus === 'won' || source.followUpStatus === 'lost' || source.followUpStatus === 'paused'
-    ? source.followUpStatus : 'new';
-  const archiveReason = source.archiveReason === 'deadline_passed' || source.archiveReason === 'manual'
-    ? source.archiveReason : null;
+    ? source.followUpStatus : undefined;
+  const claimedBy = typeof source.claimedBy === 'string' ? source.claimedBy : undefined;
+  const title = typeof source.title === 'string' ? source.title : undefined;
+  const updatedAt = typeof source.updatedAt === 'string' && source.updatedAt ? source.updatedAt : undefined;
+  // N4: missing required contract fields must not be fabricated as 0/empty facts; reject the partial current.
+  if (!id || revision === undefined || contentVersion === undefined || attachmentsVersion === undefined
+    || !archiveState || !followUpStatus || claimedBy === undefined || title === undefined || updatedAt === undefined) {
+    return undefined;
+  }
+  const nullableString = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === null) return null;
+    return typeof value === 'string' ? value : undefined;
+  };
+  const archivedAt = nullableString(source.archivedAt);
+  const deadline = nullableString(source.deadline);
+  const deletedAt = nullableString(source.deletedAt);
+  const rawReason = source.archiveReason;
+  const archiveReason = rawReason === undefined || rawReason === null
+    ? null
+    : rawReason === 'deadline_passed' || rawReason === 'manual' ? rawReason : undefined;
+  if (archivedAt === undefined || deadline === undefined || deletedAt === undefined || archiveReason === undefined) return undefined;
   const output: TenderConflictCurrent = {
     id,
     revision,
-    contentVersion: intOrZero(source.contentVersion),
-    attachmentsVersion: intOrZero(source.attachmentsVersion),
-    archiveState: source.archiveState === 'archived' ? 'archived' : 'active',
-    archivedAt: nullableString(source.archivedAt),
+    contentVersion,
+    attachmentsVersion,
+    archiveState,
+    archivedAt,
     archiveReason,
-    deadline: nullableString(source.deadline),
+    deadline,
     followUpStatus,
-    claimedBy: stringOrEmpty(source.claimedBy),
-    title: stringOrEmpty(source.title),
-    updatedAt: stringOrEmpty(source.updatedAt),
-    deletedAt: nullableString(source.deletedAt),
+    claimedBy,
+    title,
+    updatedAt,
+    deletedAt,
   };
   return output;
 }
@@ -557,7 +575,7 @@ export interface CreateAnalysisResult extends TenderWriteLifecycle {
   visibility: 'team';
 }
 
-export interface AnalysisProgress {
+export interface AnalysisProgress extends TenderWriteLifecycle {
   analysisId: string;
   tenderId: string;
   status: AnalysisStatus;

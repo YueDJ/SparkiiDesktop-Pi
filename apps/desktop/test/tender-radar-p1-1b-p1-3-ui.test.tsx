@@ -745,3 +745,207 @@ describe('附加：渲染层加载/手动刷新接 lifecycle.sync（delta）与 
     expect(screen.getByText('当前账号商机')).toBeTruthy();
   });
 });
+
+describe('R2 复审：账号切换清场重载 / forbidden/auth 分流 / skipped 回退 / R3 子资源 404', () => {
+  function setLocalActions(handler: (action: string, args?: Record<string, unknown>) => Promise<{ ok: boolean; data?: unknown; error?: unknown }>) {
+    sparkiiMock().connectorLocalAction.mockImplementation(async (_service: string, action: string, args?: Record<string, unknown>) => handler(action, args));
+  }
+
+  it('R1 双账号切换：立即清空 A 团队行/选中/详情并自动 load B；A 详情旧响应晚到不覆盖 B', async () => {
+    let phase: 'A' | 'B' = 'A';
+    let syncCalls = 0;
+    let snapshotCalls = 0;
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') {
+        return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      }
+      if (action === 'radar.lifecycle.sync') { syncCalls += 1; return { ok: true, data: { ok: true, status: 'synced' } }; }
+      if (action === 'radar.lifecycle.snapshot') {
+        snapshotCalls += 1;
+        const rows = phase === 'A'
+          ? [{ payload: teamItem({ id: 'A-1', title: 'A账号商机' }) }]
+          : [{ payload: teamItem({ id: 'B-1', title: 'B账号商机' }) }];
+        return { ok: true, data: { accountState: 'confirmed', rows, syncState: null } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    let resolveADetail!: (value: TenderRadarTransportResponse<unknown>) => void;
+    const pendingADetail = new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveADetail = resolve; });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders/A-1' && request.method === 'GET') return await pendingADetail;
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('A账号商机');
+    expect(syncCalls).toBe(1);
+    // Open A detail (request stays pending so it can arrive late after the account switch).
+    fireEvent.click(screen.getByText('A账号商机'));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'A账号商机' })).toBeTruthy());
+    phase = 'B';
+    act(() => { emitWindow('radar-cache-changed', { reason: 'account-changed' }); });
+    // Auto-reload for B: team list shows B row without manual click, A row/detail gone.
+    await waitFor(() => expect(screen.getByText('B账号商机')).toBeTruthy());
+    expect(syncCalls).toBe(2);
+    expect(snapshotCalls).toBe(2);
+    expect(screen.queryByText('A账号商机')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'A账号商机' })).toBeNull();
+    // Late A detail response must be discarded by epoch/selection guard and never replace B.
+    await act(async () => {
+      resolveADetail(json({ ...teamItem({ id: 'A-1', title: 'A账号商机' }), attachments: [], versions: [] }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('A账号商机')).toBeNull();
+    expect(screen.getByText('B账号商机')).toBeTruthy();
+  });
+
+  it('R2 FORBIDDEN 同步：清空旧团队行（保留 manual），显示无权文案且 offline=false，不循环请求', async () => {
+    let syncPhase = 0;
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') {
+        syncPhase += 1;
+        return syncPhase === 1
+          ? { ok: true, data: { ok: true, status: 'synced' } }
+          : { ok: true, data: { ok: false, status: 'forbidden', error: { code: 'FORBIDDEN', message: 'no radar' } } };
+      }
+      if (action === 'radar.lifecycle.snapshot') {
+        return { ok: true, data: { accountState: 'confirmed', rows: syncPhase === 1 ? [{ payload: teamItem({ id: 'A-1', title: '旧团队行' }) }] : [], syncState: null } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('旧团队行');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('当前账号无权查看团队商机');
+    expect(screen.queryByText('旧团队行')).toBeNull();
+    expect(screen.queryByText(/无法连接招标雷达/)).toBeNull();
+    expect(screen.queryByText('离线')).toBeNull();
+    expect(syncPhase).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(syncPhase).toBe(2);
+  });
+
+  it('R2 ACCESS_DISABLED 同步：同 forbidden 分支（清团队行、无权文案、offline=false、不循环）', async () => {
+    let syncPhase = 0;
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') {
+        syncPhase += 1;
+        return syncPhase === 1
+          ? { ok: true, data: { ok: true, status: 'synced' } }
+          : { ok: true, data: { ok: false, status: 'forbidden', error: { code: 'ACCESS_DISABLED', message: 'access disabled' } } };
+      }
+      if (action === 'radar.lifecycle.snapshot') {
+        return { ok: true, data: { accountState: 'confirmed', rows: syncPhase === 1 ? [{ payload: teamItem({ id: 'A-1', title: '旧团队行' }) }] : [], syncState: null } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('旧团队行');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('当前账号无权查看团队商机');
+    expect(screen.queryByText('旧团队行')).toBeNull();
+    expect(screen.queryByText(/无法连接招标雷达/)).toBeNull();
+    expect(screen.queryByText('离线')).toBeNull();
+    expect(syncPhase).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(syncPhase).toBe(2);
+  });
+
+  it('R2 AUTHENTICATION_REQUIRED 同步：单独登录失效文案、无离线文案/标记、不循环；缓存快照只读保留', async () => {
+    let syncPhase = 0;
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') {
+        syncPhase += 1;
+        return syncPhase === 1
+          ? { ok: true, data: { ok: true, status: 'synced' } }
+          : { ok: true, data: { ok: false, status: 'auth_required', error: { code: 'AUTHENTICATION_REQUIRED', message: 'expired' } } };
+      }
+      if (action === 'radar.lifecycle.snapshot') {
+        return { ok: true, data: { accountState: 'confirmed', rows: [{ payload: teamItem({ id: 'A-1', title: '只读缓存行' }) }], syncState: null } };
+      }
+      return { ok: true, data: { revision: 1 } };
+    });
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('只读缓存行');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('平台登录已失效，请重新登录');
+    expect(screen.queryByText(/无法连接招标雷达/)).toBeNull();
+    expect(screen.queryByText('离线')).toBeNull();
+    expect(screen.getByText('只读缓存行')).toBeTruthy();
+    expect(syncPhase).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(syncPhase).toBe(2);
+  });
+
+  it('N7 sync skipped（capability 竞态）：回退旧 client.listTenders 路径显示列表行', async () => {
+    let syncCalls = 0;
+    setLocalActions(async (action) => {
+      if (action === 'radar.capabilities.get') return { ok: true, data: { state: 'ready', legacy: false, confirmed: true, enabled: { lifecycle: true, delta: true, annotations: false, writeIdempotency: true } } };
+      if (action === 'radar.lifecycle.sync') { syncCalls += 1; return { ok: true, data: { ok: true, skipped: true, reason: 'capability-unknown' } }; }
+      if (action === 'radar.lifecycle.snapshot') return { ok: true, data: { accountState: 'unconfirmed', rows: [], syncState: null } };
+      return { ok: true, data: { revision: 1 } };
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [teamItem({ title: '旧列表回退商机' })], page: { hasMore: false } });
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    const api = (window as unknown as { sparkii: never }).sparkii;
+    render(<ApprovalInboxProvider api={api}><TenderRadarSurface {...props} radarApi={new RadarApi(api, transport)} personalStore={store} /></ApprovalInboxProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '打开聊天' }));
+    await screen.findByText('旧列表回退商机');
+    expect(syncCalls).toBe(1);
+    expect(transport.requests.filter((request) => request.method === 'GET' && request.path === '/v1/tenders')).toHaveLength(1);
+  });
+
+  it('R3 反例：export 分析子资源 404 仅动作级错误，保留列表行/详情，不显示下线卡', async () => {
+    const withAnalysis = teamItem({
+      hasDetail: true,
+      analysisSummary: { analysisId: 'A-1', type: 'team', version: 2, status: 'succeeded', createdAt: '2026-12-01T00:00:00+08:00' },
+    });
+    transport.handler = async (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [withAnalysis], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...withAnalysis, attachments: [], versions: [] });
+      if (request.path === '/v1/analyses/A-1/status' && request.method === 'GET') {
+        return json({ analysisId: 'A-1', tenderId: 'T-1', status: 'succeeded', stage: 'completed', progress: 100, updatedAt: '2026-12-01T00:01:00+08:00' });
+      }
+      if (request.path === '/v1/analyses/A-1' && request.method === 'GET') {
+        return json({
+          analysisId: 'A-1', tenderId: 'T-1', tenderVersion: 2, type: 'team', status: 'succeeded', version: 2,
+          visibility: 'team', summary: '摘要', sections: [], citations: [], rubricVersion: 'v1', modelVersion: 'm',
+          triggeredBy: 'u1', createdAt: '2026-12-01T00:00:00+08:00', completedAt: '2026-12-01T00:01:00+08:00',
+        });
+      }
+      if (request.path === '/v1/analyses/A-1/export' && request.method === 'POST') {
+        return json({ error: { code: 'NOT_FOUND', message: 'analysis not found' } }, 404);
+      }
+      if (request.path === '/v1/news') return json([]);
+      if (request.path === '/v1/usage') return json({ dailyAnalysis: { used: 1, limit: 10 } });
+      return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+    };
+    await openTeamTender();
+    const exportBtn = await screen.findByTestId('export-brief') as HTMLButtonElement;
+    await waitFor(() => expect(exportBtn.disabled).toBe(false));
+    fireEvent.click(exportBtn);
+    fireEvent.click(within(await screen.findByRole('dialog', { name: '导出团队简报' })).getByRole('button', { name: '确认导出' }));
+    await waitFor(() => expect(transport.posts('/export')).toHaveLength(1));
+    expect(screen.queryByTestId('radar-conflict-card')).toBeNull();
+    expect(screen.queryByText('内容已下线')).toBeNull();
+    expect(screen.getByRole('heading', { name: '测试商机' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
+    expect(screen.getByText('测试商机')).toBeTruthy();
+  });
+});

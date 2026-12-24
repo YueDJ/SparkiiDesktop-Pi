@@ -329,6 +329,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [newsItem, setNewsItem] = useState<NewsItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
+  const reloadRef = useRef<(() => void) | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Main-process cache/conflict broadcasts: drop read-cache ETags and merge conflict current into UI.
   useEffect(() => {
@@ -338,6 +339,29 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         reason?: string; tenderId?: string; deleted?: boolean; code?: string; current?: TenderConflictCurrent;
       } : {};
       apiRef.current.client.clearReadCache();
+      if (event.reason === 'account-changed') {
+        // §3.8 account switch: drop every old-account view/task state immediately, invalidate in-flight
+        // epochs so late responses cannot write back, then reload for the new account.
+        loadEpochRef.current += 1;
+        selectionEpochRef.current += 1;
+        selectedRef.current = null;
+        setSelected(null);
+        setView('list');
+        setLastViewedId(null);
+        setConflict(null);
+        setDetailError(null);
+        setDetailFailure(null);
+        setNotes({});
+        setModal(null);
+        setPendingWrite(null);
+        setWriteValidationError(null);
+        taskRuntimeRef.current?.store.resetForAccountSwitch();
+        setItems([...storeRef.current.snapshot().manual]);
+        setError(null);
+        setOffline(false);
+        reloadRef.current?.();
+        return;
+      }
       const current = event.current;
       if (current && typeof current === 'object' && typeof current.id === 'string') {
         const deleted = event.deleted === true || event.code === 'TENDER_DELETED'
@@ -578,40 +602,69 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (!mounted.current) return;
       setModeLabel(apiRef.current.mode); setOffline(false);
       const deltaAllowed = apiRef.current.mode === 'live' && await readDeltaCapability();
+      let fallbackToList = !deltaAllowed;
       if (deltaAllowed) {
         // P1-1b: mount/manual refresh drives main-process delta sync when capabilities allow it.
-        let syncError: { code?: string; message?: string } | null = null;
+        type SyncFailure = { kind: 'offline' | 'forbidden' | 'auth'; code?: string; message?: string };
+        let syncFailure: SyncFailure | null = null;
         try {
           const synced = await platformApi().connectorLocalAction?.('tender-radar', 'radar.lifecycle.sync', {});
           if (!synced || !synced.ok) {
             const err = synced && typeof synced.error === 'object' ? synced.error : { message: typeof synced?.error === 'string' ? synced.error : '同步失败' };
-            syncError = { ...(err as { code?: string; message?: string }) };
+            const code = String((err as { code?: unknown }).code ?? '');
+            const message = (err as { message?: string }).message;
+            if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') syncFailure = { kind: 'forbidden', code };
+            else if (code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') syncFailure = { kind: 'auth', code };
+            else syncFailure = { kind: 'offline', code, ...(message ? { message } : {}) };
           } else {
             const payload = synced.data as { ok?: boolean; status?: string; error?: { code?: string; message?: string }; skipped?: boolean; reason?: string } | undefined;
-            if (payload && payload.ok === false && !payload.skipped) {
-              syncError = payload.error ?? { code: payload.status ?? 'SYNC_FAILED', message: '同步失败' };
+            if (payload?.skipped) {
+              // N7: capability race (sync skipped legacy/unknown/delta-disabled) -> fall back to old list path.
+              fallbackToList = true;
+            } else if (payload && payload.ok === false) {
+              const status = payload.status ?? '';
+              const code = payload.error?.code ?? status;
+              if (status === 'forbidden' || code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') syncFailure = { kind: 'forbidden', code };
+              else if (status === 'auth_required' || code === 'AUTHENTICATION_REQUIRED' || code === 'PLATFORM_SESSION_EXPIRED') syncFailure = { kind: 'auth', code };
+              else syncFailure = { kind: 'offline', code, ...(payload.error?.message ? { message: payload.error.message } : {}) };
             }
           }
         } catch (reason) {
-          syncError = { code: 'TRANSPORT_ERROR', message: describeError(reason) };
+          syncFailure = { kind: 'offline', code: 'TRANSPORT_ERROR', message: describeError(reason) };
         }
-        const teamRows = await readLifecycleTeamRows();
-        if (!mounted.current || epoch !== loadEpochRef.current) return;
-        const local = storeRef.current.snapshot();
-        const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
-        // Never clear team rows to manual-only on sync failure: keep cached/prior team rows.
-        const team = teamRows && teamRows.length ? teamRows : (syncError ? previousTeam : (teamRows ?? previousTeam));
-        setItems([...local.manual, ...team]);
-        setNextCursor(null);
-        setHasMore(false);
-        setServerTotal(teamRows ? team.length : undefined);
-        if (syncError) {
-          setError(`无法连接招标雷达：${describeError(Object.assign(new Error(syncError.message ?? syncError.code ?? '同步失败'), { code: syncError.code }))}`);
-          setOffline(true);
-        } else {
-          setError(null); setOffline(false);
+        if (!fallbackToList) {
+          const teamRows = await readLifecycleTeamRows();
+          if (!mounted.current || epoch !== loadEpochRef.current) return;
+          const local = storeRef.current.snapshot();
+          const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
+          // R2: forbidden must not retain old-account team rows; auth shows cached snapshot only;
+          // only offline_stale/5xx/rebuild preserve previousTeam and mark offline.
+          const team = syncFailure?.kind === 'forbidden'
+            ? []
+            : syncFailure?.kind === 'auth'
+              ? (teamRows ?? [])
+              : syncFailure
+                ? (teamRows && teamRows.length ? teamRows : previousTeam)
+                : (teamRows ?? []);
+          setItems([...local.manual, ...team]);
+          setNextCursor(null);
+          setHasMore(false);
+          setServerTotal(teamRows ? team.length : undefined);
+          if (syncFailure?.kind === 'forbidden') {
+            setError('当前账号无权查看团队商机');
+            setOffline(false);
+            setDetailError('当前账号无权查看团队商机');
+          } else if (syncFailure?.kind === 'auth') {
+            setError('平台登录已失效，请重新登录');
+            setOffline(false);
+          } else if (syncFailure) {
+            setError(`无法连接招标雷达：${syncFailure.message ?? syncFailure.code ?? '同步失败'}`);
+            setOffline(true);
+          } else {
+            setError(null); setOffline(false);
+          }
+          return;
         }
-        return;
       }
       const response = await apiRef.current.client.listTenders({ limit: 100 });
       if (!mounted.current || epoch !== loadEpochRef.current) return;
@@ -620,8 +673,26 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setHasMore(Boolean(response.page?.hasMore));
       setServerTotal(typeof response.page?.total === 'number' ? response.page.total : undefined);
     } catch (reason) {
-      if (!mounted.current) return;
+      if (!mounted.current || epoch !== loadEpochRef.current) return;
       const configured = apiRef.current.configured;
+      const code = reason instanceof TenderRadarError ? reason.code : undefined;
+      const local = storeRef.current.snapshot();
+      const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
+      if (configured && (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED')) {
+        // R2: read 403 permission revocation is not an offline/network condition.
+        setItems([...local.manual]);
+        setError('当前账号无权查看团队商机');
+        setOffline(false);
+        setHasMore(false);
+        return;
+      }
+      if (configured && code === 'AUTHENTICATION_REQUIRED') {
+        setItems([...local.manual, ...previousTeam]);
+        setError('平台登录已失效，请重新登录');
+        setOffline(false);
+        setHasMore(false);
+        return;
+      }
       if (configured) {
         setError(`无法连接招标雷达：${describeError(reason)}`);
         setOffline(true);
@@ -629,12 +700,14 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError('招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。');
         setModeLabel(null);
       }
-      const local = storeRef.current.snapshot();
-      const previousTeam = itemsRef.current.filter((item) => !isPrivate(item));
       setItems([...local.manual, ...previousTeam]);
       setHasMore(false);
     } finally { if (mounted.current) setLoading(false); }
   }, [ensureSession, readDeltaCapability, readLifecycleTeamRows]);
+  useEffect(() => {
+    reloadRef.current = () => { void load(); };
+    return () => { reloadRef.current = null; };
+  }, [load]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (modeLabel) void loadSettings();
@@ -1029,7 +1102,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const contextId = context.item && !isPrivate(context.item) ? context.item.id : undefined;
     const tenderId = current?.id ?? contextId;
     const currentDeleted = Boolean(current && current.deletedAt !== null && current.deletedAt !== undefined && String(current.deletedAt).trim());
-    const deleted = code === 'TENDER_DELETED' || code === 'NOT_FOUND' || codeText === 'TARGET_UNKNOWN' || currentDeleted;
+    const notFoundLike = code === 'NOT_FOUND' || codeText === 'TARGET_UNKNOWN';
+    // R3: analysis child resource 404 (cancel/feedback/export) is an action-level error, not tender deletion.
+    const tenderLevelAction = context.action === 'claim' || context.action === 'release' || context.action === 'status' || context.action === 'generate';
+    const deleteByNotFound = notFoundLike && tenderLevelAction;
+    const deleted = code === 'TENDER_DELETED' || currentDeleted || deleteByNotFound;
     const displayCode = deleted ? 'TENDER_DELETED' : code;
     if (current && !deleted) applyCurrentToLocal(current);
     else if (code === 'TENDER_ARCHIVED' && tenderId) {
@@ -1038,7 +1115,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     if (deleted && tenderId) removeItemById(tenderId);
     const handled = code === 'REVISION_CONFLICT' || code === 'TENDER_ARCHIVED' || code === 'TENDER_DELETED'
-      || code === 'NOT_FOUND' || codeText === 'TARGET_UNKNOWN'
+      || deleteByNotFound
       || code === 'PRECONDITION_REQUIRED' || code === 'IDEMPOTENCY_CONFLICT' || code === 'FORBIDDEN'
       || code === 'ACCESS_DISABLED' || code === 'VALIDATION_ERROR';
     if (handled) {
@@ -1220,10 +1297,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       });
       apiRef.current.client.clearReadCache('detail');
       const cancelTargetId = result.tenderId || tenderId;
-      const lifecycleEcho = result as unknown as TenderWriteLifecycle;
-      if (typeof lifecycleEcho.revision === 'number') {
+      if (typeof result.revision === 'number') {
         const parent = selectedRef.current?.id === cancelTargetId ? selectedRef.current : items.find((row) => row.id === cancelTargetId);
-        if (parent && !isPrivate(parent)) updateItem(applyWriteLifecycle(parent, lifecycleEcho));
+        if (parent && !isPrivate(parent)) updateItem(applyWriteLifecycle(parent, result));
       }
       if (result.analysisId !== analysisId) return;
       const targetTenderId = result.tenderId || tenderId;
@@ -1963,9 +2039,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         const pending = pendingWrite;
         if (!pending) return;
         if (pending.intent === 'status') {
-          const trimmed = (pending.note ?? '').trim();
-          if ([...trimmed].length > 4000) {
-            // Local block before gate/network: 4001 Unicode code points must send 0 requests.
+          const raw = pending.note ?? '';
+          const trimmed = raw.trim();
+          // N1: platform validates raw note rune length (len([]rune(note)) > 4000); local also checks
+          // the design's trim-then-codepoints rule. Either violation blocks before any network call.
+          if ([...trimmed].length > 4000 || [...raw].length > 4000) {
             setWriteValidationError('结果说明不能超过 4000 字');
             return;
           }
