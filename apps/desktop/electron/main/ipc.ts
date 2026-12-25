@@ -2,8 +2,8 @@ import { ipcMain, dialog, app, shell, type BrowserWindow, type IpcMainInvokeEven
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
-import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
+import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { listPiSessions, readPiSessionEntries, appendPiSessionName, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, createWorkflowRouteAction, type WorkflowRunHooks } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
@@ -18,8 +18,10 @@ import { resolveLawLibrary } from './contract-review/law-library-client.js';
 import { createContractRunRegistry } from './contract-review/run-registry.js';
 import {
   LOCAL_REVIEW_SCOPE,
+  readReviewMeta,
   scanReviewOwners,
 } from './contract-review/review-store.js';
+import { backfillContractReviewSessionTitles } from './contract-review/session-title-backfill.js';
 import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../../shared/contract-review/runtime-types.js';
 import { ContractExportService, verifyContractExportWorkspaceTarget } from './contract-review/export-service.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
@@ -108,7 +110,14 @@ import {
   type TenderHandoffApi,
 } from '../../shared/bid-project/tender-handoff.js';
 import { projectScopeIdForAccount } from './tender-radar-account.js';
-import { DEFAULT_CHOOSE_EXTENSIONS, grantDocumentPath, readGrantedDocumentBytes } from './document-bytes.js';
+import {
+  DEFAULT_CHOOSE_EXTENSIONS,
+  getDocumentGrantSource,
+  grantDocumentPath,
+  grantDocumentPathFromDrop,
+  readGrantedDocumentBytes,
+} from './document-bytes.js';
+import { documentErrorMessage, documentPreflightError, type DocumentReadFailure } from '../../shared/contract-review/document-errors.js';
 import { isTrustedAttachmentSender, writeAttachmentForOpen } from './open-attachment.js';
 import {
   importUserSkill,
@@ -3669,7 +3678,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
 
   const contractScopeKeyNow = (): string => (rt.platform.ticket() ? rt.platform.contractUserKey() : LOCAL_REVIEW_SCOPE);
-  const readContractOwnerCustomEntry = (file: string | undefined | null): { scopeKey: string; userKey: string } | null => {
+  const readContractOwnerCustomEntry = (file: string | undefined | null): { scopeKey: string; userKey: string; reviewId?: string } | null => {
     if (!file) return null;
     try {
       const entries = readPiSessionEntries(file) as unknown[];
@@ -3685,7 +3694,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         ? data.scopeKey
         : typeof data.userKey === 'string' && data.userKey ? data.userKey : null;
       const userKey = typeof data.userKey === 'string' && data.userKey ? data.userKey : scopeKey;
-      return scopeKey && userKey ? { scopeKey, userKey } : null;
+      const reviewId = typeof data.reviewId === 'string' && data.reviewId ? data.reviewId : undefined;
+      return scopeKey && userKey ? { scopeKey, userKey, ...(reviewId ? { reviewId } : {}) } : null;
     } catch {
       return null;
     }
@@ -3958,6 +3968,24 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     mapped.length = 0;
     mapped.push(...visibleMapped);
+    // 历史回填：已有 contract-review 会话若 Pi jsonl 无 session_info（旧 WorkbenchHome 从
+    // 不发布标题），按 review meta.json.document.fileName 回填；不覆盖真实标题/用户锁定改名。
+    await backfillContractReviewSessionTitles({
+      rows: mapped,
+      resolveReview: (row) => {
+        const fromMeta = ownerMap.get(row.id);
+        if (fromMeta) return { userKey: fromMeta.userKey, reviewId: fromMeta.reviewId };
+        const file = row.piFile ?? rawPiFile(row.id);
+        const custom = readContractOwnerCustomEntry(file);
+        return custom?.reviewId ? { userKey: custom.userKey, reviewId: custom.reviewId } : null;
+      },
+      readDocumentFileName: async (userKey, reviewId) => {
+        const metaRead = await readReviewMeta(rt.dataDir, userKey, reviewId).catch(() => null);
+        return metaRead?.ok ? metaRead.meta.document.fileName : null;
+      },
+      isLockedByUser: (sessionId) => rt.chatSessions.get(sessionId)?.titleLockedByUser === true,
+      appendSessionTitle: (piFile, title) => appendPiSessionName(piFile, title),
+    });
     await resolveProjectTitles.apply(mapped);
     const filtered = profileId
       ? mapped.filter((m) => m.profileId === profileId || m.profileId === undefined)
@@ -5511,7 +5539,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   });
   ipcMain.handle('sparkii:chooseDocument', async (_e, opts?: ChooseDocumentOptions) => {
     if (process.env.SPARKII_E2E_DOCUMENT) {
-      grantDocumentPath(process.env.SPARKII_E2E_DOCUMENT);
+      grantDocumentPath(process.env.SPARKII_E2E_DOCUMENT, 'chooser');
       return { path: process.env.SPARKII_E2E_DOCUMENT };
     }
     const extensions = Array.isArray(opts?.extensions) && opts.extensions.length
@@ -5522,15 +5550,70 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       ? await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: '文档', extensions }] })
       : { canceled: true, filePaths: [] as string[] };
     if (result.canceled || !result.filePaths[0]) return {};
-    grantDocumentPath(result.filePaths[0]);
+    grantDocumentPath(result.filePaths[0], 'chooser');
     return { path: result.filePaths[0] };
   });
+  /**
+   * 拖拽路径的用户意图授权通道：只接受 stat 存在、扩展名合法的文件，校验通过后才加入
+   * 现有 grant 表。未授权任意路径仍由 readGrantedDocumentBytes 的 fence 返回 denied。
+   */
+  ipcMain.handle('sparkii:grantDocumentPath', async (_e, rawPath: unknown) => {
+    const path = typeof rawPath === 'string' ? rawPath : '';
+    const result = await grantDocumentPathFromDrop(path);
+    if (result.ok) {
+      try {
+        const fileName = basename(path.trim());
+        void logger.log({
+          level: 'info',
+          msg: 'document path granted',
+          ctx: { fileName, extension: extname(fileName).toLowerCase() || 'none', source: 'drop' },
+        });
+      } catch { /* best-effort */ }
+    } else {
+      try {
+        const fileName = basename(path.trim()) || 'unknown';
+        void logger.log({
+          level: 'warn',
+          msg: 'document path grant failed',
+          ctx: {
+            code: result.error.code,
+            fileName,
+            extension: extname(fileName).toLowerCase() || 'none',
+            source: 'drop',
+            ...(result.error.fsCode ? { errorCode: result.error.fsCode } : {}),
+            ...(typeof result.error.errno === 'number' ? { errno: result.error.errno } : {}),
+          },
+        });
+      } catch { /* best-effort */ }
+    }
+    return result;
+  });
+  function logDocumentReadFailure(path: string, failure: DocumentReadFailure, msg = 'document read failed'): void {
+    try {
+      const payload = documentPreflightError(failure);
+      const fileName = basename(String(path ?? '')) || 'unknown';
+      void logger.log({
+        level: 'warn',
+        msg,
+        ctx: {
+          code: payload.code,
+          fileName,
+          extension: extname(fileName).toLowerCase() || 'none',
+          source: getDocumentGrantSource(String(path ?? '')) ?? 'session',
+          ...(payload.fsCode ? { errorCode: payload.fsCode } : {}),
+          ...(typeof payload.errno === 'number' ? { errno: payload.errno } : {}),
+        },
+      });
+    } catch { /* best-effort */ }
+  }
   ipcMain.handle('sparkii:readDocumentBytes', async (_e, path: string, sessionId?: string | null) => {
     const rec = sessionId ? rt.chatSessions.get(sessionId) : null;
-    return readGrantedDocumentBytes(String(path ?? ''), {
+    const result = await readGrantedDocumentBytes(String(path ?? ''), {
       inputs: parseSessionInputs(rec?.inputs),
       workspacePath: rec?.workspacePath ?? null,
     });
+    if ('error' in result) logDocumentReadFailure(String(path ?? ''), result);
+    return result;
   });
   /**
    * 渲染层预览用文档解析（OCR/结构化）：与 agent 侧 `document.read` 走同一条
@@ -5548,7 +5631,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       workspacePath: rec?.workspacePath ?? null,
     };
     const granted = await readGrantedDocumentBytes(String(path ?? ''), access);
-    if ('error' in granted) return granted;
+    if ('error' in granted) {
+      logDocumentReadFailure(String(path ?? ''), granted, 'document parse preview failed');
+      // 预览调用方（legacy surface/前端）仍按短错误码兼容；元数据一并带出便于诊断。
+      return granted;
+    }
     const result = await executeDocumentRead(
       {
         documents: [String(path ?? '')],
@@ -6165,12 +6252,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   if (rt.contractConfig) {
     const contractConfigService = rt.contractConfig;
     const contractRunRegistry = createContractRunRegistry();
-    const contractDocumentAccessError = (code: 'missing' | 'unsupported' | 'too_large' | 'denied'): string => (
-      code === 'missing' ? '文件不存在或路径已失效，请确认合同文件后重试'
-        : code === 'unsupported' ? '暂不支持读取该文件类型'
-          : code === 'too_large' ? '合同文件过大，无法读取'
-            : '没有权限读取该合同文档'
-    );
+    const contractDocumentFailure = (granted: DocumentReadFailure) => {
+      const payload = documentPreflightError(granted);
+      return {
+        ok: false as const,
+        error: payload.message,
+        code: payload.code,
+        ...(payload.fsCode ? { fsCode: payload.fsCode } : {}),
+        ...(typeof payload.errno === 'number' ? { errno: payload.errno } : {}),
+      };
+    };
     const contractReviewRuntime: ContractReviewRuntime = {
       getSession(sessionId: string) {
         const rec = rt.chatSessions.get(sessionId);
@@ -6190,7 +6281,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           inputs: parseSessionInputs(rec?.inputs),
           workspacePath: rec?.workspacePath ?? null,
         });
-        if ('error' in granted) return { ok: false as const, error: contractDocumentAccessError(granted.error) };
+        if ('error' in granted) return contractDocumentFailure(granted);
         return { ok: true as const, path: String(documentPath) };
       },
       async parseDocument(sessionId: string, documentPath: string): Promise<ContractParseDocumentResult> {
@@ -6199,7 +6290,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           inputs: parseSessionInputs(rec?.inputs),
           workspacePath: rec?.workspacePath ?? null,
         });
-        if ('error' in granted) return { ok: false, error: contractDocumentAccessError(granted.error) };
+        if ('error' in granted) return contractDocumentFailure(granted);
         const result = await executeDocumentRead(
           { documents: [String(documentPath)], includeStructure: true },
           {
@@ -6210,7 +6301,14 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             supportsVision: false,
           },
         );
-        if (!result.ok) return { ok: false, error: result.error?.message ?? '合同文档解析失败' };
+        if (!result.ok) {
+          return {
+            ok: false,
+            error: documentErrorMessage('DOCUMENT_PARSE_FAILED') ?? '合同文档解析失败，请确认文件未损坏后重试',
+            code: 'DOCUMENT_PARSE_FAILED',
+            parseCode: result.error?.code ?? 'PARSE_FAILED',
+          };
+        }
         const data = result.data as {
           text?: string;
           meta?: { fileName?: string; pageCount?: number };
@@ -6442,6 +6540,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
             },
           }
         : {}),
+      publishSessionTitle: (sessionId, title, source) => applyChatTitle(sessionId, title, source),
+      logDiagnostic: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
       getWindow: () => {
         const win = getWindow();
         return win ? {

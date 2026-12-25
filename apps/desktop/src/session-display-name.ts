@@ -34,19 +34,57 @@ export interface SessionDisplayNameInput {
 }
 
 /**
+ * Pi 会把 skill/斜杠命令信封原样存进首条用户消息（例如
+ * `<skill name="contract_review_group" ...>...` 或 `/skill:contract_review_group {...}`）。
+ * 这些是内部协议文本，绝不能被当成会话标题展示；其他智能体同理。
+ */
+function isInternalSkillEnvelope(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^<skill\b/i.test(trimmed)) return true;
+  if (/^\/skill:/i.test(trimmed)) return true;
+  if (/^<command-(name|message)\b/i.test(trimmed)) return true;
+  return false;
+}
+
+function internalSkillName(text: string): string | null {
+  const trimmed = text.trim();
+  const attr = /^<skill\b[^>]*\bname\s*=\s*["']?([^"'\s>]+)/i.exec(trimmed);
+  if (attr?.[1]) return attr[1];
+  const slash = /^\/skill:([^\s]+)/i.exec(trimmed);
+  if (slash?.[1]) return slash[1];
+  return null;
+}
+
+function fallbackForInternalEnvelope(text: string | undefined): string | null {
+  if (!text || !isInternalSkillEnvelope(text)) return null;
+  const skill = internalSkillName(text);
+  if (skill && /^contract_review/i.test(skill)) return '合同审核';
+  return null;
+}
+
+/**
  * 侧栏 / 顶栏的会话显示名，只读派生，不回写任何地方。优先级：
  * 1. `title`：Pi jsonl 的会话名（用户改名或 Agent 公布，唯一真相）；
- * 2. 首条用户消息摘要：会话已经聊过、但还没有名字时的兜底；
+ * 2. 首条用户消息摘要：会话已经聊过、但还没有名字时的兜底（过滤内部 skill 信封）；
  * 3. 「新会话 · 相对时间」：还没聊过的空会话（投标撰写这类项目会话在
  *    第 1 项上已经有项目名，不会走到这里）。
  * 绝不显示内部 id、UUID 片段、`(no messages)` 占位符或裸时间戳当标题。
  */
 export function sessionDisplayName(s: SessionDisplayNameInput): string {
-  if (s.title) return s.title;
+  const title = typeof s.title === 'string' ? s.title.trim() : '';
+  if (title && !isInternalSkillEnvelope(title)) return title;
   const firstMessage = typeof s.firstMessage === 'string' ? s.firstMessage.trim() : '';
-  if (firstMessage && firstMessage !== NO_MESSAGES_FIRST_MESSAGE && s.empty !== true) {
+  if (
+    firstMessage
+    && firstMessage !== NO_MESSAGES_FIRST_MESSAGE
+    && s.empty !== true
+    && !isInternalSkillEnvelope(firstMessage)
+  ) {
     return firstMessage.slice(0, 20);
   }
+  const internalFallback = fallbackForInternalEnvelope(title) ?? fallbackForInternalEnvelope(firstMessage);
+  if (internalFallback) return internalFallback;
   const relative = relativeTimeLabel(s.updatedAt);
   return relative ? `新会话 · ${relative}` : '新会话';
 }

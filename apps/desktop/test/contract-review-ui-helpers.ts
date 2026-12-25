@@ -580,6 +580,7 @@ export function installSparkii(over: Record<string, unknown> = {}) {
     createSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 's-created', workspacePath: 'C:/ws/created' }),
     workspaceMkdir: vi.fn().mockResolvedValue({ ok: true, op: 'mkdir', path: 'output/contract-review' }),
     openWorkspace: vi.fn().mockResolvedValue({ ok: true }),
+    grantDocumentPath: vi.fn().mockResolvedValue({ ok: true }),
     parseDocumentPreview: vi.fn().mockResolvedValue({
       ok: true,
       text: DOCUMENT_TEXT,

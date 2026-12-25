@@ -134,15 +134,21 @@ export type ChooseDocumentOptions = { extensions?: string[] };
 
 export type DocumentKind = 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image';
 
+import type { ContractDocumentErrorPayload, DocumentReadFailure } from '../../shared/contract-review/document-errors.js';
+
 export type ReadDocumentBytesResult =
   | { kind: DocumentKind; fileName: string; fileSize: number; bytes: ArrayBuffer }
-  | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
+  | DocumentReadFailure;
+
+export type GrantDocumentPathResult =
+  | { ok: true }
+  | { ok: false; error: ContractDocumentErrorPayload };
 
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
 export type ParseDocumentPreviewResult =
   | { ok: true; text: string; engine?: string; meta?: Record<string, unknown>; structure?: DocumentStructure }
   | { ok: false; error: string; code?: string }
-  | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
+  | DocumentReadFailure;
 
 export interface ChatAttachment {
   path: string;
@@ -797,6 +803,8 @@ export interface SparkiiApi {
   }): Promise<CompileDocxResult>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
+  /** 拖拽路径的用户意图授权：仅接受 stat 存在且扩展名合法的文件，加入现有 grant 机制。 */
+  grantDocumentPath(path: string): Promise<GrantDocumentPathResult>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
   /** 渲染层预览用文档解析：扫描版 PDF 走 OCR，权限与 readDocumentBytes 一致。 */
   parseDocumentPreview(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<ParseDocumentPreviewResult>;

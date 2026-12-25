@@ -25,6 +25,9 @@ export interface ContractReviewError {
   code: string;
   message: string;
   retryable?: boolean;
+  /** 底层错误码/errno 元数据（仅元数据，不含内容）。 */
+  fsCode?: string;
+  errno?: number;
 }
 
 export interface ContractStartReviewResultSuccess {
@@ -187,11 +190,17 @@ export type ContractStartReviewApiRequest =
   | ContractStartReviewRequest
   | { sessionId: string; reviewId: string; resume: true; documentPath?: string };
 
-/** contractPreflight handler 实际返回：冻结字段 + W3/W4 additive 的脱敏业务线/模板摘要。 */
-export interface ContractPreflightIpcResult extends ContractPreflightResult {
+/** contractPreflight handler 实际返回：冻结字段 + W3/W4 additive 的脱敏业务线/模板摘要；文档读取/解析失败返回带错误码的结构化失败。 */
+export interface ContractPreflightIpcSuccess extends ContractPreflightResult {
+  ok?: true;
   businessLines?: BusinessLine[];
   templateSummary?: ConfigSummaryTemplate | null;
 }
+export interface ContractPreflightIpcFailure {
+  ok: false;
+  error: ContractReviewError;
+}
+export type ContractPreflightIpcResult = ContractPreflightIpcSuccess | ContractPreflightIpcFailure;
 
 /** 主进程运行参数（contract-ipc → ipc.ts runtime → orchestrator）。 */
 export interface ContractReviewRunArgs {

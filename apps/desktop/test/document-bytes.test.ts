@@ -106,7 +106,7 @@ describe('readGrantedDocumentBytes', () => {
   it('returns missing when the granted file is gone', async () => {
     const path = join(tmpdir(), `gone-${Date.now()}.txt`);
     grantDocumentPath(path);
-    await expect(readGrantedDocumentBytes(path, {})).resolves.toEqual({ error: 'missing' });
+    await expect(readGrantedDocumentBytes(path, {})).resolves.toMatchObject({ error: 'missing', code: 'ENOENT' });
   });
 
   it('returns too_large when the file exceeds the cap', async () => {

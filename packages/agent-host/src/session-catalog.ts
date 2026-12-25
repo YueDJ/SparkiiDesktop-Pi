@@ -123,6 +123,15 @@ export async function listPiSessions(sessionDir: string): Promise<PiSessionSumma
   }
 }
 
+/** Append/update a Pi session display name directly on disk (for historical backfill). */
+export function appendPiSessionName(filePath: string, name: string): void {
+  const trimmed = name.replace(/[\r\n]+/g, " ").trim();
+  if (!trimmed) return;
+  const manager = SessionManager.open(filePath);
+  if (manager.getSessionName() === trimmed) return;
+  manager.appendSessionInfo(trimmed);
+}
+
 export function readPiSessionMessages(filePath: string): Array<{ role: string; content: unknown }> {
   const entries = parseSessionEntries(readFileSync(filePath, "utf8"));
   return entries

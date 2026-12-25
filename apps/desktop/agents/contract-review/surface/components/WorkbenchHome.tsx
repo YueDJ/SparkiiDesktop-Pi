@@ -34,9 +34,12 @@ import {
 } from '../state/contract-view-state.js';
 import type {
   ContractReviewWindowApi,
+  PreflightUiResponse,
   PreflightUiResult,
   ReviewListItem,
 } from '../state/types.js';
+import { contractSessionTitle } from '../title.js';
+import { preflightErrorMessage } from '../../../../shared/contract-review/document-errors.js';
 
 export interface ActiveProgressInfo {
   reviewId: string;
@@ -175,6 +178,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const [dragging, setDragging] = useState(false);
   const preflightSeq = useRef(0);
   const draftSeq = useRef(0);
+  const selectedSourceRef = useRef<'chooser' | 'drop'>('chooser');
   const startingRef = useRef(false);
   const choosingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -249,12 +253,13 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   );
   const preflightChecklist = preflight?.checklistPreview;
 
-  const selectFile = async (path: string, name?: string) => {
+  const selectFile = async (path: string, name?: string, source: 'chooser' | 'drop' = 'chooser') => {
     // 新选文件时失效工作区缓存：工作区若已被外部删除，本次会重新经 workspaceMkdir 校验/补建。
     workspaceReadyRef.current = null;
     const seq = preflightSeq.current + 1;
     preflightSeq.current = seq;
     draftSeq.current += 1;
+    selectedSourceRef.current = source;
     const fileName = name || baseName(path);
     setSelectedPath(path);
     setSelectedName(fileName);
@@ -268,6 +273,31 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
     setStarting(false);
     startingRef.current = false;
     setPreflightLoading(true);
+    // 拖拽路径没有经过系统文件对话框：必须先走主进程用户意图授权（只接受 stat 存在且扩展名合法的路径），
+    // 授权失败直接显示具体原因，不发起 preflight；任意未授权路径仍由主进程 fence 拒绝。
+    if (source === 'drop') {
+      if (typeof api.grantDocumentPath !== 'function') {
+        if (mountedRef.current && preflightSeq.current === seq) {
+          setPreflightLoading(false);
+          setPreflightError('当前版本暂不支持拖拽授权，请点击「选择合同」');
+        }
+        return;
+      }
+      try {
+        const grant = await api.grantDocumentPath(path);
+        if (!mountedRef.current || preflightSeq.current !== seq) return;
+        if (!grant || grant.ok !== true) {
+          setPreflightLoading(false);
+          setPreflightError(preflightErrorMessage(grant));
+          return;
+        }
+      } catch (error) {
+        if (!mountedRef.current || preflightSeq.current !== seq) return;
+        setPreflightLoading(false);
+        setPreflightError(preflightErrorMessage(error));
+        return;
+      }
+    }
     // 预览文件大小（失败不阻塞确认条）
     if (typeof actions.readDocumentBytes === 'function') {
       void actions.readDocumentBytes(path).then((res: any) => {
@@ -291,12 +321,23 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       setPreflightError(error instanceof Error && error.message ? error.message : '无法创建审核会话，请稍后重试');
       return;
     }
+    // 选文件即发布标题：新 surface 立即反馈，不依赖 LegacySurface；主进程 applyChatTitle 会尊重用户已锁定的标题。
     try {
-      const res = await api.contractPreflight({ sessionId: sid, documentPath: path });
+      const titleTask = api.setChatTitle?.(sid, contractSessionTitle(fileName), 'agent');
+      if (titleTask && typeof (titleTask as Promise<unknown>).catch === 'function') {
+        void (titleTask as Promise<unknown>).catch(() => {});
+      }
+    } catch { /* 标题失败不阻断审核 */ }
+    try {
+      const res: PreflightUiResponse = await api.contractPreflight({
+        sessionId: sid,
+        documentPath: path,
+        source,
+      });
       if (!mountedRef.current || preflightSeq.current !== seq) return;
-      if (!res || (res as any).ok === false || (res as any).error) {
+      if (!res || (res as any).ok === false || (res as any).error || !('contractType' in res)) {
         setPreflightLoading(false);
-        setPreflightError('无法读取合同内容，请更换文件后重试');
+        setPreflightError(preflightErrorMessage(res));
         return;
       }
       const lines = (res.businessLines && res.businessLines.length > 0)
@@ -313,10 +354,10 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       setDraft(nextDraft);
       setOriginalDraftKey(JSON.stringify(nextDraft));
       setPreflightLoading(false);
-    } catch {
+    } catch (error) {
       if (!mountedRef.current || preflightSeq.current !== seq) return;
       setPreflightLoading(false);
-      setPreflightError('无法读取合同内容，请更换文件后重试');
+      setPreflightError(preflightErrorMessage(error));
     }
   };
 
@@ -328,7 +369,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       const res = await actions.chooseDocument({ extensions: ['pdf', 'docx', 'txt'] });
       if (res?.path) {
         setIgnoredCount(0);
-        await selectFile(res.path);
+        await selectFile(res.path, undefined, 'chooser');
       }
     } catch {
       if (mountedRef.current && !selectedPath) setPreflightError('无法打开文件选择器，请重试');
@@ -353,6 +394,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
     setDraftError(null);
     setExpanded(false);
     setStartError(null);
+    selectedSourceRef.current = 'chooser';
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -375,7 +417,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
       return;
     }
     setIgnoredCount(Math.max(0, list.length - 1));
-    void selectFile(path, typeof first.name === 'string' ? first.name : undefined);
+    void selectFile(path, typeof first.name === 'string' ? first.name : undefined, 'drop');
   };
 
   const runDraftPreflight = async (next: DraftState) => {
@@ -404,16 +446,18 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
         sessionId: sid,
         documentPath: selectedPath,
         draftInput: input,
+        source: selectedSourceRef.current,
       });
       if (!mountedRef.current || draftSeq.current !== seq) return;
-      if (!res || (res as any).ok === false || (res as any).error) {
+      if (!res || (res as any).ok === false || (res as any).error || !('contractType' in res)) {
         setDraftLoading(false);
         setDraftError('无法重新计算审查范围，请重试');
         return;
       }
+      const preflightRes = res as PreflightUiResult;
       setPreflight((prev) => ({
-        ...(prev ?? res),
-        ...res,
+        ...(prev ?? preflightRes),
+        ...preflightRes,
         businessLines: next.businessLines,
       }));
       setDraftLoading(false);
@@ -642,7 +686,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                   <b>无法完成审核前识别</b>
                   <p>{preflightError}</p>
                   <div className="cr-row-actions">
-                    <button type="button" className="cr-btn cr-btn--sm" onClick={() => { if (selectedPath) void selectFile(selectedPath, selectedName); }}>重试</button>
+                    <button type="button" className="cr-btn cr-btn--sm" onClick={() => { if (selectedPath) void selectFile(selectedPath, selectedName, selectedSourceRef.current); }}>重试</button>
                     <button type="button" className="cr-btn cr-btn--sm" onClick={resetFile}>取消</button>
                   </div>
                 </div>

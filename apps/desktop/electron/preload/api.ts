@@ -36,6 +36,7 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     compileDocx: (req) => invoke('compileDocx', req) as ReturnType<SparkiiApi['compileDocx']>,
     getLocalSubject: () => invoke('getLocalSubject') as Promise<{ userId: string; roles: string[] }>,
     chooseDocument: (opts) => invoke('chooseDocument', opts) as Promise<{ path?: string }>,
+    grantDocumentPath: (path) => invoke('grantDocumentPath', path) as Promise<import('./api-types.js').GrantDocumentPathResult>,
     readDocumentBytes: (path, sessionId) => invoke('readDocumentBytes', path, sessionId) as Promise<import('./api-types.js').ReadDocumentBytesResult>,
     parseDocumentPreview: (path, sessionId, includeStructure) => invoke('parseDocumentPreview', path, sessionId, includeStructure) as Promise<import('./api-types.js').ParseDocumentPreviewResult>,
     runWorkflow: (id, input) => invoke('runWorkflow', id, input) as Promise<{ ok: boolean; sessionId?: string }>,

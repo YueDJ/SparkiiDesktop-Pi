@@ -6333,6 +6333,108 @@ describe('ipc provider handlers', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('grantDocumentPath IPC validates existence/extension and grants drop path for readDocumentBytes', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const valid = join(dataDir, '合同（中文）.txt');
+    const other = join(dataDir, 'other.txt');
+    const badExt = join(dataDir, 'tool.exe');
+    const missing = join(dataDir, 'missing.pdf');
+    await writeFile(valid, 'drop-me');
+    await writeFile(other, 'other');
+    await writeFile(badExt, 'MZ');
+    const logger = { export: vi.fn(async () => ''), log: vi.fn(async () => {}) };
+    await makeRuntime({
+      dataDir, piAgentDir, logger,
+      client: { send: async () => ({ success: true }) },
+    });
+    const handlers = await registeredHandlers();
+    const grant = handlers.get('sparkii:grantDocumentPath')!;
+    const read = handlers.get('sparkii:readDocumentBytes')!;
+    expect(await read(null, valid)).toEqual({ error: 'denied' });
+    expect(await grant(null, valid)).toEqual({ ok: true });
+    expect(await read(null, valid)).toMatchObject({ kind: 'txt', fileName: '合同（中文）.txt' });
+    expect(await read(null, other)).toEqual({ error: 'denied' });
+    expect(await grant(null, missing)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_MISSING' } });
+    expect(await grant(null, badExt)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_UNSUPPORTED' } });
+    expect(await read(null, badExt)).toEqual({ error: 'unsupported' });
+    const grantLogs = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
+    expect(grantLogs).toContain('"source":"drop"');
+    expect(grantLogs).toContain('合同（中文）.txt');
+    expect(grantLogs).not.toContain('drop-me');
+    expect(grantLogs).not.toContain(dataDir);
+  });
+
+  it('listChatSessions backfills historical contract-review titles from review meta without overriding user locks or existing names', async () => {
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-backfill-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const { createReviewMeta, writeReviewMeta, localContractUserKey } = await import('../electron/main/contract-review/review-store.js');
+    const userKey = localContractUserKey();
+    const snapshot = {
+      schemaVersion: 1, reviewId: 'rv_11111111-1111-4111-8111-111111111111', userKey, source: 'builtin',
+      configVersion: null, config: { configVersion: 1 }, seedVersion: 'seed', lawLibrary: { id: 'x', version: '1', checksum: 'a'.repeat(64) }, lawSnapshotSource: 'none',
+    } as any;
+    const makeSession = async (id: string, name?: string) => {
+      const file = join(sessionsDir, `${id}.jsonl`);
+      const lines = [JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-12-25T00:00:00.000Z', cwd: join(dataDir, 'ws') })];
+      if (name) lines.push(JSON.stringify({ type: 'session_info', id: 'n1', parentId: null, timestamp: '2026-12-25T00:00:01.000Z', name }));
+      lines.push(JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-25T00:00:02.000Z', message: { role: 'user', content: '<skill name="contract_review_group">x</skill>' } }));
+      await writeFile(file, lines.join('\n'), 'utf8');
+      return file;
+    };
+    const histFile = await makeSession('hist-1');
+    const lockedFile = await makeSession('hist-locked');
+    const namedFile = await makeSession('hist-named', '用户改的名字');
+    const reviews: Array<{ reviewId: string; sessionId: string; fileName: string }> = [
+      { reviewId: 'rv_11111111-1111-4111-8111-111111111111', sessionId: 'hist-1', fileName: '采购合同（2026）.pdf' },
+      { reviewId: 'rv_22222222-2222-4222-8222-222222222222', sessionId: 'hist-locked', fileName: '锁定合同.pdf' },
+      { reviewId: 'rv_33333333-3333-4333-8333-333333333333', sessionId: 'hist-named', fileName: '覆盖合同.pdf' },
+    ];
+    for (const review of reviews) {
+      await writeReviewMeta(dataDir, userKey, createReviewMeta({
+        reviewId: review.reviewId, sessionId: review.sessionId, userKey, scopeKey: 'local',
+        documentPath: `C:/tmp/${review.fileName}`, input: {}, snapshot, now: '2026-12-25T00:00:00.000Z',
+      }));
+    }
+    const rows = new Map<string, any>([
+      ['hist-1', { id: 'hist-1', profileId: 'contract-review', model: null, piSessionFile: histFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 2 }],
+      ['hist-locked', { id: 'hist-locked', profileId: 'contract-review', model: null, piSessionFile: lockedFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: true, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 3 }],
+      ['hist-named', { id: 'hist-named', profileId: 'contract-review', model: null, piSessionFile: namedFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 4 }],
+    ]);
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'contract-review', model: null },
+      chatSessions: {
+        get: (id: string) => rows.get(id) ?? null,
+        rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
+        list: () => [...rows.values()],
+        profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
+        create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+      },
+    });
+    const handlers = await registeredHandlers();
+    const listed = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string }>;
+    const byId = new Map(listed.map((row) => [row.id, row]));
+    expect(byId.get('hist-1')?.title).toBe('采购合同（2026）');
+    expect(byId.get('hist-locked')?.title).toBeUndefined();
+    expect(byId.get('hist-named')?.title).toBe('用户改的名字');
+    expect(await readFile(histFile, 'utf8')).toContain('"name":"采购合同（2026）"');
+    expect(await readFile(lockedFile, 'utf8')).not.toContain('session_info');
+    expect(await readFile(namedFile, 'utf8')).toContain('"name":"用户改的名字"');
+    expect(await readFile(namedFile, 'utf8')).not.toContain('覆盖合同');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+  });
+
   it('chooseDocument grants the selected path for readDocumentBytes', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);

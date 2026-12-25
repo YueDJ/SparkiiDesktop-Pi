@@ -10,6 +10,7 @@
  * - 进度事件：sparkii:event:contract-review-progress（CONTRACT_REVIEW_PROGRESS_EVENT）。
  */
 import { ipcMain, shell } from 'electron';
+import { basename, extname } from 'node:path';
 import {
   CONTRACT_IPC_CHANNELS,
   type ContractConfigViewState,
@@ -20,6 +21,12 @@ import {
   type PinnedLawLibraryRef,
 } from '../../../shared/contract-review/types-config.js';
 import { bundledLawPointer } from './law-library-runtime.js';
+import { contractSessionTitle } from '../../../shared/contract-review/title.js';
+import {
+  documentErrorMessage,
+  documentPreflightError,
+  type DocumentReadFailure,
+} from '../../../shared/contract-review/document-errors.js';
 import type { ContractConfigService, ContractPlatformSession } from './config-service.js';
 import type { ContractExportService } from './export-service.js';
 import { registerContractExportIpc } from './export-ipc.js';
@@ -97,7 +104,14 @@ export interface ContractParsedDocumentResult {
 }
 export type ContractParseDocumentResult =
   | ContractParsedDocumentResult
-  | { ok: false; error: string };
+  | {
+    ok: false;
+    error: string;
+    code?: string;
+    fsCode?: string;
+    errno?: number;
+    parseCode?: string;
+  };
 
 export interface ContractReviewRuntime {
   getSession(sessionId: string): { id: string; profileId: string; workspacePath?: string | null } | null;
@@ -106,7 +120,10 @@ export interface ContractReviewRuntime {
   assertDocumentAccess(
     sessionId: string,
     documentPath: string,
-  ): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
+  ): Promise<
+    | { ok: true; path: string }
+    | { ok: false; error: string; code?: string; fsCode?: string; errno?: number }
+  >;
   parseDocument(sessionId: string, documentPath: string): Promise<ContractParseDocumentResult>;
   runReview(args: ContractReviewRunArgs): Promise<void>;
   appendSessionEntry(sessionId: string, customType: string, data: Record<string, unknown>): Promise<void>;
@@ -132,6 +149,14 @@ export interface ContractIpcContext {
   contractRunRegistry?: ContractRunRegistry;
   /** W5：合同导出服务（Main 注入；缺省不注册导出通道，保持配置 IPC 测试兼容）。 */
   exportService?: ContractExportService;
+  /** 主进程领域层发布会话标题（注入 applyChatTitle；缺省不发布，保持单元测试兼容）。 */
+  publishSessionTitle?: (
+    sessionId: string,
+    title: string,
+    source?: 'user' | 'agent',
+  ) => Promise<{ ok?: boolean; reason?: string } | void> | { ok?: boolean; reason?: string } | void;
+  /** 主进程诊断日志（只记元数据：code/fileName/扩展名/来源/错误码，不记内容或完整路径）。 */
+  logDiagnostic?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 }
 
 const VALID_CONTRACT_TYPES = new Set(['bim', 'software', 'procurement', 'subcontract', 'nda', 'service', 'sales', 'lease', 'other']);
@@ -225,8 +250,64 @@ function safeErrorMessage(error: unknown, fallback: string): string {
   return trimmed.length > 300 ? `${trimmed.slice(0, 300)}…` : trimmed;
 }
 
-function failure(code: string, message: string) {
-  return { ok: false as const, error: { code, message } };
+function failure(code: string, message: string, extra: Record<string, unknown> = {}) {
+  return { ok: false as const, error: { code, message, ...extra } };
+}
+
+function documentFailureFromAccess(access: { error: string; code?: string; fsCode?: string; errno?: number }) {
+  const code = access.code && /^DOCUMENT_/.test(access.code)
+    ? access.code
+    : (access.code ? documentPreflightError({ error: access.code as DocumentReadFailure['error'] }).code : 'DOCUMENT_DENIED');
+  const mapped = documentErrorMessage(code);
+  const message = mapped ?? (access.error || '没有权限读取该合同文档');
+  return failure(code, message, {
+    ...(access.fsCode ? { fsCode: access.fsCode } : {}),
+    ...(typeof access.errno === 'number' ? { errno: access.errno } : {}),
+  });
+}
+
+function documentFileMeta(path: string): { fileName: string; extension: string } {
+  const fileName = basename(String(path ?? '')) || 'unknown';
+  return { fileName, extension: extname(fileName).toLowerCase() || 'none' };
+}
+
+function logPreflightFailure(
+  ctx: ContractIpcContext,
+  details: {
+    code: string;
+    documentPath: string;
+    source: 'chooser' | 'drop';
+    errorCode?: string;
+    errno?: number;
+  },
+): void {
+  try {
+    const meta = documentFileMeta(details.documentPath);
+    ctx.logDiagnostic?.('warn', 'contract preflight failed', {
+      code: details.code,
+      fileName: meta.fileName,
+      extension: meta.extension,
+      source: details.source,
+      ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+      ...(typeof details.errno === 'number' ? { errno: details.errno } : {}),
+    });
+  } catch { /* diagnostics must never fail the request */ }
+}
+
+async function publishContractSessionTitle(
+  ctx: ContractIpcContext,
+  sessionId: string,
+  fileName: string,
+  published: Map<string, string>,
+): Promise<void> {
+  if (typeof ctx.publishSessionTitle !== 'function') return;
+  const title = contractSessionTitle(fileName);
+  if (!title) return;
+  if (published.get(sessionId) === title) return;
+  try {
+    const result = await ctx.publishSessionTitle(sessionId, title, 'agent');
+    if (!result || result.ok !== false) published.set(sessionId, title);
+  } catch { /* title publishing is best-effort and must not fail preflight/startReview */ }
 }
 
 function nowMsOf(ctx: ContractIpcContext): number {
@@ -409,8 +490,13 @@ async function prepareLawBeforePin(ctx: ContractIpcContext): Promise<void> {
   });
 }
 
-export function registerContractPreflightIpc(ctx: ContractIpcContext): void {
+export function registerContractPreflightIpc(
+  ctx: ContractIpcContext,
+  publishedTitles: Map<string, string> = new Map(),
+): void {
   ipcMain.handle(CONTRACT_IPC_CHANNELS.preflight, async (_event, rawReq: unknown) => {
+    const rawPath = isRecord(rawReq) && typeof rawReq.documentPath === 'string' ? rawReq.documentPath : '';
+    const source: 'chooser' | 'drop' = isRecord(rawReq) && rawReq.source === 'drop' ? 'drop' : 'chooser';
     try {
       const req = isRecord(rawReq) ? rawReq as Partial<ContractPreflightRequest> : null;
       if (!req || typeof req.sessionId !== 'string' || !req.sessionId.trim()) {
@@ -430,9 +516,33 @@ export function registerContractPreflightIpc(ctx: ContractIpcContext): void {
       const owner = await resolveSessionOwner(ctx, req.sessionId);
       if (owner && owner.scopeKey !== scopeKey) throw new Error('无权访问该会话');
       const access = await runtime.assertDocumentAccess(req.sessionId, req.documentPath);
-      if (!access.ok) throw new Error(access.error || '没有权限读取该合同文档');
+      if (!access.ok) {
+        const failureInfo = documentFailureFromAccess(access);
+        logPreflightFailure(ctx, {
+          code: failureInfo.error.code,
+          documentPath: req.documentPath,
+          source,
+          ...(access.fsCode ? { errorCode: access.fsCode } : access.code ? { errorCode: access.code } : {}),
+          ...(typeof access.errno === 'number' ? { errno: access.errno } : {}),
+        });
+        return failureInfo;
+      }
       const parsed = await runtime.parseDocument(req.sessionId, access.path);
-      if (!parsed.ok) throw new Error(parsed.error || '合同文档解析失败，请确认文件可读后重试');
+      if (!parsed.ok) {
+        const code = parsed.code && /^DOCUMENT_/.test(parsed.code) ? parsed.code : 'DOCUMENT_PARSE_FAILED';
+        const message = documentErrorMessage(code) ?? parsed.error ?? '合同文档解析失败，请确认文件未损坏后重试';
+        logPreflightFailure(ctx, {
+          code,
+          documentPath: access.path,
+          source,
+          errorCode: parsed.parseCode ?? parsed.fsCode ?? parsed.code ?? code,
+          ...(typeof parsed.errno === 'number' ? { errno: parsed.errno } : {}),
+        });
+        return failure(code, message, {
+          ...(parsed.fsCode ? { fsCode: parsed.fsCode } : {}),
+          ...(typeof parsed.errno === 'number' ? { errno: parsed.errno } : {}),
+        });
+      }
       const configState = ctx.configService.getState();
       const summary = configState.configSummary;
       const active = typeof ctx.configService.getActiveConfig === 'function'
@@ -445,14 +555,26 @@ export function registerContractPreflightIpc(ctx: ContractIpcContext): void {
         ...(summary.source === 'enterprise' && active?.reviewRules ? { reviewRules: active.reviewRules } : {}),
         ...(draft.value ? { draftInput: draft.value } : {}),
       });
+      await publishContractSessionTitle(ctx, req.sessionId, parsed.fileName, publishedTitles);
       return result;
     } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      logPreflightFailure(ctx, {
+        code: typeof code === 'string' && code ? code : 'PREFLIGHT_FAILED',
+        documentPath: rawPath,
+        source,
+        errorCode: typeof code === 'string' && code ? code : 'PREFLIGHT_FAILED',
+      });
       throw new Error(safeErrorMessage(error, '合同预检失败，请稍后重试'));
     }
   });
 }
 
-export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry: ContractRunRegistry): void {
+export function registerContractReviewFlowIpc(
+  ctx: ContractIpcContext,
+  registry: ContractRunRegistry,
+  publishedTitles: Map<string, string> = new Map(),
+): void {
   ipcMain.handle(CONTRACT_IPC_CHANNELS.startReview, async (_event, rawReq: unknown): Promise<ContractStartReviewResult> => {
     try {
       const req = isRecord(rawReq) ? rawReq as Partial<ContractStartReviewRequest> : null;
@@ -497,7 +619,7 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
           : meta.documentPath;
         if (!documentPath) return failure('DOCUMENT_MISSING', '缺少原合同文档路径，无法继续审核');
         const access = await runtime.assertDocumentAccess(sessionId, documentPath);
-        if (!access.ok) return failure('DOCUMENT_DENIED', access.error || '没有权限读取原合同文档，无法继续审核');
+        if (!access.ok) return documentFailureFromAccess(access);
         const reserved = registry.reserve(sessionId, reviewId, nowMsOf(ctx));
         if (!reserved.ok || !reserved.handle) return failure('REVIEW_IN_PROGRESS', reserved.error?.message ?? '该审核正在进行中');
         const handle = reserved.handle;
@@ -518,6 +640,7 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
           .then(() => runtime.runReview(args))
           .catch((error) => handleRunError(ctx, runtime, { dataDir, userKey, reviewId, sessionId }, error));
         registry.attachPromise(handle, background);
+        await publishContractSessionTitle(ctx, sessionId, meta.document.fileName, publishedTitles);
         return { ok: true, reviewId, sessionId, resumed: true };
       }
 
@@ -528,7 +651,7 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
       if (!inputCheck.ok) return failure('INVALID_INPUT', inputCheck.error);
       const input = inputCheck.value;
       const access = await runtime.assertDocumentAccess(sessionId, req.documentPath.trim());
-      if (!access.ok) return failure('DOCUMENT_DENIED', access.error || '没有权限读取该合同文档');
+      if (!access.ok) return documentFailureFromAccess(access);
       const documentPath = access.path || req.documentPath.trim();
 
       const reviewId = newReviewId();
@@ -557,6 +680,7 @@ export function registerContractReviewFlowIpc(ctx: ContractIpcContext, registry:
           now: nowIsoOf(ctx),
         });
         await writeReviewMeta(dataDir, userKey, meta);
+        await publishContractSessionTitle(ctx, sessionId, meta.document.fileName, publishedTitles);
         try {
           await runtime.appendSessionEntry(sessionId, 'contract_owner', {
             reviewId,
@@ -858,6 +982,7 @@ export function registerContractReviewIpc(ctx: ContractIpcContext): void {
   registerContractConfigIpc(ctx);
   registerContractExportIpc(ctx);
   const registry = ctx.contractRunRegistry ?? createContractRunRegistry();
-  registerContractPreflightIpc(ctx);
-  registerContractReviewFlowIpc(ctx, registry);
+  const publishedTitles = new Map<string, string>();
+  registerContractPreflightIpc(ctx, publishedTitles);
+  registerContractReviewFlowIpc(ctx, registry, publishedTitles);
 }
