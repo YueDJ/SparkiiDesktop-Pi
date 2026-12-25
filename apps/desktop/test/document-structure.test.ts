@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import {
   buildOcrStructure,
   buildPdfStructure,
   DOC_STRUCTURE_PARSER_VERSION,
+  OCR_STRUCTURE_PARSER_VERSION,
   type DocumentStructure,
   type ParsedDocument,
 } from '@sparkii/connectors';
@@ -43,8 +45,12 @@ async function readFixture(name: string, includeStructure: boolean, deps: Record
   return out.data as ParsedDocument;
 }
 
-function assertStructureInvariants(structure: DocumentStructure, text: string) {
-  expect(structure.parserVersion).toBe(DOC_STRUCTURE_PARSER_VERSION);
+function assertStructureInvariants(
+  structure: DocumentStructure,
+  text: string,
+  expectedParserVersion = DOC_STRUCTURE_PARSER_VERSION,
+) {
+  expect(structure.parserVersion).toBe(expectedParserVersion);
   expect(structure.text).toBe(text);
   expect(Array.isArray(structure.blocks)).toBe(true);
   let prevEnd = 0;
@@ -183,14 +189,121 @@ describe('document structure builder (W2)', () => {
     expect(built.structure.pages?.map((page) => page.page)).toEqual([1, 2]);
     expect(built.structure.blocks.filter((block) => block.kind === 'paragraph').map((block) => block.page)).toContain(2);
     expect(built.structure.blocks.every((block) => block.locator?.source === 'ocr')).toBe(true);
+    // `# 第 N 页` 只生成 page anchor，不进入 blocks/clause 正文
+    expect(built.structure.blocks.some((block) => block.text.includes('# 第'))).toBe(false);
     expect(built.warnings).toEqual([]);
-    assertStructureInvariants(built.structure, markdown);
+    // 页标题以外非空白内容均被 blocks 覆盖
+    for (const block of built.structure.blocks) {
+      expect(built.structure.text.slice(block.charStart, block.charEnd)).toBe(block.text);
+    }
+    expect(built.structure.blocks.map((block) => block.text)).toEqual([
+      '第一条 合同标的',
+      '第二条 交付与验收',
+      '交货日期为 2027 年 5 月 20 日。',
+    ]);
 
     const degraded = buildOcrStructure('无可识别页标题的文本');
     expect(degraded.structure.text).toBe('无可识别页标题的文本');
     expect(degraded.structure.pages).toEqual([{ page: 1, charStart: 0, charEnd: '无可识别页标题的文本'.length }]);
     expect(degraded.warnings.length).toBeGreaterThan(0);
-    assertStructureInvariants(degraded.structure, degraded.structure.text);
+    assertStructureInvariants(degraded.structure, degraded.structure.text, OCR_STRUCTURE_PARSER_VERSION);
+  });
+
+  it('filters CamScanner watermarks and page headings from real OCR markdown while preserving text sha and page anchors', async () => {
+    const markdown = await readFile(join(fixtures, 'contract-review/ocr/camscanner-xr-invitation.md'), 'utf8');
+    const sha = createHash('sha256').update(markdown).digest('hex');
+    expect(sha).toBe('155cb14d21b3ad8775bc346528438375a2166939c1933fd0599cc2e39654f22e');
+
+    const built = buildOcrStructure(markdown);
+    expect(built.structure.text).toBe(markdown);
+    expect(createHash('sha256').update(built.structure.text).digest('hex')).toBe(sha);
+    expect(built.structure.pages?.map((page) => page.page)).toEqual([1, 2, 3, 4, 5]);
+    expect(built.warnings).toEqual([]);
+    expect(built.structure.blocks.length).toBeGreaterThan(80);
+    for (const block of built.structure.blocks) {
+      expect(block.text).not.toMatch(/^#\s*第\s*\d+\s*页/);
+      expect(block.text).not.toContain('扫描全能王');
+      expect(block.text).not.toContain('3亿人都在用的扫描App');
+      expect(markdown.slice(block.charStart, block.charEnd)).toBe(block.text);
+      expect(block.locator?.source).toBe('ocr');
+    }
+    // 每页都有正文 block 且 page range 覆盖该页；页标题只体现在 pages/anchor。
+    for (const page of [1, 2, 3, 4, 5]) {
+      expect(built.structure.blocks.some((block) => block.page === page)).toBe(true);
+      const range = built.structure.pages!.find((item) => item.page === page)!;
+      const pageBlocks = built.structure.blocks.filter((block) => block.page === page);
+      expect(pageBlocks[0]!.charStart).toBeGreaterThanOrEqual(range.charStart);
+      expect(pageBlocks[pageBlocks.length - 1]!.charEnd).toBeLessThanOrEqual(range.charEnd);
+    }
+    // 结构 JSON 消费方兼容：字段集合不变、可重复序列化一致。
+    expect(Object.keys(built.structure).sort()).toEqual(['blocks', 'pages', 'parserVersion', 'text']);
+    expect(JSON.stringify(buildOcrStructure(markdown).structure)).toBe(JSON.stringify(built.structure));
+  });
+
+  it('supports configurable watermark blacklist and repeated cross-page header/footer detection', () => {
+    const markdown = [
+      '# 第 1 页',
+      '甲方合同专用纸',
+      '第一条 合同标的',
+      '正文第一页内容。',
+      '第 1 页 共 2 页',
+      '某某内部扫描水印',
+      '# 第 2 页',
+      '甲方合同专用纸',
+      '第二条 交付',
+      '正文第二页内容。',
+      '第 2 页 共 2 页',
+    ].join('\n');
+    const defaultBuilt = buildOcrStructure(markdown);
+    expect(defaultBuilt.structure.blocks.map((block) => block.text)).not.toContain('甲方合同专用纸');
+    expect(defaultBuilt.structure.blocks.map((block) => block.text)).not.toContain('第 1 页 共 2 页');
+    // 非默认品牌水印需通过配置黑名单过滤（默认可配置而非只硬编码一条）
+    expect(defaultBuilt.structure.blocks.some((block) => block.text === '某某内部扫描水印')).toBe(true);
+    const configured = buildOcrStructure(markdown, { watermarkBlacklist: ['某某内部扫描水印'] });
+    expect(configured.structure.blocks.map((block) => block.text)).toEqual([
+      '第一条 合同标的',
+      '正文第一页内容。',
+      '第二条 交付',
+      '正文第二页内容。',
+    ]);
+    expect(configured.structure.text).toBe(markdown);
+    expect(configured.structure.pages?.map((page) => page.page)).toEqual([1, 2]);
+  });
+
+  it('routes the real CamScanner OCR markdown through document.read includeStructure (clean blocks, 5 pages, stable text sha)', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'camscanner-scan.jpg');
+    await writeFile(path, Buffer.from([0xff, 0xd8, 0xff]));
+    const markdown = await readFile(join(fixtures, 'contract-review/ocr/camscanner-xr-invitation.md'), 'utf8');
+    const out = await executeDocumentRead(
+      { documents: [path], includeStructure: true },
+      ctx,
+      {
+        enqueueParse: vi.fn(async () => ({
+          markdown,
+          pages: [
+            { page: 1, score: 0.98 },
+            { page: 2, score: 0.99 },
+            { page: 3, score: 0.96 },
+            { page: 4, score: 0.99 },
+            { page: 5, score: 0.99 },
+          ],
+        })),
+        needsDocumentParse: () => false,
+        ensureDocumentParse: async () => {},
+        diskFreeBytes: async () => 10 * 1024 ** 3,
+      },
+    );
+    expect(out.ok).toBe(true);
+    const data = out.data as ParsedDocument;
+    expect(data.engine).toBe('structure');
+    expect(data.text).toBe(markdown);
+    expect(data.structure?.text).toBe(markdown);
+    expect(createHash('sha256').update(data.structure!.text).digest('hex'))
+      .toBe('155cb14d21b3ad8775bc346528438375a2166939c1933fd0599cc2e39654f22e');
+    expect(data.structure?.pages?.map((page) => page.page)).toEqual([1, 2, 3, 4, 5]);
+    expect(data.structure?.blocks.some((block) => block.text.includes('# 第'))).toBe(false);
+    expect(data.structure?.blocks.some((block) => block.text.includes('扫描全能王') || block.text.includes('3亿人都在用的扫描App'))).toBe(false);
   });
 
   it('routes OCR markdown through document.read includeStructure with page-level anchors (no bbox)', async () => {
@@ -254,3 +367,27 @@ describe('document structure builder (W2)', () => {
 });
 
 afterEach(cleanup);
+
+describe('OCR noise options wiring through document.read (review non-blocking #3)', () => {
+  it('passes deps.ocrNoiseFilter blacklist to buildOcrStructure', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'custom-watermark.jpg');
+    await writeFile(path, Buffer.from([0xff, 0xd8, 0xff]));
+    const markdown = '# 第 1 页\n第一条 合同标的\n正文第一页。\n某某专属水印ABC';
+    const out = await executeDocumentRead(
+      { documents: [path], includeStructure: true },
+      ctx,
+      {
+        enqueueParse: vi.fn(async () => ({ markdown, pages: [{ page: 1, score: 0.9 }] })),
+        needsDocumentParse: () => false,
+        ensureDocumentParse: async () => {},
+        diskFreeBytes: async () => 10 * 1024 ** 3,
+        ocrNoiseFilter: { watermarkBlacklist: ['某某专属水印ABC'] },
+      },
+    );
+    expect(out.ok).toBe(true);
+    const data = out.data as ParsedDocument;
+    expect(data.structure?.blocks.map((block) => block.text)).toEqual(['第一条 合同标的', '正文第一页。']);
+    expect(data.structure?.text).toBe(markdown);
+  });
+});

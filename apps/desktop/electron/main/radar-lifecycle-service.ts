@@ -2183,8 +2183,20 @@ export class RadarLifecycleService {
     if (!Object.prototype.hasOwnProperty.call(merged, 'archiveState')) merged.archiveState = 'active';
     // Dedicated response fields per action (old write interfaces keep their old body shape).
     if (action === 'tender.claim' || action === 'tender.release') {
-      if (action === 'tender.release') delete merged.claim;
-      else if (typeof data.userId === 'string') {
+      if (action === 'tender.release') {
+        // Release is explicit owner removal: clear local claim/followUp owner facts even though the
+        // DELETE response carries no owner fields (contract additive set stays present-only).
+        delete merged.claim;
+        delete merged.ownerId;
+        delete merged.ownerName;
+        const followUp = object(merged.followUp);
+        if (followUp) {
+          const nextFollowUp = { ...followUp };
+          delete nextFollowUp.ownerUserId;
+          delete nextFollowUp.ownerName;
+          merged.followUp = nextFollowUp;
+        }
+      } else if (typeof data.userId === 'string') {
         merged.claim = {
           userId: data.userId,
           userName: typeof data.userName === 'string' ? data.userName : '',
