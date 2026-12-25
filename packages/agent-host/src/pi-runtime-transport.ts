@@ -1,4 +1,3 @@
-import type { ToolImage } from "@sparkii/connectors";
 import type { RpcCommand, RpcResponse, NormalizedEvent } from "./types.js";
 import type { ProposalRequest } from "@sparkii/approval";
 import type { RuntimeOriginToken } from "./runtime-actions.js";
@@ -22,28 +21,19 @@ export interface ProposalDecision {
   cancelReason?: 'task-revoked' | 'owner-inactive' | 'user-denied' | 'user-cancelled' | 'timeout' | 'privacy-redacted';
 }
 
-export type ConnectorReadImageLimits = {
-  maxWidth?: number;
-  maxHeight?: number;
-  maxBytes?: number;
-  jpegQuality?: number;
-};
-
 export type ConnectorReadRequest = {
   requestId: string;
   toolName: string;
   args: Record<string, unknown>;
-  /** Current model capability gate: only render page images when true. */
   supportsImages?: boolean;
-  imageLimits?: ConnectorReadImageLimits;
+  imageLimits?: Record<string, number>;
 };
 
 export type ConnectorReadResult = {
   ok: boolean;
   data?: unknown;
   error?: { code: string; message: string };
-  /** 独立图片通道（主进程 → 子进程）；base64 仅内存/本轮模型使用，不落盘。 */
-  images?: ToolImage[];
+  images?: Array<{ page?: number; total?: number; mimeType?: string; data?: string; width?: number; height?: number; bytes?: number }>;
 };
 
 export type PiRuntimeEnvelope =
@@ -51,12 +41,8 @@ export type PiRuntimeEnvelope =
   | { direction: "runtime-to-main"; id: string; response: RpcResponse }
   | { direction: "runtime-to-main"; event: NormalizedEvent; sessionGeneration?: number }
   | { direction: "runtime-to-main"; ready: true }
-  | { direction: "runtime-to-main"; proposal: ProposalRequest & { requestId: string }; sessionGeneration?: number; originToken?: RuntimeOriginToken }
-  | { direction: "main-to-runtime"; requestId: string; proposalDecision: ProposalDecision; sessionGeneration?: number }
   | { direction: "runtime-to-main"; action: RuntimeActionRequest; sessionGeneration?: number; originToken?: RuntimeOriginToken }
   | { direction: "main-to-runtime"; requestId: string; actionResult: ActionExecutionResult; sessionGeneration?: number }
-  | { direction: "runtime-to-main"; connectorRead: ConnectorReadRequest; sessionGeneration?: number; originToken?: RuntimeOriginToken }
-  | { direction: "main-to-runtime"; requestId: string; connectorReadResult: ConnectorReadResult; sessionGeneration?: number }
   | { direction: "runtime-to-main"; toolAudit: ToolAuditEvent; sessionGeneration?: number; originToken?: RuntimeOriginToken }
   | { direction: "runtime-to-main"; contentPolicyError: { code: string; message: string }; sessionGeneration?: number };
 
@@ -99,30 +85,6 @@ export function responseEnvelope(id: string, response: RpcResponse): PiRuntimeEn
 
 export function eventEnvelope(event: NormalizedEvent, sessionGeneration = 0): PiRuntimeEnvelope {
   return { direction: "runtime-to-main", event, sessionGeneration };
-}
-
-export function proposalEnvelope(proposal: ProposalRequest & { requestId: string }, sessionGeneration = 0, originToken?: RuntimeOriginToken): PiRuntimeEnvelope {
-  return { direction: "runtime-to-main", proposal, sessionGeneration, ...(originToken ? { originToken } : {}) };
-}
-
-export function proposalDecisionEnvelope(
-  requestId: string,
-  proposalDecision: ProposalDecision,
-  sessionGeneration = 0,
-): PiRuntimeEnvelope {
-  return { direction: "main-to-runtime", requestId, proposalDecision, sessionGeneration };
-}
-
-export function connectorReadEnvelope(connectorRead: ConnectorReadRequest, sessionGeneration = 0, originToken?: RuntimeOriginToken): PiRuntimeEnvelope {
-  return { direction: "runtime-to-main", connectorRead, sessionGeneration, ...(originToken ? { originToken } : {}) };
-}
-
-export function connectorReadResultEnvelope(
-  requestId: string,
-  connectorReadResult: ConnectorReadResult,
-  sessionGeneration = 0,
-): PiRuntimeEnvelope {
-  return { direction: "main-to-runtime", requestId, connectorReadResult, sessionGeneration };
 }
 
 export function contentPolicyErrorEnvelope(

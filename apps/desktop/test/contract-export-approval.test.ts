@@ -621,21 +621,7 @@ describe('contract export service — approval failure & retry semantics', () =>
     expect(log.entries[0]).toMatchObject({ status: 'failed', errorCode: 'EXPORT_WRITE_FAILED' });
     expect(h.sessionEntries[0]!.data.status).toBe('failed');
 
-    // 真实 report.export 写入失败时清理临时文件并返回人类可读错误
-    const dir = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '/tmp', 'report-fail-'));
-    dirs.push(dir);
-    const targetDir = join(dir, 'taken.docx');
-    await mkdir(targetDir, { recursive: true });
-    const tool = reportConnector.tools.find((t) => t.name === 'report.export')!;
-    const r = await tool.handler(
-      { title: 'x', format: 'docx', path: targetDir, content: Buffer.from('PK content').toString('base64') },
-      { profileId: 'p', sessionId: 's', actor: 'u', requestId: 'r1' },
-    );
-    expect(r.ok).toBe(false);
-    expect(r.error?.code).toBe('CONNECTOR_IO');
-    expect(r.error?.message).not.toMatch(/at |\{"/);
-    const leftovers = readdirSync(dir).filter((name) => name.includes('.tmp'));
-    expect(leftovers).toEqual([]);
+
   });
 
   it('N3: approval presentation and contractReview payload counts.needsLegal use decisions-summarized counts', async () => {
@@ -805,4 +791,15 @@ it('contract export propose missing admission throws TASK_REVOKED and revokes on
   badToken.deps.toMainAdmissionToken = () => { throw new Error('forged shape'); };
   await expect(createContractExportProposeContext(badToken.deps as any)(input)).rejects.toThrow('INVALID_ADMISSION_TOKEN');
   expect(badToken.revokeTask).toHaveBeenCalledTimes(1);
+});
+
+
+it('reportConnector handler is retired after Task 18 and cannot write', async () => {
+  const dir = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '/tmp', 'contract-retired-'));
+  dirs.push(dir);
+  const out = join(dir, 'x.docx');
+  const tool = reportConnector.tools.find((t) => t.name === 'report.export')!;
+  const res = await tool.handler({ title: 'x', format: 'docx', path: out, content: Buffer.from('PK').toString('base64') }, { profileId: 'p', sessionId: 's', actor: 'u', requestId: 'r1' });
+  expect(res).toMatchObject({ ok: false, error: { code: 'CONNECTOR_HANDLER_RETIRED' } });
+  expect(existsSync(out)).toBe(false);
 });

@@ -166,7 +166,6 @@ import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-k
 import { createRuntimeActionRouter, type ApprovalResolution } from './security/runtime-action-router.js';
 import { createMemoryActionGateway } from './security/memory-action-gateway.js';
 import { recordToolAuditEvent } from './security/tool-audit.js';
-import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
 import { createConnectorExportAudit } from './security/action-audit.js';
 import { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
@@ -2652,7 +2651,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return;
     }
     void logger.log({ level: 'info', msg: 'connector read bridge bound', ctx: { sessionId, profileId } });
-    slot.supervisor.onConnectorRead?.(async (req, context): Promise<ConnectorReadResult> => {
+    (slot.supervisor as any).onConnectorRead?.(async (req: ConnectorReadRequest, context: any): Promise<ConnectorReadResult> => {
       try {
         assertReadRuntimeRequest(context, captured);
         const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
@@ -2869,68 +2868,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       return { ok: true, data: { path: cached.path } };
     }
     if (req.toolName === 'document.read') {
-      const displayName = rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId;
-      let args = req.args;
-      let authorizedTaskId: string | undefined;
-      if (rt.security) {
-        rt.security.taskLifecycle.assertOwner(sessionId, owner);
-        const grant = rt.security.taskGrants.get(sessionId);
-        if (!grant) {
-          return {
-            ok: false,
-            error: { code: 'CONNECTOR_DENIED', message: 'Task grant is not active' },
-          };
-        }
-        authorizedTaskId = grant.taskId;
-        const requested = Array.isArray(req.args.documents)          ? req.args.documents.map((value) => String(value ?? ''))
-          : [];
-        const authorized = await authorizeDocumentReadPaths(
-          requested,
-          grant,
-          rt.security.actionNormalizer,
-        );
-        assertBinding();
-        rt.security.taskLifecycle.assertOwner(sessionId, owner);
-        if (!authorized.ok) {
-          await rt.audit.append({
-            actor: rt.subject.userId,
-            action: 'tool.read.denied',
-            resource: 'document.read',
-            sessionId,
-            payloadSummary: authorized.message,
-          });
-          return {
-            ok: false,
-            error: { code: 'CONNECTOR_DENIED', message: authorized.message },
-          };
-        }
-        args = { ...req.args, documents: authorized.paths };
-      }
-      const result = await executeDocumentRead(args, {
-        profileId,
-        sessionId,
-        actor: rt.subject.userId,
-        requestId: req.requestId,
-        agentDisplayName: displayName,
-        supportsVision: req.supportsImages === true,
-        ...(req.imageLimits ? { imageLimits: req.imageLimits } : {}),
-      });
-      assertBinding();
-      if (!result.ok) {
-        const fileName = Array.isArray(req.args.documents) && typeof req.args.documents[0] === 'string'
-          ? basename(req.args.documents[0]) : undefined;
-        void logger.log({ level: 'warn', msg: 'document.read failed', ctx: { sessionId, tool: 'document.read', fileName, code: result.error?.code } });
-      }
-      if (rt.security && authorizedTaskId) rt.security.taskLifecycle.assertOwner(sessionId, owner);
-      await rt.audit.append({
-        actor: rt.subject.userId,
-        action: 'tool.read',
-        resource: 'document.read',
-        sessionId,
-        payloadSummary: documentReadAuditSummary(req.args, result),
-      });
-      assertBinding();
-      return result;
+      return { ok: false, error: { code: 'CONNECTOR_DENIED', message: 'document.read must route through RuntimeActionRouter' } };
     }
     if (req.toolName.startsWith('ontology.')) {
       const ontoTool = sparkiiOntoConnector.tools.find((t) => t.name === req.toolName);

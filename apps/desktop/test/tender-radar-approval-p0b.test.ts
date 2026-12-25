@@ -314,7 +314,7 @@ describe('P0b-A4 saddle and tool-registry unified wiring', () => {
       manifest: { id: 'tender-radar', version: '1.0.0', surface: { type: 'chat' }, capabilities: { tools: [...P0B_UNIFIED_TOOL_NAMES] } },
     } as any;
     const saddle = buildAgentSaddle(agent, 'C:/ws', 'C:/ws', undefined, undefined, undefined, false);
-    expect(saddle.unifiedTools).toEqual([...P0B_UNIFIED_TOOL_NAMES]);
+    expect((saddle as any).unifiedTools).toBeUndefined();
     const handler = vi.fn();
     const propose = vi.fn(async () => ({ approved: false, status: 'denied' }));
     const requestAction = vi.fn(async (request: any) => ({
@@ -323,8 +323,8 @@ describe('P0b-A4 saddle and tool-registry unified wiring', () => {
     }));
     const declarations = TENDER_RADAR_TOOL_DECLARATIONS.map((decl) => ({ ...decl, handler }));
     const defs = resolveToolDefinitions([...P0B_UNIFIED_TOOL_NAMES], {
-      cwd: 'C:/ws', workspaceRoot: 'C:/ws', propose, requestAction,
-      extraTools: declarations, unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],
+      cwd: 'C:/ws', workspaceRoot: 'C:/ws', requestAction,
+      extraTools: declarations,
     } as any);
     expect(defs).toHaveLength(P0B_UNIFIED_TOOL_NAMES.length);
     const status = defs.find((d) => d.name === 'tender_status')!;
@@ -333,6 +333,6 @@ describe('P0b-A4 saddle and tool-registry unified wiring', () => {
     expect(propose).not.toHaveBeenCalled();
     expect(handler).not.toHaveBeenCalled();
     const sdkSource = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'agent-host', 'src', 'pi-sdk-runtime.ts'), 'utf8');
-    expect(sdkSource).toContain('unifiedTools: saddle.unifiedTools');
+    expect(sdkSource).toContain('requestAction: requestActionFromTool');
   });
 });

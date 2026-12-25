@@ -1,9 +1,6 @@
-import type { ProposalRequest } from "@sparkii/approval";
 import type { ToolDef, ExternalToolDefinition } from "@sparkii/connectors";
 import { jsonSchemaToTypeBox } from "./bridge/typebox.js";
-import type { ConnectorReadRequest, ConnectorReadResult, ProposalDecision } from "./pi-runtime-transport.js";
 import type { ActionExecutionResult, RuntimeActionRequest } from "./runtime-actions.js";
-import { connectorWriteProposal } from "./write-tool-presentation.js";
 import { TOOL_ANNOTATIONS, withToolAnnotations, type ToolAnnotations } from "./tool-annotations.js";
 
 export type PiToolContentBlock =
@@ -95,7 +92,7 @@ export function actionResultToToolResult(actionResult: ActionExecutionResult, op
   return toolExecutionResult({ ok: false, error: { code: 'ACTION_UNEXPECTED_STATUS', message: `unexpected action status: ${actionResult.status}` } }, opts);
 }
 
-export function buildUnifiedPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction: (request: RuntimeActionRequest) => Promise<ActionExecutionResult> }): PiToolDefinition[] {
+export function buildPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction: (request: RuntimeActionRequest) => Promise<ActionExecutionResult> }): PiToolDefinition[] {
   return opts.tools.map((def) => {
     const sdkName = def.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
     const definition = {
@@ -126,85 +123,4 @@ export function buildUnifiedPiRuntimeTools(opts: { tools: Array<ToolDef | Extern
   });
 }
 
-export function buildPiRuntimeTools(opts: {
-  tools: Array<ToolDef | ExternalToolDefinition>;
-  propose: (
-    request: ProposalRequest & { requestId: string },
-  ) => Promise<ProposalDecision>;
-  connectorRead?: (request: ConnectorReadRequest) => Promise<ConnectorReadResult>;
-}): PiToolDefinition[] {
-  return opts.tools.map((def) => {
-    // Model APIs restrict function names to [a-zA-Z0-9_-]; keep the original
-    // name for proposals while exposing a sanitized name to the agent SDK.
-    const sdkName = def.name.replace(/[^a-zA-Z0-9_-]+/g, "_");
-    const definition = {
-      name: sdkName,
-      label: sdkName,
-      description: def.description,
-      parameters: jsonSchemaToTypeBox(def.params),
-      async execute(
-        toolCallId: string,
-        params: Record<string, unknown>,
-        _signal?: AbortSignal,
-        _onUpdate?: unknown,
-        ctx?: {
-          model?: {
-            input?: unknown;
-            inputLimits?: { images?: { resize?: Record<string, unknown> } };
-          };
-        },
-      ) {
-        if (def.host === "main" && def.sideEffect === "read") {
-          const model = ctx?.model;
-          const supportsImages = Array.isArray(model?.input) && model.input.includes('image');
-          const gate = ctx ? { supportsImages } : undefined;
-          const resize = model?.inputLimits?.images?.resize;
-          const imageLimits = resize && typeof resize === 'object'
-            ? {
-              ...(typeof resize.maxWidth === 'number' ? { maxWidth: resize.maxWidth } : {}),
-              ...(typeof resize.maxHeight === 'number' ? { maxHeight: resize.maxHeight } : {}),
-              ...(typeof resize.maxBytes === 'number' ? { maxBytes: resize.maxBytes } : {}),
-              ...(typeof resize.jpegQuality === 'number' ? { jpegQuality: resize.jpegQuality } : {}),
-            }
-            : undefined;
-          const capabilityFields = ctx
-            ? { supportsImages, ...(imageLimits && Object.keys(imageLimits).length > 0 ? { imageLimits } : {}) }
-            : {};
-          const result = opts.connectorRead
-            ? await opts.connectorRead({
-              requestId: toolCallId,
-              toolName: def.name,
-              args: params,
-              ...capabilityFields,
-            })
-            : { ok: false, error: { code: "CONNECTOR_DENIED", message: "unhandled" } };
-          return toolExecutionResult(result, gate);
-        }
-        if (def.sideEffect === "read") {
-          const model = ctx?.model;
-          const supportsImages = ctx ? Array.isArray(model?.input) && model.input.includes('image') : undefined;
-          if (!("handler" in def) || typeof def.handler !== "function") {
-            return toolExecutionResult({ ok: false, error: { code: "CONNECTOR_DENIED", message: "external read handler is not installed in child" } });
-          }
-          const result = await def.handler(params, {
-            profileId: process.env.SPARKII_PROFILE_ID ?? "dev",
-            sessionId: process.env.SPARKII_SESSION_ID ?? "session",
-            actor: "agent",
-            requestId: toolCallId,
-          });
-          return toolExecutionResult(result, { supportsImages });
-        }
-        const decision = await opts.propose(connectorWriteProposal(def.name, params, {
-          requestId: toolCallId,
-          risk: def.sideEffect,
-          ...('approval' in def && def.approval ? { presentation: def.approval } : {}),
-        }));
-        return toolExecutionResult(decision);
-      },
-    };
-    return withToolAnnotations(
-      definition,
-      def.sideEffect === 'read' ? TOOL_ANNOTATIONS.readOnly : TOOL_ANNOTATIONS.destructiveOpenWorld,
-    );
-  });
-}
+export const buildUnifiedPiRuntimeTools = buildPiRuntimeTools;

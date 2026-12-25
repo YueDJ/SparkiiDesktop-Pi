@@ -3,7 +3,6 @@ import type { SessionSaddle } from '@sparkii/agent-host';
 import type { ExternalToolDefinition } from '@sparkii/connectors';
 import type { ProfileRuntime } from './runtime.js';
 import type { AgentRuntime } from './agent-registry.js';
-import { P0B_UNIFIED_TOOL_NAMES } from './security/p0b-rollout.js';
 
 const MEMORY_TOOLS = ['memory_remember', 'memory_forget', 'memory_search'];
 
@@ -28,7 +27,6 @@ export function buildProfileSaddle(
     workspaceRoot,
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
-    unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],
   };
 }
 
@@ -53,6 +51,5 @@ export function buildAgentSaddle(
     workspaceRoot,
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
-    unifiedTools: [...P0B_UNIFIED_TOOL_NAMES],
   };
 }

@@ -24,20 +24,13 @@ import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import { normalizeHistoryMessagesForProvider } from "./session-content-policy.js";
-import {
-  connectorReadEnvelope,
-  contentPolicyErrorEnvelope,
-  proposalEnvelope,
-  type ConnectorReadResult,
-  type ProposalDecision,
-} from "./pi-runtime-transport.js";
+import { contentPolicyErrorEnvelope } from "./pi-runtime-transport.js";
 import {
   runtimeActionEnvelope,
   type ActionExecutionResult,
   type RuntimeActionRequest,
   type RuntimeOriginToken,
 } from "./runtime-actions.js";
-import type { ProposalRequest } from "@sparkii/approval";
 import type { SessionSaddle } from "./types.js";
 import type {
   PiRuntimeChildTransport,
@@ -243,50 +236,21 @@ export async function createPiSdkSessionHost(
   let appliedSaddle: SessionSaddle | null = null;
   // 当前会话对应的 ExtensionAPI（会话每次重建都会由扩展工厂重新给出）。
   let extensionApi: ExtensionAPI | null = null;
-  const pendingProposals = new Map<
-    string,
-    { resolve: (decision: ProposalDecision) => void; reject: (error: Error) => void; sessionGeneration: number }
-  >();
-  const pendingConnectorReads = new Map<
-    string,
-    { resolve: (result: ConnectorReadResult) => void; reject: (error: Error) => void; sessionGeneration: number }
-  >();
   const pendingActions = new Map<
     string,
     { resolve: (result: ActionExecutionResult) => void; reject: (error: Error) => void; sessionGeneration: number }
   >();
 
   options.transport.onMessage((envelope) => {
-    if ("proposalDecision" in envelope) {
-      const pending = pendingProposals.get(envelope.requestId);
-      if (!pending) return;
-      pendingProposals.delete(envelope.requestId);
-      if (envelope.sessionGeneration !== pending.sessionGeneration) {
-        pending.reject(new Error('proposal decision belongs to a replaced session'));
-        return;
-      }
-      pending.resolve(envelope.proposalDecision);
+    if (!("actionResult" in envelope)) return;
+    const pending = pendingActions.get(envelope.requestId);
+    if (!pending) return;
+    pendingActions.delete(envelope.requestId);
+    if (envelope.sessionGeneration !== pending.sessionGeneration) {
+      pending.reject(new Error('action result belongs to a replaced session'));
+      return;
     }
-    if ("connectorReadResult" in envelope) {
-      const pending = pendingConnectorReads.get(envelope.requestId);
-      if (!pending) return;
-      pendingConnectorReads.delete(envelope.requestId);
-      if (envelope.sessionGeneration !== pending.sessionGeneration) {
-        pending.reject(new Error('connector read result belongs to a replaced session'));
-        return;
-      }
-      pending.resolve(envelope.connectorReadResult);
-    }
-    if ("actionResult" in envelope) {
-      const pending = pendingActions.get(envelope.requestId);
-      if (!pending) return;
-      pendingActions.delete(envelope.requestId);
-      if (envelope.sessionGeneration !== pending.sessionGeneration) {
-        pending.reject(new Error('action result belongs to a replaced session'));
-        return;
-      }
-      pending.resolve(envelope.actionResult);
-    }
+    pending.resolve(envelope.actionResult);
   });
 
   const agentDir = resolveAgentDir(options.agentDir);
@@ -299,22 +263,6 @@ export async function createPiSdkSessionHost(
     if (!originToken) throw new Error("SDK tool request has no prompt-turn origin");
     return originToken;
   };
-
-  const proposeFromTool = (request: ProposalRequest & { requestId: string }) =>
-    new Promise<ProposalDecision>((resolve, reject) => {
-      const originToken = requireOrigin();
-      const sessionGeneration = options.transport.sessionGeneration ?? 0;
-      pendingProposals.set(request.requestId, { resolve, reject, sessionGeneration });
-      options.transport.postMessage(proposalEnvelope(request, sessionGeneration, originToken));
-    });
-
-  const connectorReadFromTool = (request: Parameters<typeof connectorReadEnvelope>[0]) =>
-    new Promise<ConnectorReadResult>((resolve, reject) => {
-      const originToken = requireOrigin();
-      const sessionGeneration = options.transport.sessionGeneration ?? 0;
-      pendingConnectorReads.set(request.requestId, { resolve, reject, sessionGeneration });
-      options.transport.postMessage(connectorReadEnvelope(request, sessionGeneration, originToken));
-    });
 
   const requestActionFromTool = (request: RuntimeActionRequest) =>
     new Promise<ActionExecutionResult>((resolve, reject) => {
@@ -333,11 +281,8 @@ export async function createPiSdkSessionHost(
       cwd: saddle.cwd ?? fallbackCwd,
       workspaceRoot: saddle.workspaceRoot ?? fallbackWorkspaceRoot,
       skillsDir: saddle.skillsDir,
-      propose: proposeFromTool,
       requestAction: requestActionFromTool,
-      connectorRead: connectorReadFromTool,
       extraTools: saddle.extraTools,
-      unifiedTools: saddle.unifiedTools,
       recordSessionEntry: (customType, data) => {
         if (liveSession) appendCustomEntryAndEmit(liveSession, customType, data);
       },

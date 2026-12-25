@@ -1,6 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import type { Connector, ToolHandler } from '../types.js';
 
 export interface ReportTable {
@@ -53,30 +50,10 @@ export async function renderReportOutput(args: Record<string, unknown>): Promise
   return buildReportDocx(args as unknown as ReportInput);
 }
 
-async function writeFileAtomic(outPath: string, data: Buffer): Promise<void> {
-  const dir = dirname(outPath);
-  await mkdir(dir, { recursive: true });
-  const temp = join(dir, `.${randomUUID()}.tmp`);
-  try {
-    await writeFile(temp, data);
-    await rename(temp, outPath);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
-const handler: ToolHandler = async (args) => {
-  try {
-    const payload = args as { path?: string; content?: string };
-    const outPath = String(payload.path);
-    const buf = await renderReportOutput(args);
-    await writeFileAtomic(outPath, buf);
-    return { ok: true, data: { path: outPath, size: buf.length } };
-  } catch {
-    return { ok: false, error: { code: 'CONNECTOR_IO', message: '写入导出文件失败，请检查工作区是否可写' } };
-  }
-};
+const handler: ToolHandler = async () => ({
+  ok: false,
+  error: { code: 'CONNECTOR_HANDLER_RETIRED', message: 'report.export must execute through connector-action-executor' },
+});
 
 export const reportConnector: Connector = {
   id: 'report',

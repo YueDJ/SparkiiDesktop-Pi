@@ -138,18 +138,20 @@ describe('knowledge redaction at persistence layer', () => {
     const runtimeErrors: string[] = [];
     const transport = {
       postMessage: (envelope: PiRuntimeEnvelope) => {
-        if ('connectorRead' in envelope) {
+        if ('action' in envelope) {
           receive?.({
             direction: 'main-to-runtime',
-            requestId: envelope.connectorRead.requestId,
+            requestId: envelope.action.requestId,
             sessionGeneration: envelope.sessionGeneration,
-            connectorReadResult: {
-              ok: true,
-              data: {
-                chunks: [
-                  { documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test', content: BODY },
-                ],
-                documents: [{ documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test' }],
+            actionResult: {
+              requestId: envelope.action.requestId, status: 'executed',
+              decision: { decision: 'allow', ruleId: 'platform.connector-read', reason: 'ok' },
+              result: {
+                ok: true,
+                data: {
+                  chunks: [{ documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test', content: BODY }],
+                  documents: [{ documentId: 'd1', documentName: 'AI Engineering.pdf', datasetId: 'test' }],
+                },
               },
             },
           });

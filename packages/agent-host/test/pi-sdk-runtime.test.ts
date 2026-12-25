@@ -131,23 +131,13 @@ describe("pi-sdk-runtime skill loader options", () => {
     const transport = {
       postMessage: (envelope: PiRuntimeEnvelope) => {
         sent.push(envelope);
-        if ("action" in envelope || "connectorRead" in envelope || "proposal" in envelope) {
-          const requestId = "action" in envelope ? envelope.action.requestId
-            : "connectorRead" in envelope ? envelope.connectorRead.requestId
-              : envelope.proposal.requestId;
+        if ("action" in envelope) {
+          const requestId = envelope.action.requestId;
           origins.set(requestId, envelope.originToken);
-          if ("action" in envelope) {
-            receive?.({ direction: "main-to-runtime", requestId, sessionGeneration: 0, actionResult: {
-              requestId, status: "executed", decision: { decision: "allow", ruleId: "test", reason: "test" },
-              result: { canonicalPath: input },
-            } });
-          } else if ("connectorRead" in envelope) {
-            receive?.({ direction: "main-to-runtime", requestId, sessionGeneration: 0,
-              connectorReadResult: { ok: true, data: {} } });
-          } else {
-            receive?.({ direction: "main-to-runtime", requestId, sessionGeneration: 0,
-              proposalDecision: { approved: true, proposalId: requestId, status: "executed" } });
-          }
+          receive?.({ direction: "main-to-runtime", requestId, sessionGeneration: 0, actionResult: {
+            requestId, status: "executed", decision: { decision: "allow", ruleId: "test", reason: "test" },
+            result: { ok: true, data: { canonicalPath: input, text: "origin test" } },
+          } });
         }
       },
       onMessage: (callback: (envelope: PiRuntimeEnvelope) => void) => {
@@ -233,9 +223,12 @@ describe("pi-sdk-runtime skill loader options", () => {
     expect(src).toMatch(/startPromptWithoutBlocking\(\s*session,\s*text,/);
     expect(src).toMatch(/session\.steer\(text,\s*images\)/);
     expect(src).toMatch(/session\.followUp\(text,\s*images\)/);
-    expect(src).toMatch(/pendingConnectorReads/);
-    expect(src).toMatch(/connectorRead:/);
-    expect(src).toMatch(/connectorReadEnvelope/);
+    expect(src).not.toContain('pendingProposals');
+    expect(src).not.toContain('pendingConnectorReads');
+    expect(src).not.toContain('proposeFromTool');
+    expect(src).not.toContain('connectorReadFromTool');
+    expect(src).toContain('requestAction:');
+    expect(src).toContain('runtimeActionEnvelope');
     expect(src).toMatch(/promptWorkingDirectory/);
     expect(src).toMatch(/systemPromptExtensionFactory\(\s*\(\) => pendingSaddle\?\.systemPrompt,\s*\(\) => pendingSaddle,\s*syncSaddleToolsOnPrompt,/);
     // Pi 1.0：工具必须进会话注册表，禁止再直接写 agent.state.tools（会在 prompt 被 loadout 覆盖）

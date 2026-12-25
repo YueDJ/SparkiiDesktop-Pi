@@ -3,13 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
-import { buildPiRuntimeTools, buildUnifiedPiRuntimeTools } from '../src/pi-runtime-tools.js';
+import { buildPiRuntimeTools } from '../src/pi-runtime-tools.js';
 import {
   scrubKnowledgeSessionText,
   wrapSessionManagerPersistence,
 } from '../src/knowledge-redaction.js';
 import { createPiSdkSessionHost } from '../src/pi-sdk-runtime.js';
-import { connectorReadResultEnvelope, type PiRuntimeEnvelope } from '../src/pi-runtime-transport.js';
+import { type PiRuntimeEnvelope } from '../src/pi-runtime-transport.js';
+import { actionResultEnvelope } from '../src/runtime-actions.js';
 
 const IMAGE_DATA = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
 let dir = '';
@@ -59,8 +60,8 @@ describe('PI native tool-result image blocks', () => {
       params: { type: 'object', properties: {} },
       handler: vi.fn(),
     };
-    const connectorRead = vi.fn(async () => documentResult());
-    const [tool] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead });
+    const requestAction = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' }, result: documentResult() }));
+    const [tool] = buildPiRuntimeTools({ tools: [read], requestAction });
     const result = await tool.execute(
       'call-1',
       { documents: ['input/29f.pdf'] },
@@ -68,11 +69,9 @@ describe('PI native tool-result image blocks', () => {
       undefined,
       { model: { input: ['text', 'image'], inputLimits: { images: { resize: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 } } } } },
     );
-    expect(connectorRead).toHaveBeenCalledWith(expect.objectContaining({
-      requestId: 'call-1',
-      toolName: 'document.read',
-      supportsImages: true,
-      imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 },
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: 'call-1', toolName: 'document.read', toolCallId: 'call-1',
+      executionHints: { supportsImages: true, imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 } },
     }));
     expect(result.content).toHaveLength(2);
     const textBlock = result.content[0] as { type: string; text: string };
@@ -91,10 +90,10 @@ describe('PI native tool-result image blocks', () => {
       name: 'document.read', description: 'read', sideEffect: 'read' as const, host: 'main' as const,
       params: { type: 'object', properties: {} }, handler: vi.fn(),
     };
-    const connectorRead = vi.fn(async () => ({ ok: true, data: { text: 'ok', engine: 'native' } }));
-    const [tool] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead });
+    const requestAction = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' }, result: { ok: true, data: { text: 'ok', engine: 'native' } } }));
+    const [tool] = buildPiRuntimeTools({ tools: [read], requestAction });
     await tool.execute('c1', { documents: ['a.txt'] }, undefined, undefined, { model: { input: ['text'] } });
-    expect(connectorRead).toHaveBeenCalledWith(expect.objectContaining({ supportsImages: false }));
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ executionHints: { supportsImages: false } }));
   });
 
   it('defensively strips data from invalid images entries and blocks images for non-vision ctx', async () => {
@@ -102,20 +101,18 @@ describe('PI native tool-result image blocks', () => {
       name: 'document.read', description: 'read', sideEffect: 'read' as const, host: 'main' as const,
       params: { type: 'object', properties: {} }, handler: vi.fn(),
     };
-    const invalid = vi.fn(async () => ({
-      ok: true,
-      data: { engine: 'vision' },
-      images: [{ page: 1, data: IMAGE_DATA }],
-    }));
-    const [tool1] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead: invalid });
+    const invalid = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' }, result: {
+      ok: true, data: { engine: 'vision' }, images: [{ page: 1, data: IMAGE_DATA }],
+    } }));
+    const [tool1] = buildPiRuntimeTools({ tools: [read], requestAction: invalid });
     const out1 = await tool1.execute('c-invalid', { documents: ['a.pdf'] });
     expect(JSON.stringify(out1)).not.toContain(IMAGE_DATA);
     expect(out1.content).toHaveLength(1);
     expect(out1.content[0].type).toBe('text');
     expect((out1.content[0] as { text: string }).text).toContain('"page":1');
 
-    const vision = vi.fn(async () => documentResult());
-    const [tool2] = buildPiRuntimeTools({ tools: [read], propose: vi.fn(), connectorRead: vision });
+    const vision = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' }, result: documentResult() }));
+    const [tool2] = buildPiRuntimeTools({ tools: [read], requestAction: vision });
     const out2 = await tool2.execute('c-no-vision', { documents: ['a.pdf'] }, undefined, undefined, { model: { input: ['text'] } });
     expect(out2.content).toHaveLength(1);
     expect((out2.content[0] as { text: string }).text).not.toContain(IMAGE_DATA);
@@ -131,7 +128,7 @@ describe('PI native tool-result image blocks', () => {
       decision: { decision: 'allow', ruleId: 'platform.connector-read', reason: 'ok' },
       result: documentResult(),
     }));
-    const [tool] = buildUnifiedPiRuntimeTools({ tools: [read], requestAction });
+    const [tool] = buildPiRuntimeTools({ tools: [read], requestAction });
     const noVision = await tool.execute('c1', { documents: ['a.pdf'] }, undefined, undefined, { model: { input: ['text'] } });
     expect(JSON.stringify(noVision)).not.toContain(IMAGE_DATA);
     expect(noVision.content).toHaveLength(1);
@@ -147,21 +144,24 @@ describe('PI native tool-result image blocks', () => {
     }));
   });
 
-  it('transport envelope round-trips images without dropping them', () => {
-    const envelope = connectorReadResultEnvelope('r1', documentResult());
-    if (!('connectorReadResult' in envelope)) throw new Error('expected connectorReadResult envelope');
+  it('transport envelope round-trips action result images without dropping them', () => {
+    const envelope = actionResultEnvelope('r1', {
+      requestId: 'r1', status: 'executed', decision: { decision: 'allow', ruleId: 'x', reason: 'ok' }, result: documentResult(),
+    });
+    if (!('actionResult' in envelope)) throw new Error('expected actionResult envelope');
     const parsed = JSON.parse(JSON.stringify(envelope)) as typeof envelope;
-    if (!('connectorReadResult' in parsed)) throw new Error('expected connectorReadResult');
-    expect(parsed.connectorReadResult.images?.[0]).toMatchObject({ page: 1, data: IMAGE_DATA, mimeType: 'image/jpeg' });
+    if (!('actionResult' in parsed)) throw new Error('expected actionResult');
+    expect((parsed.actionResult.result as any).images?.[0]).toMatchObject({ page: 1, data: IMAGE_DATA, mimeType: 'image/jpeg' });
   });
 
   it('leaves existing non-image tool results byte-for-byte unchanged', async () => {
     const read = {
       name: 'document.read', description: 'read', sideEffect: 'read' as const,
       params: { type: 'object', properties: {} },
-      handler: vi.fn(async () => ({ ok: true, data: { text: 'hello' } })),
+      handler: vi.fn(),
     };
-    const [tool] = buildPiRuntimeTools({ tools: [read], propose: vi.fn() });
+    const requestAction = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' }, result: { ok: true, data: { text: 'hello' } } }));
+    const [tool] = buildPiRuntimeTools({ tools: [read], requestAction });
     const result = await tool.execute('c1', { path: 'a.txt' });
     expect(result.content).toHaveLength(1);
     expect(result.content[0]).toEqual({ type: 'text', text: JSON.stringify({ ok: true, data: { text: 'hello' } }) });
@@ -259,12 +259,16 @@ describe('R2 only-this-turn projection replacement', () => {
     const runtimeErrors: string[] = [];
     const transport = {
       postMessage: (envelope: PiRuntimeEnvelope) => {
-        if ('connectorRead' in envelope) {
+        if ('action' in envelope) {
           receive?.({
             direction: 'main-to-runtime',
-            requestId: envelope.connectorRead.requestId,
+            requestId: envelope.action.requestId,
             sessionGeneration: envelope.sessionGeneration,
-            connectorReadResult: documentResult(),
+            actionResult: {
+              requestId: envelope.action.requestId, status: 'executed',
+              decision: { decision: 'allow', ruleId: 'workspace.read', reason: 'ok' },
+              result: documentResult(),
+            },
           });
         }
       },

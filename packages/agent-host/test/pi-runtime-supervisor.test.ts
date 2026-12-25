@@ -1,14 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   PiRuntimeSupervisor,
 } from "../src/pi-runtime-supervisor.js";
 import {
   responseEnvelope,
   eventEnvelope,
-  proposalEnvelope,
-  proposalDecisionEnvelope,
   readyEnvelope,
-  connectorReadResultEnvelope,
   contentPolicyErrorEnvelope,
   type PiRuntimeEnvelope,
   type PiRuntimeHostHandle,
@@ -78,43 +76,6 @@ describe("PiRuntimeSupervisor", () => {
     await expect(client.send({ type: "new_session" })).rejects.toThrow(/exited/);
   });
 
-  it("streams events and routes proposals", async () => {
-    const handle = new FakeHandle();
-    const sup = new PiRuntimeSupervisor(() => handle);
-    const onEvent = vi.fn();
-    const onProposal = vi.fn(async () => ({ approved: false, proposalId: "p1", status: "denied" }));
-    sup.onProposal(onProposal);
-    const client = await sup.start();
-    client.onEvent(onEvent);
-    handle.emit(eventEnvelope({ type: "agent_start" }));
-    expect(onEvent).toHaveBeenCalledWith({ type: "agent_start" }, { sessionGeneration: 0 });
-
-    const proposal = {
-      requestId: "p1", toolName: "report.export", targetSystem: "report",
-      summary: "export", payload: { path: "a.docx" }, risk: "write" as const,
-    };
-    handle.emit(proposalEnvelope(proposal, 0, "origin-p1"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onProposal).toHaveBeenCalledWith(proposal, expect.objectContaining({ client, sessionGeneration: 0, originToken: "origin-p1" }));
-    expect(handle.sent).toContainEqual(proposalDecisionEnvelope("p1", { approved: false, proposalId: "p1", status: "denied" }));
-  });
-
-  it("denies a proposal when the approval handler rejects", async () => {
-    const handle = new FakeHandle();
-    const sup = new PiRuntimeSupervisor(() => handle);
-    sup.onProposal(async () => { throw new Error("broker failed"); });
-    const client = await sup.start();
-    handle.emit(proposalEnvelope({
-      requestId: "p2", toolName: "report.export", targetSystem: "report",
-      summary: "export", payload: { path: "a.docx" }, risk: "write",
-    }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(handle.sent).toContainEqual(proposalDecisionEnvelope("p2", {
-      approved: false, proposalId: "p2", status: "denied",
-    }));
-    expect(client).toBeTruthy();
-  });
-
   it("forwards structured tool audit envelopes to the Main handler", async () => {
     const handle = new FakeHandle();
     const sup = new PiRuntimeSupervisor(() => handle);
@@ -158,24 +119,6 @@ describe("PiRuntimeSupervisor", () => {
     expect(onContentPolicyError).not.toHaveBeenCalled();
   });
 
-  it("routes connector_read to the handler and replies", async () => {
-    const handle = new FakeHandle();
-    const sup = new PiRuntimeSupervisor(() => handle);
-    const onConnectorRead = vi.fn(async () => ({ ok: true, data: { chunks: [] } }));
-    sup.onConnectorRead(onConnectorRead);
-    await sup.start();
-    handle.emit({
-      direction: "runtime-to-main",
-      connectorRead: { requestId: "r1", toolName: "knowledge.search", args: { query: "q" } },
-      originToken: "origin-r1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onConnectorRead).toHaveBeenCalledWith({
-      requestId: "r1", toolName: "knowledge.search", args: { query: "q" },
-    }, expect.objectContaining({ sessionGeneration: 0, originToken: "origin-r1" }));
-    expect(handle.sent).toContainEqual(connectorReadResultEnvelope("r1", { ok: true, data: { chunks: [] } }));
-  });
-
   it("routes raw Runtime actions to Main and returns the correlated result", async () => {
     const handle = new FakeHandle();
     const sup = new PiRuntimeSupervisor(() => handle);
@@ -213,97 +156,58 @@ describe("PiRuntimeSupervisor", () => {
     }));
   });
 
-  it("R8 final review rejects late runtime requests and events from a replaced session", async () => {
+  it('R8 final review rejects late runtime events and actions from a replaced session', async () => {
     const handle = new FakeHandle();
     const sup = new PiRuntimeSupervisor(() => handle);
     const onAction = vi.fn(async (request: RuntimeActionRequest) => ({
-      requestId: request.requestId,
-      status: "executed" as const,
-      decision: { decision: "allow" as const, ruleId: "test", reason: "test" },
+      requestId: request.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'test', reason: 'test' },
     }));
-    const onProposal = vi.fn(async () => ({ approved: false, proposalId: "late-p", status: "denied" }));
-    const onConnectorRead = vi.fn(async () => ({ ok: true, data: {} }));
     const onEvent = vi.fn();
     sup.onAction(onAction);
-    sup.onProposal(onProposal);
-    sup.onConnectorRead(onConnectorRead);
     const client = await sup.start();
     client.onEvent(onEvent);
     handle.emit(readyEnvelope());
-    const replaced = client.send({ type: "new_session" });
+    const replaced = client.send({ type: 'new_session' });
     await new Promise((resolve) => setTimeout(resolve, 0));
     const command = handle.sent.at(-1)!;
-    const id = "id" in command ? command.id : "";
-    handle.emit(responseEnvelope(id, {
-      id, type: "response", command: "new_session", success: true, data: { sessionGeneration: 1 },
-    }));
+    const id = 'id' in command ? command.id : '';
+    handle.emit(responseEnvelope(id, { id, type: 'response', command: 'new_session', success: true, data: { sessionGeneration: 1 } }));
     await replaced;
     expect(client.origin).toMatch(/^[0-9a-f-]{36}$/);
     expect(client.sessionGeneration()).toBe(1);
-
-    handle.emit(eventEnvelope({ type: "agent_start" }, 0));
-    handle.emit(proposalEnvelope({
-      requestId: "late-p", toolName: "report.export", targetSystem: "report",
-      summary: "late", payload: {}, risk: "write",
-    }, 0, "origin-late"));
-    handle.emit(runtimeActionEnvelope({ requestId: "late-a", toolName: "write", args: {} }, 0, "origin-late"));
-    handle.emit({
-      direction: "runtime-to-main", sessionGeneration: 0, originToken: "origin-late",
-      connectorRead: { requestId: "late-r", toolName: "knowledge.search", args: {} },
-    });
+    handle.emit(eventEnvelope({ type: 'agent_start' }, 0));
+    handle.emit(runtimeActionEnvelope({ requestId: 'late-a', toolName: 'write', args: {} }, 0, 'origin-late'));
     await new Promise((resolve) => setTimeout(resolve, 0));
-
     expect(onEvent).not.toHaveBeenCalled();
     expect(onAction).not.toHaveBeenCalled();
-    expect(onProposal).not.toHaveBeenCalled();
-    expect(onConnectorRead).not.toHaveBeenCalled();
     expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "late-p", sessionGeneration: 0,
-      proposalDecision: expect.objectContaining({ status: "denied" }),
-    }));
-    expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "late-a", sessionGeneration: 0,
-      actionResult: expect.objectContaining({ status: "denied", decision: expect.objectContaining({ ruleId: "platform.stale-runtime-request" }) }),
-    }));
-    expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "late-r", sessionGeneration: 0,
-      connectorReadResult: expect.objectContaining({ error: expect.objectContaining({ code: "STALE_RUNTIME_REQUEST" }) }),
+      requestId: 'late-a', sessionGeneration: 0,
+      actionResult: expect.objectContaining({ status: 'denied', decision: expect.objectContaining({ ruleId: 'platform.stale-runtime-request' }) }),
     }));
   });
 
-  it("R8 B1 fails closed for same-generation action, proposal and connector envelopes without origin", async () => {
+  it('R8 B1 fails closed for same-generation action envelopes without origin', async () => {
     const handle = new FakeHandle();
     const sup = new PiRuntimeSupervisor(() => handle);
     const onAction = vi.fn();
-    const onProposal = vi.fn();
-    const onConnectorRead = vi.fn();
     sup.onAction(onAction);
-    sup.onProposal(onProposal);
-    sup.onConnectorRead(onConnectorRead);
     await sup.start();
-    handle.emit(runtimeActionEnvelope({ requestId: "no-origin-a", toolName: "write", args: {} }));
-    handle.emit(proposalEnvelope({
-      requestId: "no-origin-p", toolName: "report.export", targetSystem: "report",
-      summary: "late", payload: {}, risk: "write",
-    }));
-    handle.emit({
-      direction: "runtime-to-main",
-      connectorRead: { requestId: "no-origin-r", toolName: "knowledge.search", args: {} },
-    });
+    handle.emit(runtimeActionEnvelope({ requestId: 'no-origin-a', toolName: 'write', args: {} }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onAction).not.toHaveBeenCalled();
-    expect(onProposal).not.toHaveBeenCalled();
-    expect(onConnectorRead).not.toHaveBeenCalled();
     expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "no-origin-a",
-      actionResult: expect.objectContaining({ status: "denied", error: expect.objectContaining({ code: "ORIGIN_REQUIRED" }) }),
+      requestId: 'no-origin-a',
+      actionResult: expect.objectContaining({ status: 'denied', error: expect.objectContaining({ code: 'ORIGIN_REQUIRED' }) }),
     }));
-    expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "no-origin-p", proposalDecision: expect.objectContaining({ approved: false }),
-    }));
-    expect(handle.sent).toContainEqual(expect.objectContaining({
-      requestId: "no-origin-r", connectorReadResult: expect.objectContaining({ error: expect.objectContaining({ code: "ORIGIN_REQUIRED" }) }),
-    }));
+  });
+
+  it('removes legacy proposal/connectorRead envelope transport from supervisor', () => {
+    const source = readFileSync(new URL('../src/pi-runtime-supervisor.ts', import.meta.url), 'utf8');
+    expect(source).not.toContain('proposalEnvelope(');
+    expect(source).not.toContain('proposalDecisionEnvelope(');
+    expect(source).not.toContain('onConnectorRead');
+    expect(source).not.toMatch(/onProposal\([^)]*=>/);
   });
 
   it("fails closed when no Runtime action handler is registered", async () => {
@@ -326,21 +230,6 @@ describe("PiRuntimeSupervisor", () => {
           ruleId: "platform.action-handler-unavailable",
         }),
       }),
-    }));
-  });
-
-  it("denies connector_read when no handler is registered", async () => {
-    const handle = new FakeHandle();
-    const sup = new PiRuntimeSupervisor(() => handle);
-    await sup.start();
-    handle.emit({
-      direction: "runtime-to-main", originToken: "origin-r2",
-      connectorRead: { requestId: "r2", toolName: "knowledge.search", args: { query: "q" } },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(handle.sent).toContainEqual(connectorReadResultEnvelope("r2", {
-      ok: false,
-      error: { code: "CONNECTOR_DENIED", message: "unhandled" },
     }));
   });
 

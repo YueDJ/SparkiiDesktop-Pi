@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   commandEnvelope,
-  proposalDecisionEnvelope,
-  connectorReadResultEnvelope,
-  type ConnectorReadRequest,
-  type ConnectorReadResult,
   type PiRuntimeClient,
   type PiRuntimeEnvelope,
   type PiRuntimeEventContext,
@@ -26,10 +22,6 @@ type ProposalHandler = (
   context: PiRuntimeRequestContext,
 ) => Promise<ProposalDecision>;
 
-type ConnectorReadHandler = (
-  request: ConnectorReadRequest,
-  context: PiRuntimeRequestContext,
-) => Promise<ConnectorReadResult>;
 type ActionHandler = (
   request: RuntimeActionRequest,
   context: PiRuntimeRequestContext,
@@ -44,11 +36,6 @@ type ContentPolicyErrorHandler = (
 ) => Promise<void> | void;
 
 const ORIGIN_REQUIRED = "Runtime request has no prompt-turn origin";
-
-const UNHANDLED_READ: ConnectorReadResult = {
-  ok: false,
-  error: { code: "CONNECTOR_DENIED", message: "unhandled" },
-};
 
 function hasOrigin(envelope: { originToken?: unknown }): boolean {
   return typeof envelope.originToken === "string" && envelope.originToken.trim().length > 0;
@@ -93,8 +80,6 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
 
   constructor(
     private handle: PiRuntimeHostHandle,
-    private onProposal: ProposalHandler,
-    private onConnectorRead: ConnectorReadHandler,
     private onAction: ActionHandler,
     private onToolAudit: ToolAuditHandler,
     private onContentPolicyError: ContentPolicyErrorHandler,
@@ -176,32 +161,6 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       for (const listener of this.listeners) listener(envelope.event, context);
       return;
     }
-    if ("proposal" in envelope) {
-      const sessionGeneration = envelope.sessionGeneration ?? 0;
-      const request = envelope.proposal;
-      const deny = () => this.handle?.postMessage(proposalDecisionEnvelope(request.requestId, {
-        approved: false,
-        proposalId: request.requestId,
-        status: "denied",
-      }, sessionGeneration));
-      if (!hasOrigin(envelope) || sessionGeneration !== this.generation) {
-        deny();
-        return;
-      }
-      const originToken = envelope.originToken;
-      const context: PiRuntimeRequestContext = { client: this, sessionGeneration, originToken };
-      try {
-        const decision = await this.onProposal(request, context);
-        if (!hasOrigin(envelope) || sessionGeneration !== this.generation) {
-          deny();
-          return;
-        }
-        this.handle?.postMessage(proposalDecisionEnvelope(request.requestId, decision, sessionGeneration));
-      } catch {
-        deny();
-      }
-      return;
-    }
     if ("action" in envelope) {
       const sessionGeneration = envelope.sessionGeneration ?? 0;
       const request = envelope.action;
@@ -260,30 +219,6 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       }
       return;
     }
-    if ("connectorRead" in envelope) {
-      const sessionGeneration = envelope.sessionGeneration ?? 0;
-      const request = envelope.connectorRead;
-      const reply = (result: ConnectorReadResult) => this.handle?.postMessage(
-        connectorReadResultEnvelope(request.requestId, result, sessionGeneration),
-      );
-      if (!hasOrigin(envelope)) {
-        reply({ ok: false, error: { code: "ORIGIN_REQUIRED", message: ORIGIN_REQUIRED } });
-        return;
-      }
-      if (sessionGeneration !== this.generation) {
-        reply({ ok: false, error: { code: "STALE_RUNTIME_REQUEST", message: "Runtime request belongs to a replaced session" } });
-        return;
-      }
-      const originToken = envelope.originToken;
-      try {
-        const result = await this.onConnectorRead(request, { client: this, sessionGeneration, originToken });
-        reply(!hasOrigin(envelope) || sessionGeneration !== this.generation
-          ? { ok: false, error: { code: "STALE_RUNTIME_REQUEST", message: "Runtime request origin is no longer valid" } }
-          : result);
-      } catch {
-        reply(UNHANDLED_READ);
-      }
-    }
   }
 }
 
@@ -318,7 +253,6 @@ export class PiRuntimeSupervisor {
     proposalId: "unhandled",
     status: "denied",
   });
-  private connectorReadCb: ConnectorReadHandler = async () => UNHANDLED_READ;
   private actionCb: ActionHandler = async (request) => UNHANDLED_ACTION(request);
   private toolAuditCb: ToolAuditHandler = async () => {};
   private contentPolicyErrorCb: ContentPolicyErrorHandler = async () => {};
@@ -334,8 +268,6 @@ export class PiRuntimeSupervisor {
     this.handle = handle;
     this.client = new PiRuntimeClientImpl(
       handle,
-      (request, context) => this.proposalCb(request, context),
-      (request, context) => this.connectorReadCb(request, context),
       (request, context) => this.actionCb(request, context),
       (event, context) => this.toolAuditCb(event, context),
       (error, context) => this.contentPolicyErrorCb(error, context),
@@ -444,10 +376,6 @@ export class PiRuntimeSupervisor {
 
   onProposal(cb: ProposalHandler): void {
     this.proposalCb = cb;
-  }
-
-  onConnectorRead(cb: ConnectorReadHandler): void {
-    this.connectorReadCb = cb;
   }
 
   onAction(cb: ActionHandler): void {
