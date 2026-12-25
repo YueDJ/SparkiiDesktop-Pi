@@ -767,7 +767,7 @@ describe('runWorkflow session id and JSONL', () => {
     expect(end?.data).toMatchObject({
       stepId: 'load',
       status: 'failed',
-      error: expect.objectContaining({ code: 'WORKFLOW_STEP_FAILED', message: expect.stringContaining('UNKNOWN_TOOL') }),
+      error: expect.objectContaining({ code: 'WORKFLOW_STEP_FAILED', message: expect.stringMatching(/UNKNOWN_TOOL|WORKFLOW_TOOL_NOT_ALLOWED|routeAction/) }),
     });
     expect(typeof end?.data.finishedAt).toBe('string');
     expect(release).toHaveBeenCalled();
@@ -1037,7 +1037,23 @@ it('R8-P1-1 denies a tool approval completed after the original lease is replace
   const assertBinding = (): void => {
     if (binding?.lease !== 1) throw new Error('stale binding');
   };
-  const pending = runTool(rt, broker, 'report.export', { title: '旧绑定报告', sections: [] }, sessionId, 'contract-review', assertBinding);
+  const routeAction = vi.fn(async (req: any) => {
+    assertBinding();
+    const decision = await broker.route({
+      ...req, toolName: req.toolName, requestId: req.requestId, summary: '导出',
+      payload: req.args, risk: 'write', targetSystem: 'report',
+    }, { sessionId, profileId: 'contract-review' }, assertBinding);
+    assertBinding();
+    return {
+      requestId: req.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' },
+      result: decision,
+    };
+  });
+  const pending = runTool(
+    rt, broker, 'report.export', { title: '旧绑定报告', sections: [] }, sessionId, 'contract-review',
+    assertBinding, undefined, { routeAction }, new Set(['report.export']),
+  );
   await waitUntil(() => send.mock.calls.some((call) => call[0] === 'sparkii:event:approval'));
   binding = { client: {}, lease: 2 };
   broker.decide('approval-stale', { approved: true, status: 'approved', result: { path: 'must-not-return' } });

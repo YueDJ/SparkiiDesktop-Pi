@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { BrowserWindow } from 'electron';
-import { LinearRunner, type ProposalDecision, type RunContext, type WorkflowDef } from '@sparkii/agent-host';
-import { connectorWriteProposal } from '@sparkii/agent-host';
-import { documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector, type ToolDef } from '@sparkii/connectors';
+import {
+  LinearRunner, type ActionExecutionResult, type ProposalDecision, type RunContext,
+  type RuntimeActionRequest, type WorkflowDef,
+} from '@sparkii/agent-host';
 import type { Proposal, ProposalSubmission } from '@sparkii/approval';
 import type { ModelTask } from '@sparkii/model-router';
 import type { Runtime } from './runtime.js';
@@ -12,17 +13,8 @@ import type { TaskAdmissionToken } from './security/task-lifecycle.js';
 import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
-import { knowledgeFromManifest } from './rag-settings.js';
-import { knowledgeBackendSettings, patchKnowledgeSettings, remoteKnowledgeBackend, resolveKnowledgeConnection } from './knowledge-settings.js';
-import { runMainKnowledgeSearch } from './rag-search.js';
-import { executeDocumentRead } from './document-read.js';
-import { executeOntologyTool } from './ontology-tools.js';
 import { profilePoolMeta } from './pool-meta.js';
 import { rejectLegacyProposalTool } from './security/p0b-rollout.js';
-
-const allTools = new Map<string, ToolDef>(
-  [documentConnector, knowledgeConnector, reportConnector, sparkiiOntoConnector].flatMap((c) => c.tools.map((t) => [t.name, t] as const)),
-);
 
 export interface BrokerMeta {
   sessionId: string;
@@ -423,110 +415,44 @@ export async function runTool(
   profileId: string,
   assertBinding?: () => void,
   owner?: { taskId?: string; admission?: TaskAdmissionToken },
-) {
+  hooks?: WorkflowRunHooks,
+  allowedTools: ReadonlySet<string> = new Set([toolName]),
+): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }> {
   assertBinding?.();
-  const tool = allTools.get(toolName);
-  if (!tool) return { ok: false, error: { code: 'UNKNOWN_TOOL', message: toolName } };
-  if (tool.sideEffect === 'read') {
-    if (toolName === 'document.read') {
-      const displayName = rt.profileOf(profileId)?.profile?.manifest?.displayName ?? profileId;
-      const result = await executeDocumentRead(args as Record<string, unknown>, {
-        profileId,
-        sessionId,
-        actor: rt.subject?.userId ?? 'agent',
-        agentDisplayName: displayName,
-        supportsVision: false,
-      });
-      assertBinding?.();
-      if (result && typeof result === 'object' && 'images' in result) {
-        const { images: _images, ...withoutImages } = result;
-        return withoutImages;
-      }
-      return result;
-    }
-    if (toolName === 'knowledge.search') {
-      const knowledge = knowledgeFromManifest(rt.profileOf(profileId).profile.manifest);
-      // 两个远端后端都走 Main；`bm25`（本地语料）沿用下面的 tool.handler 兜底。
-      if (knowledge.backend !== 'bm25') {
-        const backend = remoteKnowledgeBackend(knowledge.backend);
-        const local = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-        assertBinding?.();
-        // 与 IPC 入口共用同一个解析点：平台托管时地址/凭据一律取平台会话（第 2b 行）。
-        const route = resolveKnowledgeConnection({
-          backend,
-          managedByPlatform: () => rt.platform.managedByPlatform(),
-          knowledgeConnection: () => rt.platform.knowledgeConnection(),
-          localBaseUrl: local.baseUrl,
-          localCredential: await rt.knowledgeToken(backend),
-        });
-        assertBinding?.();
-        if (!route.ok) return { ok: false, error: { code: route.code, message: route.message } };
-        const rag = { ...local, baseUrl: route.baseUrl };
-        const apiKey = route.credential;
-        const result = await runMainKnowledgeSearch({
-          args: (args ?? {}) as Record<string, unknown>,
-          profileId,
-          sessionId,
-          backend: knowledge.backend,
-          selection: null,
-          knowledge,
-          rag,
-          apiKey,
-          bm25: async () => { throw new Error('no bm25'); },
-          persistDefault: async (id) => {
-            assertBinding?.();
-            const current = knowledgeBackendSettings(backend, await loadSettings(rt.dataDir));
-            assertBinding?.();
-            const next = current.bindings.filter((b) => b.agentId !== profileId);
-            next.push({ agentId: profileId, defaultDatasetId: id });
-            await patchKnowledgeSettings(rt.dataDir, backend, { bindings: next });
-            assertBinding?.();
-          },
-        });
-        assertBinding?.();
-        return result;
-      }
-    }
-    if (toolName.startsWith('ontology.')) {
-      // 托管态下本机本体没有平台同源路径：明确失败，不静默放行到一半才报未配置。
-      if (rt.platform.managedByPlatform()) {
-        return { ok: false, error: { code: 'PLATFORM_BACKEND_UNSUPPORTED', message: '平台模式下只提供 SparkiiRAG 数据集，本机本体连接不可用' } };
-      }
-      const settings = await loadSettings(rt.dataDir);
-      assertBinding?.();
-      const credential = await rt.knowledgeToken('sparkiionto');
-      assertBinding?.();
-      const result = await executeOntologyTool({
-        toolName,
-        args: (args ?? {}) as Record<string, unknown>,
-        profileId,
-        settings,
-        credential,
-      });
-      assertBinding?.();
-      return result;
-    }
-    const result = await tool.handler(args as Record<string, unknown>, {
-      profileId: rt.profileOf(profileId).profile.manifest.name, sessionId, actor: rt.subject?.userId ?? 'agent', requestId: randomUUID(),
-    });
-    assertBinding?.();
-    return result;
+  if (!hooks?.routeAction) {
+    return { ok: false, error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED', message: 'workflow routeAction hook is required' } };
   }
-  const routeOwner = owner ?? rt.security?.taskLifecycle.owner?.(sessionId);
-  const d = await broker.route({
-    ...connectorWriteProposal(toolName, args, {
-      requestId: randomUUID(),
-      risk: tool.sideEffect,
-    }),
-    auditMode: 'engine-action',
-  }, {
-    sessionId,
-    profileId,
-    taskId: routeOwner?.taskId,
-    admission: routeOwner?.admission,
-  }, assertBinding);
+  const request: RuntimeActionRequest = {
+    requestId: randomUUID(), toolCallId: randomUUID(), toolName, args: (args ?? {}) as Record<string, unknown>,
+  };
+  const result = await hooks.routeAction(request, owner ?? {}, allowedTools);
   assertBinding?.();
-  return { ok: d.approved, data: d.result };
+  if (result.status === 'executed') {
+    const stripImagesDeep = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripImagesDeep);
+      if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+          if (key === 'images') continue;
+          out[key] = stripImagesDeep(item);
+        }
+        return out;
+      }
+      return value;
+    };
+    const payload = stripImagesDeep(result.result) as { ok?: unknown; data?: unknown } | undefined;
+    if (payload && typeof payload === 'object' && payload.ok === true && 'data' in payload) {
+      return payload as { ok: boolean; data?: unknown };
+    }
+    return { ok: true, data: payload };
+  }
+  return {
+    ok: false,
+    error: result.error ?? {
+      code: result.status === 'denied' ? 'ACTION_DENIED' : 'ACTION_FAILED',
+      message: result.decision.reason,
+    },
+  };
 }
 
 /** Workflow saddle only exposes tool-step refs plus read. Other agent tools stay on the executor. */
@@ -567,6 +493,7 @@ export interface WorkflowRunHooks {
     admission?: TaskAdmissionToken,
   ) => boolean | void | Promise<boolean | void>;
   logger?: Pick<Logger, 'log'>;
+  routeAction?: (request: RuntimeActionRequest, owner: { taskId?: string; admission?: TaskAdmissionToken }, allowedTools: ReadonlySet<string>) => Promise<ActionExecutionResult>;
 }
 
 export async function runWorkflow(
@@ -882,7 +809,7 @@ async function runWorkflowLoop(
       runTool: (name, args) => runTool(rt, broker, name, args, sessionId, profileId, assertBinding, {
         taskId: workflowTaskId,
         admission: workflowAdmission,
-      }),
+      }, hooks, new Set(workflowRuntimeTools(pr.profile.agent.tools, rawDef))),
       requestApproval: async (req) => {
         assertBinding();
         const requestId = randomUUID();

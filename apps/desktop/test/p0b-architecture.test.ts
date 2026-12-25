@@ -12,7 +12,7 @@ describe('P0b architecture baseline (transitional)', () => {
   it('broker.route call sites are the three business confirmations plus guarded transitional bindProposalRequests', () => {
     const ipc = src('apps/desktop/electron/main/ipc.ts');
     const workflow = src('apps/desktop/electron/main/workflow.ts');
-    expect(callSiteCount(workflow, 'broker.route(')).toBe(3);
+    expect(callSiteCount(workflow, 'broker.route(')).toBe(2);
     expect(callSiteCount(ipc, 'broker.route(')).toBeGreaterThanOrEqual(2);
     expect(ipc).toContain('rejectLegacyProposalTool');
     expect(workflow).toContain('rejectLegacyProposalTool');

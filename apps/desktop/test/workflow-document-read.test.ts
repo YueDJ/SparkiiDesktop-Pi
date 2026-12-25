@@ -1,62 +1,56 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeDocumentRead } from '../electron/main/document-read.js';
 import { runTool } from '../electron/main/workflow.js';
 
-vi.mock('../electron/main/document-read.js', () => ({
-  executeDocumentRead: vi.fn(async () => ({ ok: true, data: { text: 'x', engine: 'native' } })),
-}));
+const docRt = {
+  profileOf: () => ({ profile: { manifest: { name: 'contract-review', displayName: '合同审核' } } }),
+  subject: { userId: 'tester' },
+};
 
 describe('workflow document.read', () => {
-  it('routes runTool document.read to executeDocumentRead', async () => {
-    const rt = {
-      profileOf: () => ({ profile: { manifest: { name: 'contract-review', displayName: '合同审核' } } }),
-      subject: { userId: 'tester' },
-    };
+  it('routes runTool document.read through hooks.routeAction', async () => {
+    const routeAction = vi.fn(async (req: any) => ({
+      requestId: req.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' },
+      result: { ok: true, data: { text: 'x', engine: 'native' } },
+    }));
     const out = await runTool(
-      rt as any,
-      {} as any,
-      'document.read',
-      { documents: ['/tmp/a.docx'] },
-      's1',
-      'contract-review',
-    );
-    expect(executeDocumentRead).toHaveBeenCalledWith(
-      { documents: ['/tmp/a.docx'] },
-      expect.objectContaining({
-        profileId: 'contract-review',
-        sessionId: 's1',
-        actor: 'tester',
-        agentDisplayName: '合同审核',
-      }),
+      docRt as any, {} as any, 'document.read', { documents: ['/tmp/a.docx'] }, 's1', 'contract-review',
+      undefined, { taskId: 't1' }, { routeAction }, new Set(['document.read']),
     );
     expect(out).toEqual({ ok: true, data: { text: 'x', engine: 'native' } });
+    expect(routeAction).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: 'document.read', args: { documents: ['/tmp/a.docx'] } }),
+      { taskId: 't1' }, new Set(['document.read']),
+    );
   });
 
-  it('strips images from workflow document.read output (never enters workflow JSONL/state)', async () => {
+  it('strips images from routeAction result (never enters workflow JSONL/state)', async () => {
     const base64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
-    vi.mocked(executeDocumentRead).mockResolvedValueOnce({
-      ok: true,
-      data: { text: '已附上页图', engine: 'vision', meta: { fileName: '29f.pdf', pageCount: 5 } },
-      images: [{ page: 1, total: 5, mimeType: 'image/jpeg', data: base64, width: 1, height: 1, bytes: 3 }],
-    });
-    const rt = {
-      profileOf: () => ({ profile: { manifest: { name: 'contract-review', displayName: '合同审核' } } }),
-      subject: { userId: 'tester' },
-    };
+    const routeAction = vi.fn(async (req: any) => ({
+      requestId: req.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' },
+      result: {
+        ok: true,
+        data: { text: '已附上页图', engine: 'vision' },
+        images: [{ page: 1, total: 5, mimeType: 'image/jpeg', data: base64 }],
+      },
+    }));
     const out = await runTool(
-      rt as any,
-      {} as any,
-      'document.read',
-      { documents: ['/tmp/a.pdf'] },
-      's1',
-      'contract-review',
+      docRt as any, {} as any, 'document.read', { documents: ['/tmp/a.pdf'] }, 's1', 'contract-review',
+      undefined, { taskId: 't1' }, { routeAction }, new Set(['document.read']),
     );
     expect(JSON.stringify(out)).not.toContain(base64);
     expect((out as { images?: unknown }).images).toBeUndefined();
     expect(JSON.stringify(out)).toContain('vision');
-    expect(executeDocumentRead).toHaveBeenLastCalledWith(
-      { documents: ['/tmp/a.pdf'] },
-      expect.objectContaining({ supportsVision: false }),
+  });
+
+  it('runTool fails closed without routeAction hook', async () => {
+    const out = await runTool(
+      docRt as any, {} as any, 'document.read', { documents: ['/tmp/a.pdf'] }, 's1', 'contract-review',
     );
+    expect(out).toEqual({
+      ok: false,
+      error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED', message: 'workflow routeAction hook is required' },
+    });
   });
 });

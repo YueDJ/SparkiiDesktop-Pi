@@ -5,7 +5,7 @@ import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
-import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession } from './workflow.js';
+import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, type WorkflowRunHooks } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -6269,12 +6269,67 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       : undefined;
     const workspacePath = requestedWorkspace
       ?? allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
+    let activeWorkflowSessionId: string | undefined;
+    const routeAction: WorkflowRunHooks['routeAction'] = async (request, owner, allowedTools) => {
+      const currentWorkflowSessionId = activeWorkflowSessionId;
+      if (!currentWorkflowSessionId) {
+        return {
+          requestId: request.requestId, status: 'denied',
+          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow session missing' },
+          error: { code: 'TASK_REVOKED', message: 'workflow session missing' },
+        };
+      }
+      const sid: string = currentWorkflowSessionId;
+      if (!owner.taskId) {
+        return {
+          requestId: request.requestId, status: 'denied',
+          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow task missing' },
+          error: { code: 'TASK_REVOKED', message: 'workflow task missing' },
+        };
+      }
+      const expectedOwner = { taskId: owner.taskId, admission: owner.admission };
+      try {
+        assertTaskOwner(sid, expectedOwner, 'action');
+      } catch (error) {
+        return {
+          requestId: request.requestId, status: 'denied',
+          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow task owner is no longer active' },
+          error: { code: 'TASK_REVOKED', message: error instanceof Error ? error.message : String(error) },
+        };
+      }
+      if (!allowedTools.has(request.toolName)) {
+        await rt.audit.append({
+          actor: rt.subject?.userId ?? 'agent', action: 'action.denied', resource: request.toolName,
+          sessionId: sid, ruleId: 'workflow.tool-not-allowed', capability: 'unknown', scope: 'system',
+          decision: 'denied', payloadSummary: 'workflow.tool-not-allowed: step tool outside workflow subset',
+        }).catch(() => {});
+        return {
+          requestId: request.requestId, status: 'denied',
+          decision: { decision: 'deny', ruleId: 'workflow.tool-not-allowed', reason: '工具不在 workflow 允许子集中' },
+          error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED', message: 'workflow tool not allowed' },
+        };
+      }
+      const workflowOwnerAssert = (): void => {
+        assertTaskOwner(sid, expectedOwner, 'action');
+      };
+      if (!actionRouter) {
+        return {
+          requestId: request.requestId, status: 'denied',
+          decision: { decision: 'deny', ruleId: 'platform.security-unavailable', reason: 'Main security layer is unavailable' },
+          error: { code: 'SECURITY_UNAVAILABLE', message: 'security unavailable' },
+        };
+      }
+      const result = await actionRouter.route(request, sid, owner.admission, workflowOwnerAssert);
+      assertTaskOwner(sid, { taskId: owner.taskId, admission: owner.admission }, 'action');
+      return result;
+    };
     const sessionId = await runWorkflow(rt, getWindow, {
       ...input,
       workspacePath,
       workspaceKind: input.workspaceKind === 'user' ? 'user' : 'auto',
     }, broker, profileId, {
       async onReady(id, slot, bindingLease) {
+        activeWorkflowSessionId = id;
         const current = rt.pool.getBinding(id);
         if (rt.pool.get(id) !== slot.client || current?.client !== slot.client || current.lease !== bindingLease) {
           throw new Error(`session ${id} is no longer bound`);
@@ -6292,8 +6347,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         };
         assertBinding();
         ensureProcessPipe(slot);
-        // workflow.ts already installed an admission-bound proposal dispatcher.
-        // Replacing it here would dynamically attribute late requests to a new Task.
         bindRuntimeActions(slot, id);
         assertBinding();
         const startedTask = await startSessionTask(id, profileId, true, assertBinding);
@@ -6313,16 +6366,15 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           if (rt.security?.taskLifecycle.currentAdmission?.(id) !== workflowAdmission) return false;
           await rt.security?.taskLifecycle.end(id, 'session-ended', workflowAdmission);
         } else if (rt.security?.taskLifecycle.currentAdmission?.(id) !== undefined) {
-          // An absent original admission must never fall back to a replacement.
           return false;
         }
         if (!ownsBinding() || rt.security?.taskLifecycle.currentAdmission?.(id) !== undefined) return false;
-        // workflow 跑完由 workflow.ts 调 pool.release；这里先让窗口停转圈，管子留给下一条会话。
         if (inFlightWorkflowRuns.get(id) === bindingLease) inFlightWorkflowRuns.delete(id);
         getWindow()?.webContents.send('sparkii:event:chat-event', { type: 'session_unbound', sessionId: id });
         if (openSessions.get(id) === open) openSessions.delete(id);
         return true;
       },
+      routeAction,
     }, app.getPath('documents'));
     return { ok: true, sessionId };
   });
