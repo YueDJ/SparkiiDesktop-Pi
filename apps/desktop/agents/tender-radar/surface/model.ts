@@ -321,6 +321,7 @@ export interface DeadlineState {
 }
 export interface ChangeEntry {
   id: string; at: string; title: string;
+  kind?: string;
   /** One readable sentence (legacy path). */
   detail?: string;
   /** Platform sentences, rendered one per line and never re-formatted. */
@@ -2440,23 +2441,25 @@ function timelineActorLine(event: TenderTimelineItem): string | undefined {
 
 /** Shared P2/P1 event renderer; unknown kinds are always neutral `其他动态` and never leak raw titles. */
 export function timelineEventDetail(event: TenderTimelineItem): ChangeEntry {
-  const base: ChangeEntry = { id: event.id, at: event.occurredAt, title: event.title };
+  const base: ChangeEntry = { id: event.id, at: event.occurredAt, title: event.title, kind: event.kind };
   const actorName = timelineActorLine(event);
   const withActor = actorName ? { ...base, actorName } : base;
   if (!P1_TIMELINE_KINDS.has(event.kind) && !P2_TIMELINE_KINDS.has(event.kind)) {
-    return { id: event.id, at: event.occurredAt, title: '其他动态', ...(actorName ? { actorName } : {}) };
+    return { id: event.id, at: event.occurredAt, title: '其他动态', kind: event.kind, ...(actorName ? { actorName } : {}) };
   }
   if (event.kind === 'stage_changed') {
     const payload = event.payload ?? {};
     const from = typeof payload.from === 'string' ? payload.from : undefined;
     const to = typeof payload.to === 'string' ? payload.to : undefined;
     const rollback = payload.rollback === true;
+    const pausedFrom = payload.pausedFrom === true;
     const pausedTo = payload.pausedTo === true;
     const note = typeof payload.note === 'string' && payload.note.trim() ? payload.note.trim() : undefined;
     const title = event.title?.trim() || (rollback ? '阶段回退' : '阶段变更');
     let detail: string | undefined;
-    if (from && to && from === to) detail = `暂停状态：${pausedTo ? '已暂停' : '未暂停'}`;
-    else if (from || to) detail = `${stageLabel(from)} → ${stageLabel(to)}`;
+    if (from && to && from === to) {
+      if (pausedFrom !== pausedTo) detail = `暂停状态：${pausedTo ? '已暂停' : '未暂停'}`;
+    } else if (from || to) detail = `${stageLabel(from)} → ${stageLabel(to)}`;
     if (note) detail = detail ? `${detail} · ${note}` : note;
     return {
       ...withActor,

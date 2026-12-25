@@ -8,9 +8,11 @@ import {
   normalizeContact,
   normalizeContactConflictCurrent,
   normalizeContactList,
+  normalizeContactWriteResult,
   normalizeOpportunityConflictCurrent,
   normalizeOpportunityDetail,
   normalizeOpportunityList,
+  normalizeOpportunityWriteResult,
   normalizeTender,
   normalizeTenderList,
   normalizeTimelineItem,
@@ -267,6 +269,15 @@ describe('P2 CRM-A contract · opportunities read/write (contract v1.3)', () => 
     expect(normalizeAccountList(ACCOUNT_ITEM as never)).toEqual({ items: [], page: { hasMore: false } });
     expect(normalizeAccountObject(ACCOUNT)).not.toHaveProperty('opportunities');
     expect(normalizeContact({ ...CONTACT, is_primary: true })).toMatchObject({ isPrimary: true });
+    // Platform fields are displayed verbatim (no extra trim); blank stays null; missing contact write result is not fabricated.
+    expect(normalizeContact({ ...CONTACT, phone: '  13800000000  ', title: '   ', email: '' })).toMatchObject({ phone: '  13800000000  ', title: null, email: null });
+    expect(normalizeContactWriteResult({ id: 'ct_missing_account' })).toBeNull();
+    // Missing write-result keys are omitted instead of fabricated as 0/empty.
+    const partialWrite = normalizeOpportunityWriteResult({ id: 'opp_1', opportunityId: 'opp_1' });
+    expect(partialWrite).not.toHaveProperty('revision');
+    expect(partialWrite).not.toHaveProperty('contentVersion');
+    expect(partialWrite).not.toHaveProperty('attachmentsVersion');
+    expect(partialWrite).not.toHaveProperty('stage');
     expect(normalizeContactList({ items: [CONTACT], page: { hasMore: false, cursor: 'ignored' } }).page).toEqual({ hasMore: false });
     // Errors current normalizers keep shape separation.
     expect(normalizeAccountConflictCurrent({ id: 'acc_1', name: 'x', creditCode: null, revision: 1, updatedAt: 't' })).toBeDefined();

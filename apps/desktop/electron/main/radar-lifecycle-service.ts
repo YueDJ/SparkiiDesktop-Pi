@@ -238,6 +238,8 @@ export interface RadarLifecycleServiceOptions {
   maxPages?: number;
   /** Non-sensitive diagnostics for attachment cleanup failures (code/count only). */
   onAttachmentCleanupError?: (event: { reason: string; code: string; count: number }) => void;
+  /** Non-sensitive diagnostics when a P2 write/conflict has no cached tender row to update (N5). */
+  onOpportunityWriteMissingRow?: (event: { action: string; accountKey: string; opportunityId: string; tenderId?: string }) => void;
 }
 
 export interface RadarTenderAttachmentVersionInfo {
@@ -280,6 +282,7 @@ export class RadarLifecycleService {
     reason: string,
   ) => void | Promise<void | RadarAttachmentCleanupOutcome>;
   private readonly pendingAttachmentCleanups = new Set<Promise<void>>();
+  private readonly onOpportunityWriteMissingRow?: (event: { action: string; accountKey: string; opportunityId: string; tenderId?: string }) => void;
   constructor(options: RadarLifecycleServiceOptions) {
     this.database = createRadarLifecycleDatabase(options.dataDir);
     this.resolveAccount = options.resolveAccount ?? (() => ({ state: 'local', accountKey: 'local' }));
@@ -289,6 +292,7 @@ export class RadarLifecycleService {
     this.authRequiredFn = options.onAuthRequired;
     this.maxPages = Math.max(1, Math.floor(options.maxPages ?? 1000));
     this.onAttachmentCleanupError = options.onAttachmentCleanupError;
+    this.onOpportunityWriteMissingRow = options.onOpportunityWriteMissingRow;
   }
 
   setSyncRequester(request: RadarSyncRequester | undefined): void {
@@ -2335,12 +2339,15 @@ export class RadarLifecycleService {
    * then call the existing `upsertTender(..., 'write')` (detail_revision=NULL, attachment flags, broadcast).
    * When no cache row exists, do nothing (never insert a fabricated tender).
    */
-  applyOpportunityWriteResponse(accountKey: string, tenderId: string | undefined, opportunityId: string | undefined, rawData: unknown, _action?: string): RadarTenderRow | undefined {
+  applyOpportunityWriteResponse(accountKey: string, tenderId: string | undefined, opportunityId: string | undefined, rawData: unknown, action?: string): RadarTenderRow | undefined {
     const data: OpportunityWriteResult = normalizeOpportunityWriteResult(rawData);
     const raw = object(rawData);
     if (!raw || !Number.isSafeInteger(data.revision) || data.revision < 0) return undefined;
     const located = this.locateOpportunityCacheRow(accountKey, tenderId || undefined, opportunityId || data.opportunityId || undefined);
-    if (!located) return undefined;
+    if (!located) {
+      this.onOpportunityWriteMissingRow?.({ action: action ?? 'opportunity.write', accountKey, opportunityId: opportunityId || data.opportunityId || '', ...(tenderId ? { tenderId } : {}) });
+      return undefined;
+    }
     const base = located.payload;
     const merged = this.mergeOpportunitySharedFields(base, {
       revision: data.revision,
@@ -2372,11 +2379,14 @@ export class RadarLifecycleService {
    * P2 409/428 opportunity `error.current` merge (spec §1.2②): only fields present in current
    * are updated; contentVersion/attachmentsVersion/title/buyer/deadline/archiveOverride stay.
    */
-  applyOpportunityConflictCurrent(accountKey: string, rawCurrent: unknown, _code?: string): RadarTenderRow | undefined {
+  applyOpportunityConflictCurrent(accountKey: string, rawCurrent: unknown, code?: string): RadarTenderRow | undefined {
     const current: OpportunityConflictCurrent | undefined = normalizeOpportunityConflictCurrent(rawCurrent);
     if (!current) return undefined;
     const located = this.locateOpportunityCacheRow(accountKey, current.tenderId || undefined, current.opportunityId || current.id);
-    if (!located) return undefined;
+    if (!located) {
+      this.onOpportunityWriteMissingRow?.({ action: code ?? 'opportunity.conflict', accountKey, opportunityId: current.opportunityId || current.id, tenderId: current.tenderId });
+      return undefined;
+    }
     const merged = this.mergeOpportunitySharedFields(located.payload, {
       revision: current.revision,
       archiveState: current.archiveState,

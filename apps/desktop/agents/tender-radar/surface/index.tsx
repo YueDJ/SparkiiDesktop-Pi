@@ -479,6 +479,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [oppBidBusy, setOppBidBusy] = useState(false);
   const [oppBidError, setOppBidError] = useState<string | null>(null);
   const probedOppBidsRef = useRef<Set<string>>(new Set());
+  const oppBidInFlightRef = useRef(false);
   const crmDefaultAppliedRef = useRef(false);
   const mounted = useRef(true);
   const reloadRef = useRef<(() => void) | null>(null);
@@ -2896,7 +2897,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, [bidImporter]);
   const importOpportunityTender = useCallback(async (tenderId: string) => {
     const opportunityId = selectedOpportunityId;
-    if (!opportunityId || oppBidBusy) return;
+    if (!opportunityId || oppBidInFlightRef.current) return;
+    if (offline) {
+      setOppBidError('当前离线，联网后才能提交');
+      return;
+    }
+    oppBidInFlightRef.current = true;
     setOppBidBusy(true);
     setOppBidError(null);
     try {
@@ -2914,9 +2920,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     } catch (reason) {
       if (mounted.current) setOppBidError(describeError(reason));
     } finally {
+      oppBidInFlightRef.current = false;
       if (mounted.current) setOppBidBusy(false);
     }
-  }, [bidImporter, oppBidBusy, selectedOpportunityId]);
+  }, [bidImporter, offline, selectedOpportunityId]);
   const openOppBidProject = useCallback((tenderId: string) => {
     void bidImporter.openImported(tenderId);
   }, [bidImporter]);

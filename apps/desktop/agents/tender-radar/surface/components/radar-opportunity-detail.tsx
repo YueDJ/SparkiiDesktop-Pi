@@ -59,6 +59,10 @@ function networkCode(code?: string): boolean {
   return code === 'TRANSPORT_ERROR' || code === 'TIMEOUT';
 }
 
+function withPrefix(prefix: string, message: string): string {
+  return message.startsWith(prefix) ? message : `${prefix}${message}`;
+}
+
 function newKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `p2-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -101,6 +105,18 @@ function applyWriteResult(current: OpportunityDetail, result: OpportunityWriteRe
     next.accountName = current.accountName ?? null;
   }
   if (result.archiveState === 'archived') next.archiveOverride = false;
+  next.tenders = current.tenders.map((tender) => (
+    tender.id === result.tenderId || (tender.isPrimary && result.tenderId === current.tenderId)
+      ? {
+        ...tender,
+        ...(result.title ? { title: result.title } : {}),
+        archiveState: result.archiveState ?? tender.archiveState,
+        ...(result.stage ? { stage: result.stage } : {}),
+        paused: result.paused === true,
+        revision: result.revision,
+      }
+      : tender
+  ));
   return next;
 }
 
@@ -128,6 +144,17 @@ function applyConflictCurrent(current: OpportunityDetail, conflict: OpportunityC
     next.accountName = null;
     next.contacts = [];
   }
+  next.tenders = current.tenders.map((tender) => (
+    tender.id === conflict.tenderId || (tender.isPrimary && conflict.tenderId === current.tenderId)
+      ? {
+        ...tender,
+        archiveState: conflict.archiveState,
+        stage: conflict.stage,
+        paused: conflict.paused,
+        revision: conflict.revision,
+      }
+      : tender
+  ));
   return next;
 }
 
@@ -178,6 +205,7 @@ export function RadarOpportunityDetail({
   const detailEpochRef = useRef(0);
   const timelineEpochRef = useRef(0);
   const autoRefreshRef = useRef(false);
+  const lastOpportunityIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const gateRef = useRef(createWriteGate());
   const onForbiddenRef = useRef(onForbidden);
@@ -231,7 +259,7 @@ export function RadarOpportunityDetail({
       const errCode = reason instanceof TenderRadarError ? reason.code : undefined;
       setTimelineError({
         ...(errCode ? { code: errCode } : {}),
-        message: errCode === 'NOT_FOUND' ? '这条商机的活动记录不存在或不可见' : `时间线读取失败：${describeError(reason)}`,
+        message: errCode === 'NOT_FOUND' ? '这条商机的活动记录不存在或不可见' : withPrefix('时间线读取失败：', describeError(reason)),
       });
     } finally {
       if (epoch === timelineEpochRef.current) setTimelineLoading(false);
@@ -239,13 +267,17 @@ export function RadarOpportunityDetail({
   }, [client, opportunityId]);
 
   useEffect(() => {
-    setDetail(null);
-    setTimeline(null);
-    setWriteCard(null);
-    setFailedWrite(null);
-    setPendingWrite(null);
-    setResultDraft('');
-    autoRefreshRef.current = false;
+    const changed = lastOpportunityIdRef.current !== opportunityId;
+    lastOpportunityIdRef.current = opportunityId;
+    if (changed) {
+      setDetail(null);
+      setTimeline(null);
+      setWriteCard(null);
+      setFailedWrite(null);
+      setPendingWrite(null);
+      setResultDraft('');
+      autoRefreshRef.current = false;
+    }
     void loadDetail();
     void loadTimeline();
   }, [opportunityId, refreshNonce]);
@@ -426,6 +458,10 @@ export function RadarOpportunityDetail({
   const retryWrite = () => {
     const pending = failedWrite;
     if (!pending) return;
+    if (offline) {
+      setWriteCard({ code: 'OFFLINE', title: '当前离线，联网后才能提交', body: '当前离线，联网后才能提交' });
+      return;
+    }
     const key = gateKeyOf(pending);
     if (!gateRef.current.tryAcquire(key)) return;
     setWriteCard(null);
@@ -455,7 +491,7 @@ export function RadarOpportunityDetail({
       <button type="button" className="back-btn" onClick={onBack}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
       {offlineEmpty
         ? <DecisionCard tone="error" testId="opp-detail-offline" title="当前离线，暂时无法读取平台数据" actions={<button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>} />
-        : <DecisionCard tone="error" testId="opp-detail-error-card" title="机会读取失败" detail={loadError ? `机会读取失败：${loadError.message}` : '机会读取失败'}
+        : <DecisionCard tone="error" testId="opp-detail-error-card" title="机会读取失败" detail={loadError ? withPrefix('机会读取失败：', loadError.message) : '机会读取失败'}
           actions={<>
             <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>
             <button type="button" className="btn small ghost" onClick={onBack}>关闭</button>
@@ -481,7 +517,7 @@ export function RadarOpportunityDetail({
     <button type="button" className="back-btn" onClick={onBack}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
     {loadError ? <div role="alert"><DecisionCard
       tone="error" testId="opp-detail-error-card" title="机会读取失败"
-      detail={`机会读取失败：${loadError.message}`}
+      detail={withPrefix('机会读取失败：', loadError.message)}
       actions={<>
         <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>
         <button type="button" className="btn small ghost" data-testid="opp-detail-error-close" onClick={() => setLoadError(null)}>关闭</button>
@@ -494,7 +530,7 @@ export function RadarOpportunityDetail({
         title={writeCard.title}
         detail={[writeCard.detail, writeCard.body].filter(Boolean).join(' · ') || undefined}
         actions={<>
-          {writeCard.retryable ? <button type="button" className="btn small primary" data-testid="opp-write-retry" onClick={retryWrite}>重试</button> : null}
+          {writeCard.retryable ? <button type="button" className="btn small primary" data-testid="opp-write-retry" disabled={offline} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={retryWrite}>重试</button> : null}
           {['REVISION_CONFLICT', 'PRECONDITION_REQUIRED', 'STAGE_TRANSITION_INVALID', 'NOT_FOUND'].includes(writeCard.code)
             ? <button type="button" className="btn small primary" data-testid="conflict-refresh" onClick={() => void refreshLatest()}>刷新最新</button> : null}
           {writeCard.code === 'TENDER_ARCHIVED' ? <button type="button" className="btn small" data-testid="conflict-back-list" onClick={() => { setWriteCard(null); onBack(); }}>返回列表</button> : null}
@@ -683,7 +719,7 @@ export function RadarOpportunityDetail({
 
     <section className="opportunity-timeline-card" data-testid="opp-timeline">
       <h3>活动时间线</h3>
-      {timelineLoading ? <StatusSlot testId="opp-timeline-loading" tone="info" text="正在加载活动记录…" /> : null}
+      {timelineLoading ? <StatusSlot testId="opp-timeline-loading" tone="info" text="正在加载时间线…" /> : null}
       {timelineError ? (timelineError.code === 'NOT_FOUND'
         ? <DecisionCard tone="error" testId="opp-timeline-not-found" title="这条商机的活动记录不存在或不可见" actions={<button type="button" className="btn small ghost" data-testid="opp-timeline-error-close" onClick={() => setTimelineError(null)}>关闭</button>} />
         : <DecisionCard tone="error" testId="opp-timeline-error" title="时间线读取失败" detail={timelineError.message}
@@ -694,7 +730,7 @@ export function RadarOpportunityDetail({
       {!timelineLoading && !timelineError && timeline !== null && timelineEntries.length === 0 ? <p className="muted" data-testid="opp-timeline-empty">还没有活动记录</p> : null}
       {timelineEntries.length > 0 ? <ul className="change-feed">
         {timelineEntries.map((entry) => (
-          <li key={entry.id} data-testid="change-entry" data-change-kind={entry.id}>
+          <li key={entry.id} data-testid="change-entry" data-change-kind={entry.kind ?? entry.id}>
             <div className="change-main">
               <b data-testid="change-title" title={entry.hint}>{entry.title}</b>
               {entry.badge ? <span className="badge outline" data-testid="change-badge">{entry.badge}</span> : null}
@@ -721,6 +757,7 @@ export function RadarOpportunityDetail({
       onConfirm={confirmWrite}
     >
       <p className="confirm-body" data-testid="write-confirm-body">{modalCopy.body}</p>
+      {detail && detail.revision !== pendingWrite.expectedRevision ? <p className="crm-field-hint" data-testid="opp-stale-revision-hint">这个商机刚刚有更新，请关闭后重新打开。平台已有新版本（r{pendingWrite.expectedRevision}→r{detail.revision}）；确认后将按 r{pendingWrite.expectedRevision} 校验，如提示冲突请刷新后重试。</p> : null}
       {pendingWrite.kind === 'result' ? <div className="field full">
         <label htmlFor="opp-result-note">结果说明（选填，≤4000 字）</label>
         <textarea
@@ -736,7 +773,8 @@ export function RadarOpportunityDetail({
           }}
         />
         {validationError ? <DecisionCard title={validationError} tone="error" testId="opp-note-error" actions={<button type="button" className="btn small ghost" onClick={() => setValidationError(null)}>关闭</button>} /> : null}
-      </div> : null}
+      </div> : validationError ? <DecisionCard title={validationError} tone="error" testId="opp-modal-error" actions={<button type="button" className="btn small ghost" onClick={() => setValidationError(null)}>关闭</button>} /> : null}
+      <p className="crm-field-hint" data-testid="opp-modal-hint">{pendingWrite.kind === 'result' ? '结果说明 trim 后按 Unicode 码点不超过 4000 字；超出会在本地拦截，不发起请求。' : pendingWrite.kind === 'archive' ? '归档后仅可回填中标/未中标结果；原因固定为主动放弃。' : '阶段目标只按服务端允许项提交；桌面不发送 paused 字段。'}</p>
       <p className="form-hint">取消不会发起任何请求。</p>
     </ConfirmModal> : null}
   </div>;

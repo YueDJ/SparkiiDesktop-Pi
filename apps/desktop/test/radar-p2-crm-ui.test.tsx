@@ -1,16 +1,20 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TenderRadarTransport, TenderRadarTransportRequest, TenderRadarTransportResponse } from '../../../packages/connectors/src/tender-radar/index.js';
 import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
-import { RadarApi } from '../agents/tender-radar/surface/api-client.js';
+import { RadarApi, TenderRadarError } from '../agents/tender-radar/surface/api-client.js';
+import { RadarOpportunityDetail } from '../agents/tender-radar/surface/components/radar-opportunity-detail.js';
+import { RadarAccounts } from '../agents/tender-radar/surface/components/radar-accounts.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
 import { applyWriteLifecycle } from '../agents/tender-radar/surface/conflict.js';
 import { applyContactWriteLocal, buildOpportunityTimeline } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 import type { RadarCapabilitySnapshotLike } from '../agents/tender-radar/surface/capability-gates.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
-import type { Contact, Tender, TenderTimelineItem } from '@sparkii/connectors';
+import type { Contact, Tender, TenderRadarClient, TenderTimelineItem } from '@sparkii/connectors';
 
 const noopActions: AgentSurfaceProps['actions'] = {
   newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(),
@@ -58,9 +62,14 @@ const LEGACY_CAPABILITY: RadarCapabilitySnapshotLike = {
   enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false },
 };
 
-function createFixture(options: { capability?: RadarCapabilitySnapshotLike } = {}) {
+function createFixture(options: { capability?: RadarCapabilitySnapshotLike; localAction?: (action: string, args?: Record<string, unknown>) => unknown | Promise<unknown> } = {}) {
   const transport = new StubTransport();
-  const localAction = vi.fn(async (_service: string, action: string) => {
+  const listeners: Record<string, Set<(payload: unknown) => void>> = {};
+  const localAction = vi.fn(async (_service: string, action: string, args?: Record<string, unknown>) => {
+    if (options.localAction) {
+      const custom = await options.localAction(action, args);
+      if (custom !== undefined) return custom;
+    }
     if (action === 'radar.capabilities.get') return { ok: true, data: options.capability ?? LEGACY_CAPABILITY };
     if (action === 'personal.load') {
       return {
@@ -92,7 +101,10 @@ function createFixture(options: { capability?: RadarCapabilitySnapshotLike } = {
     bidImportLookup: vi.fn(async () => null), bidImportLookupBatch: vi.fn(async () => ({})),
     openAgentSession: vi.fn(async () => ({ ok: true })),
     openChatSession: vi.fn(async () => ({ entries: [] })),
-    on: vi.fn(() => () => undefined),
+    on: vi.fn((channel: string, listener: (payload: unknown) => void) => {
+      (listeners[channel] ??= new Set()).add(listener);
+      return () => { listeners[channel]?.delete(listener); };
+    }),
     completeText: vi.fn(),
     getChatState: vi.fn(async () => ({ streaming: false, steering: [], followUp: [], contextUsage: null })),
     getChatSession: vi.fn(async () => ({ workspacePath: 'C:/ws/radar', workspaceKind: 'auto' })),
@@ -113,7 +125,8 @@ function createFixture(options: { capability?: RadarCapabilitySnapshotLike } = {
       <TenderRadarSurface {...props} radarApi={new RadarApi(sparkii as never, transport)} personalStore={store} />
     </ApprovalInboxProvider>,
   );
-  return { transport, localAction, sparkii, store, renderSurface };
+  const emit = (channel: string, payload: unknown) => { for (const listener of listeners[channel] ?? []) listener(payload); };
+  return { transport, localAction, sparkii, store, renderSurface, emit };
 }
 function baseRoutes(transport: StubTransport, extra: (req: TenderRadarTransportRequest) => Promise<TenderRadarTransportResponse<unknown>> | undefined) {
   transport.handler = async (request) => {
@@ -179,9 +192,10 @@ const OPPORTUNITY_CURRENT = {
   allowedNextStages: ['submitted'], adminRollbackStages: [], updatedAt: '2026-12-24T21:00:00+08:00',
 };
 const TIMELINE_EVENTS: TenderTimelineItem[] = [
-  { id: 'audit-2', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '阶段变更', actorName: '张三', edited: false, visibility: 'team',
-    payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' } },
-  { id: 'audit-1', kind: 'stage_changed', occurredAt: '2026-12-24T19:00:00+08:00', title: '阶段变更', actorName: '李四', edited: false, visibility: 'team',
+  // Server order is archived (19:00) BEFORE stage_changed (18:30): a local occurredAt DESC sort would flip them.
+  { id: 'audit-2', kind: 'opportunity_archived', occurredAt: '2026-12-24T19:00:00+08:00', title: '商机归档', actorName: '张三', edited: false, visibility: 'team',
+    payload: { reason: 'admin', previousStage: 'following', archiveStateBefore: 'active', archiveStateAfter: 'archived', tenderId: 'tender_1' } },
+  { id: 'audit-1', kind: 'stage_changed', occurredAt: '2026-12-24T18:30:00+08:00', title: '阶段变更', actorName: '李四', edited: false, visibility: 'team',
     payload: { from: 'following', to: 'bidding', pausedFrom: false, pausedTo: false, rollback: true, note: '管理员回退说明', tenderId: 'tender_1' } },
   { id: 'audit-3', kind: 'mystery-kind', occurredAt: '2026-12-24T17:00:00+08:00', title: '未来事件标题', actorName: '王五', edited: false, visibility: 'team' },
 ];
@@ -344,12 +358,13 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
   });
 
   it('empty, filtered empty, loading failure, offline, 400 validation are distinct (no false empty state)', async () => {
-    let mode: 'empty' | 'error' | 'offline' = 'empty';
+    let mode: 'empty' | 'error' | 'offline' | 'validation' = 'empty';
     const f = createFixture({ capability: readyCapability({ crm: true }) });
     baseRoutes(f.transport, (request) => {
       if (request.path === '/v1/opportunities') {
         if (mode === 'error') return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }, 503);
         if (mode === 'offline') return Promise.reject(new Error('network down'));
+        if (mode === 'validation') return json({ error: { code: 'VALIDATION_ERROR', message: 'q must be at most 128 characters' } }, 400);
         return json({ items: [], page: { hasMore: false } });
       }
       return undefined;
@@ -362,6 +377,22 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
     await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').length).toBeGreaterThan(1));
     await screen.findByTestId('crm-opportunities-error');
     expect(document.body.textContent).toContain('机会读取失败');
+    expect(screen.queryByText('还没有机会')).toBeNull();
+    fireEvent.click(screen.getByTestId('crm-opportunities-error-close'));
+    // real offline failure shows offline card with close (not empty state)
+    mode = 'offline';
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
+    const offlineCard = await screen.findByTestId('crm-opportunities-offline');
+    expect(offlineCard.textContent).toContain('当前离线，暂时无法读取平台数据');
+    expect(screen.queryByText('还没有机会')).toBeNull();
+    fireEvent.click(screen.getByTestId('crm-opportunities-offline-close'));
+    expect(screen.queryByTestId('crm-opportunities-offline')).toBeNull();
+    // 400 validation: persistent readable prompt, no retry button, no empty state
+    mode = 'validation';
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
+    const validationCard = await screen.findByTestId('crm-opportunities-error');
+    expect(validationCard.textContent).toContain('q must be at most 128 characters');
+    expect(within(validationCard).queryByRole('button', { name: '重试' })).toBeNull();
     expect(screen.queryByText('还没有机会')).toBeNull();
   });
 });
@@ -387,11 +418,13 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(body).toContain('已暂停');
     expect(body).toContain('已认领（其他成员）');
     expect(body).not.toContain('user-1234567890abcdef');
-    // timeline independent endpoint, embedded ignored, order kept (audit-2 then audit-1 then audit-3 despite dates)
+    // timeline independent endpoint, embedded ignored, strict server order (archived before stage even though occurredAt is older)
     expect(screen.queryByText('embedded-should-be-ignored')).toBeNull();
     const requests = screen.getAllByTestId('change-entry');
+    expect(requests.map((row) => row.getAttribute('data-change-kind'))).toEqual(['opportunity_archived', 'stage_changed', 'mystery-kind']);
     const titles = requests.map((row) => within(row).getByTestId('change-title').textContent);
-    expect(titles[0]).toBe('阶段变更');
+    expect(titles).toEqual(['商机归档', '阶段变更', '其他动态']);
+    expect(body).toContain('管理员归档');
     expect(body).toContain('管理员回退');
     expect(body).toContain('管理员回退说明');
     expect(body).toContain('其他动态');
@@ -437,15 +470,13 @@ describe('P2 CRM-A UI · opportunity detail', () => {
 
   it('stage buttons only server allowedNextStages + adminRollbackStages group (verbatim, no local derivation); confirm captures revision at open, exact body/headers, single backfill no second GET; N-click sends 1', async () => {
     let detailCalls = 0;
-    let revision = 501;
-    const mode: 'normal' | 'rolled' = 'normal';
     const f = createFixture({ capability: readyCapability({ crm: true }) });
     baseRoutes(f.transport, (request) => {
       if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
       if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') {
         detailCalls += 1;
-        if (mode === 'rolled') return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following'], adminRollbackStages: ['lead'], revision: 502 });
-        return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following', 'bidding'], adminRollbackStages: ['bidding'], revision });
+        if (detailCalls > 1) return json({ ...DETAIL_ACTIVE, title: '后台刷新后标题', allowedNextStages: ['following', 'bidding'], adminRollbackStages: ['bidding'], revision: 555 });
+        return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following', 'bidding'], adminRollbackStages: ['bidding'], revision: 501 });
       }
       if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') return json([]);
       if (request.path === '/v1/opportunities/opp_1/stage' && request.method === 'PUT') return json(WRITE_RESULT, 200, { etag: 'W/"502"' });
@@ -463,11 +494,17 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     const rollback = screen.getByTestId('opp-rollback-group');
     expect(rollback.textContent).toContain('管理员回退');
     expect(rollback.textContent).toContain('投标中');
-    // Open modal then background detail refresh? simulate by opening modal and changing revision variable then fire change? We capture at open.
     fireEvent.click(screen.getByTestId('opp-stage-bidding'));
     const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
     expect(dialog.textContent).toContain('把阶段改为「投标中」。阶段变更会同步平台商机状态；不新建分析、不改公告原文。');
-    revision = 555; // server revision advanced after modal opened; confirm must still send captured W/"501"
+    expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('桌面不发送 paused 字段');
+    // Real background refresh while the modal stays open: detail revision advances to 555.
+    const detailGetsBefore = f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1').length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailGetsBefore + 1));
+    await screen.findByText('后台刷新后标题');
+    expect(dialog).toBeTruthy();
+    expect(within(dialog).getByTestId('opp-stale-revision-hint').textContent).toContain('r501→r555');
     const confirm = within(dialog).getByRole('button', { name: '确认更新' });
     fireEvent.click(confirm); fireEvent.click(confirm); fireEvent.click(confirm);
     await waitFor(() => expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1));
@@ -476,11 +513,12 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(put.headers['If-Match']).toBe('W/"501"');
     expect(put.idempotencyKey).toBeTruthy();
     expect(put.query ?? {}).toEqual({});
-    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailCalls);
-    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1/timeline')).toHaveLength(1);
+    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailGetsBefore + 1);
+    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1/timeline')).toHaveLength(2);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull());
-    // after success backfill, new allowedNextStages shown without second GET
+    // after success backfill, new allowedNextStages + primary tender summary shown without second GET
     await screen.findByTestId('opp-stage-submitted');
+    expect(screen.getByTestId('opp-tender-tender_1').textContent).toContain('r502');
   });
 
   it('result backfill: 4000 emoji passes verbatim, 4001 blocks locally with 0 request; active copy vs archived copy; PAUSED/STAGE_INVALID/TENDER_ARCHIVED conflict cards branch correctly', async () => {
@@ -505,6 +543,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     // result button opens copy with textarea
     fireEvent.click(screen.getByTestId('opp-result-won'));
     let dialog = await screen.findByRole('dialog', { name: '更新跟进状态' });
+    expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('4000');
     const textarea = within(dialog).getByLabelText('结果说明（选填，≤4000 字）');
     const emoji4000 = '😀'.repeat(4000);
     fireEvent.change(textarea, { target: { value: emoji4000 + '😀' } });
@@ -512,7 +551,8 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect((await within(dialog).findByTestId('opp-note-error')).textContent).toContain('结果说明不能超过 4000 字');
     expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(0);
     fireEvent.change(textarea, { target: { value: emoji4000 } });
-    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    const resultConfirm = within(dialog).getByRole('button', { name: '确认更新' });
+    fireEvent.click(resultConfirm); fireEvent.click(resultConfirm); fireEvent.click(resultConfirm);
     await waitFor(() => expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1));
     expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')[0]?.json).toEqual({ stage: 'won', note: emoji4000 });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -597,7 +637,8 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     fireEvent.click(screen.getByTestId('opp-archive-button'));
     dialog = await screen.findByRole('dialog', { name: '放弃并归档' });
     expect(dialog.textContent).toContain('归档后仅支持回填中标/未中标结果、追加批注、提交反馈与导出；不能推进阶段、认领或生成新详评。');
-    fireEvent.click(within(dialog).getByRole('button', { name: '确认归档' }));
+    const archiveConfirm = within(dialog).getByRole('button', { name: '确认归档' });
+    fireEvent.click(archiveConfirm); fireEvent.click(archiveConfirm); fireEvent.click(archiveConfirm);
     await waitFor(() => expect(f.transport.filtered('POST', '/v1/opportunities/opp_1/archive')).toHaveLength(1));
     const archiveCall = f.transport.filtered('POST', '/v1/opportunities/opp_1/archive')[0]!;
     expect(archiveCall.json).toEqual({ reason: 'manual_abandoned' });
@@ -714,7 +755,8 @@ describe('P2 CRM-A UI · accounts read + contacts write', () => {
     fireEvent.click(screen.getByTestId('contact-edit-ct_1'));
     dialog = await screen.findByRole('dialog', { name: '编辑联系人' });
     fireEvent.change(within(dialog).getByLabelText('职位'), { target: { value: '' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    const editSave = within(dialog).getByRole('button', { name: '保存' });
+    fireEvent.click(editSave); fireEvent.click(editSave); fireEvent.click(editSave);
     await waitFor(() => expect(f.transport.filtered('PATCH', '/v1/contacts/ct_1')).toHaveLength(1));
     const patch = f.transport.filtered('PATCH', '/v1/contacts/ct_1')[0]!;
     expect(patch.headers['If-Match']).toBe('W/"13"');
@@ -723,20 +765,29 @@ describe('P2 CRM-A UI · accounts read + contacts write', () => {
     expect(f.transport.filtered('DELETE', '/v1/contacts/ct_1')).toHaveLength(0);
   });
 
-  it('account 404 shows fixed copy; contacts 409 account current merges account and keeps form/retry same key; local upsert model assertions', async () => {
+  it('contacts 409 account current merges account, preserves form input, retries with updated revision + new key (strict If-Match); model upsert assertions', async () => {
     const f = createFixture({ capability: readyCapability({ crm: true }) });
-    let contactMode: 'conflict' | 'ok' = 'conflict';
+    let accountRevision = 12;
+    let accountName = '某客户有限公司';
+    let contactPosts = 0;
     let accountCalls = 0;
     baseRoutes(f.transport, (request) => {
       if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
-      if (request.path === '/v1/accounts' && request.method === 'GET') return json({ items: [{ id: 'acc_1', name: '某客户有限公司', creditCode: null, creditCodeMissing: true, aliasCount: 1, opportunityCount: 1, revision: 12, updatedAt: '2026-12-24T17:30:00+08:00' }], page: { hasMore: false } });
+      if (request.path === '/v1/accounts' && request.method === 'GET') return json({ items: [{ id: 'acc_1', name: accountName, creditCode: null, creditCodeMissing: true, aliasCount: 1, opportunityCount: 1, revision: accountRevision, updatedAt: '2026-12-24T17:30:00+08:00' }], page: { hasMore: false } });
       if (request.path === '/v1/accounts/acc_1' && request.method === 'GET') {
         accountCalls += 1;
-        return json(ACCOUNT_DETAIL);
+        return json({ ...ACCOUNT_DETAIL, name: accountName, revision: accountRevision });
       }
       if (request.path === '/v1/accounts/acc_1/contacts' && request.method === 'GET') return json({ items: [CONTACT_1], page: { hasMore: false } });
       if (request.path === '/v1/accounts/acc_1/contacts' && request.method === 'POST') {
-        if (contactMode === 'conflict') return json({ error: { code: 'REVISION_CONFLICT', message: '资源已被更新', current: { id: 'acc_1', name: '新客户名', creditCode: null, revision: 15, updatedAt: '2026-12-24T22:00:00+08:00' } } }, 409);
+        contactPosts += 1;
+        const ifMatch = request.headers['If-Match'];
+        if (ifMatch === 'W/"12"') {
+          accountRevision = 15;
+          accountName = '新客户名';
+          return json({ error: { code: 'REVISION_CONFLICT', message: '资源已被更新', current: { id: 'acc_1', name: '新客户名', creditCode: null, revision: 15, updatedAt: '2026-12-24T22:00:00+08:00' } } }, 409);
+        }
+        if (ifMatch !== 'W/"15"') return json({ error: { code: 'REVISION_CONFLICT', message: '仍为旧版本', current: { id: 'acc_1', name: '新客户名', creditCode: null, revision: 15, updatedAt: '2026-12-24T22:00:00+08:00' } } }, 409);
         return json({ ...CONTACT_1, id: 'ct_2', name: '赵六', isPrimary: false, createdAt: '2026-12-24T20:00:00+08:00' }, 201);
       }
       if (request.path === '/v1/accounts/missing' && request.method === 'GET') return json({ error: { code: 'NOT_FOUND', message: 'missing' } }, 404);
@@ -750,19 +801,27 @@ describe('P2 CRM-A UI · accounts read + contacts write', () => {
     await screen.findByTestId('account-detail');
     fireEvent.click(screen.getByTestId('contact-add-more'));
     const dialog = await screen.findByRole('dialog', { name: '添加联系人' });
+    expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('姓名必填');
     fireEvent.change(within(dialog).getByLabelText('姓名'), { target: { value: '赵六' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     const card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('最新版本 r15');
     expect(card.textContent).toContain('客户 新客户名');
     expect(document.body.textContent).toContain('新客户名');
+    // failure keeps the modal + filled form visible
+    const stillOpen = screen.getByRole('dialog', { name: '添加联系人' });
+    expect((within(stillOpen).getByLabelText('姓名') as HTMLInputElement).value).toBe('赵六');
     expect(f.transport.filtered('POST', '/v1/accounts/acc_1/contacts')).toHaveLength(1);
     const firstKey = f.transport.filtered('POST', '/v1/accounts/acc_1/contacts')[0]?.idempotencyKey;
-    // retry same body/key
-    contactMode = 'ok';
-    fireEvent.click(within(card).getByTestId('contact-write-retry'));
+    // retry must use the current revision (r15) and a NEW key; old revision would 409 again
+    const retry = within(stillOpen).getByTestId('contact-write-retry');
+    fireEvent.click(retry);
     await waitFor(() => expect(f.transport.filtered('POST', '/v1/accounts/acc_1/contacts')).toHaveLength(2));
-    expect(f.transport.filtered('POST', '/v1/accounts/acc_1/contacts')[1]?.idempotencyKey).toBe(firstKey);
+    const second = f.transport.filtered('POST', '/v1/accounts/acc_1/contacts')[1]!;
+    expect(second.headers['If-Match']).toBe('W/"15"');
+    expect(second.idempotencyKey).not.toBe(firstKey);
+    expect(contactPosts).toBe(2);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // account auto refresh <=1 did not refetch contacts list
     expect(f.transport.filtered('GET', '/v1/accounts/acc_1/contacts')).toHaveLength(1);
     expect(accountCalls).toBeGreaterThanOrEqual(1);
@@ -776,6 +835,296 @@ describe('P2 CRM-A UI · accounts read + contacts write', () => {
     const primary = applyContactWriteLocal(base, { ...CONTACT_1, id: 'ct_new', createdAt: '2026-12-24T21:00:00+08:00', isPrimary: true });
     expect(primary.find((c) => c.id === 'ct_a')?.isPrimary).toBe(false);
     expect(primary.at(-1)?.id).toBe('ct_new');
+  });
+
+  it('contacts edit 409 contactCurrent merges row, preserves form, retries with updated contact revision + new key', async () => {
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    let contactRevision = 13;
+    let contactName = '李四';
+    let patchCalls = 0;
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/accounts' && request.method === 'GET') return json({ items: [{ id: 'acc_1', name: '某客户有限公司', creditCode: null, creditCodeMissing: true, aliasCount: 1, opportunityCount: 1, revision: 12, updatedAt: '2026-12-24T17:30:00+08:00' }], page: { hasMore: false } });
+      if (request.path === '/v1/accounts/acc_1' && request.method === 'GET') return json(ACCOUNT_DETAIL);
+      if (request.path === '/v1/accounts/acc_1/contacts' && request.method === 'GET') return json({ items: [{ ...CONTACT_1, name: contactName, revision: contactRevision }], page: { hasMore: false } });
+      if (request.path === '/v1/contacts/ct_1' && request.method === 'PATCH') {
+        patchCalls += 1;
+        if (request.headers['If-Match'] === 'W/"13"') {
+          contactRevision = 16;
+          contactName = '李四改';
+          return json({ error: { code: 'REVISION_CONFLICT', message: '资源已被更新', current: { id: 'ct_1', accountId: 'acc_1', name: '李四改', revision: 16, updatedAt: '2026-12-24T23:00:00+08:00' } } }, 409);
+        }
+        if (request.headers['If-Match'] !== 'W/"16"') return json({ error: { code: 'REVISION_CONFLICT', message: '旧版本', current: { id: 'ct_1', accountId: 'acc_1', name: '李四改', revision: 16, updatedAt: '2026-12-24T23:00:00+08:00' } } }, 409);
+        return json({ ...CONTACT_1, name: '李四改', revision: 17, title: null, phone: null, updatedAt: '2026-12-24T23:10:00+08:00' });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    const nav = await screen.findByTestId('crm-nav');
+    fireEvent.click(within(nav).getByRole('tab', { name: '客户' }));
+    await screen.findByText('某客户有限公司');
+    fireEvent.click(screen.getByTestId('account-row-acc_1'));
+    await screen.findByTestId('account-detail');
+    const contactGetsBefore = f.transport.filtered('GET', '/v1/accounts/acc_1/contacts').length;
+    fireEvent.click(screen.getByTestId('contact-edit-ct_1'));
+    const dialog = await screen.findByRole('dialog', { name: '编辑联系人' });
+    expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('失败时不会清空');
+    fireEvent.change(within(dialog).getByLabelText('职位'), { target: { value: '' } });
+    fireEvent.change(within(dialog).getByLabelText('电话'), { target: { value: '' } });
+    const save = within(dialog).getByRole('button', { name: '保存' });
+    fireEvent.click(save); fireEvent.click(save); fireEvent.click(save);
+    await waitFor(() => expect(f.transport.filtered('PATCH', '/v1/contacts/ct_1')).toHaveLength(1));
+    const card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('最新版本 r16');
+    expect(card.textContent).toContain('联系人 李四改');
+    // form still open and values preserved; merged row shows new name
+    expect((within(dialog).getByLabelText('姓名') as HTMLInputElement).value).toBe('李四');
+    expect((within(dialog).getByLabelText('职位') as HTMLInputElement).value).toBe('');
+    expect(document.body.textContent).toContain('李四改');
+    const firstKey = f.transport.filtered('PATCH', '/v1/contacts/ct_1')[0]?.idempotencyKey;
+    // clicking card retry uses new revision r16 + new key
+    const retry = within(dialog).getByTestId('contact-write-retry');
+    fireEvent.click(retry);
+    await waitFor(() => expect(f.transport.filtered('PATCH', '/v1/contacts/ct_1')).toHaveLength(2));
+    const second = f.transport.filtered('PATCH', '/v1/contacts/ct_1')[1]!;
+    expect(second.headers['If-Match']).toBe('W/"16"');
+    expect(second.idempotencyKey).not.toBe(firstKey);
+    expect(second.json).toMatchObject({ title: null, phone: null });
+    expect(patchCalls).toBe(2);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(f.transport.filtered('GET', '/v1/accounts/acc_1/contacts')).toHaveLength(contactGetsBefore);
+  });
+
+  it('new contact with ACCOUNT_CONFLICT preserves filled form (no silent clear)', async () => {
+    const client = {
+      getAccount: vi.fn(async () => ACCOUNT_DETAIL),
+      listAccountContacts: vi.fn(async () => ({ items: [CONTACT_1], page: { hasMore: false } })),
+      listOpportunities: vi.fn(async () => ({ items: [LIST_A], page: { hasMore: false } })),
+      createAccountContact: vi.fn(async () => { throw new TenderRadarError('ACCOUNT_CONFLICT', 'account name or credit code already exists'); }),
+    };
+    render(<RadarAccounts client={client as unknown as TenderRadarClient} selectedAccountId="acc_1" offline={false} onSelectAccount={vi.fn()} onOpenOpportunity={vi.fn()} onForbidden={vi.fn()} />);
+    await screen.findByTestId('account-detail');
+    fireEvent.click(screen.getByTestId('contact-add-more'));
+    const dialog = await screen.findByRole('dialog', { name: '添加联系人' });
+    fireEvent.change(within(dialog).getByLabelText('姓名'), { target: { value: '保留草稿' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await screen.findByText('客户保存失败');
+    expect((within(dialog).getByLabelText('姓名') as HTMLInputElement).value).toBe('保留草稿');
+    expect(client.createAccountContact).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
+  it('B1: radar.css defines all P2 CRM classes with theme tokens and responsive container rules (no light-only hex in P2 block)', () => {
+    const css = readFileSync(join(process.cwd(), 'apps/desktop/agents/tender-radar/surface/radar.css'), 'utf8');
+    const required = [
+      'crm-nav', 'crm-subnav', 'crm-opportunities', 'crm-accounts', 'crm-opportunity-detail',
+      'crm-opportunity-toolbar', 'crm-table', 'crm-field-hint', 'crm-banner', 'crm-info-section',
+      'crm-contact-row', 'opportunity-detail-card', 'opportunity-stage-card', 'opportunity-result-card',
+      'opportunity-tenders-card', 'opportunity-contacts-card', 'opportunity-bid-card', 'opportunity-timeline-card',
+      'opportunity-archive-banner', 'opportunity-match-hint', 'stage-actions', 'stage-rollback-group',
+      'tender-card', 'contact-row', 'opp-row', 'change-feed', 'local-contacts',
+    ];
+    for (const cls of required) expect(css, `missing CSS for .${cls}`).toContain(`.${cls}`);
+    const p2Block = css.slice(css.indexOf('/* P2 CRM-A surface'));
+    expect(p2Block.length).toBeGreaterThan(500);
+    expect(p2Block).toMatch(/var\(--(?:surface|border|text|primary|red|amber|accent)/);
+    expect(p2Block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(p2Block).toContain('@container (max-width:1080px)');
+    expect(p2Block).toContain('@container (max-width:900px)');
+    // Every static class used by the new P2 components must have a CSS rule.
+    const files = [
+      'apps/desktop/agents/tender-radar/surface/components/radar-opportunities.tsx',
+      'apps/desktop/agents/tender-radar/surface/components/radar-opportunity-detail.tsx',
+      'apps/desktop/agents/tender-radar/surface/components/radar-accounts.tsx',
+    ];
+    const used = new Set<string>();
+    for (const file of files) {
+      const source = readFileSync(join(process.cwd(), file), 'utf8');
+      for (const match of source.matchAll(/className="([^"]+)"/g)) {
+        for (const cls of match[1]!.split(/\s+/)) if (cls && !cls.includes('$') && !cls.includes('{')) used.add(cls);
+      }
+    }
+    for (const cls of used) expect(css, `missing CSS rule for .${cls}`).toContain(`.${cls}`);
+  });
+
+  it('B2: non-empty opportunity list refresh failure keeps loaded rows, shows closable error; retry success updates list', async () => {
+    let mode: 'ok' | 'fail' = 'ok';
+    let listCalls = 0;
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') {
+        listCalls += 1;
+        if (mode === 'fail') return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }, 503);
+        if (listCalls === 1) return json({ items: [LIST_A], page: { hasMore: false } });
+        return json({ items: [{ ...LIST_B, title: '刷新后机会' }], page: { hasMore: false } });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    mode = 'fail';
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByTestId('crm-opportunities-error');
+    expect(screen.getByText('智慧城市一期')).toBeTruthy();
+    expect(screen.queryByText('还没有机会')).toBeNull();
+    expect(screen.getByTestId('crm-opportunities-error').textContent).toContain('机会读取失败：');
+    expect(screen.getByTestId('crm-opportunities-error').textContent?.match(/机会读取失败：/g)).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('crm-opportunities-error-close'));
+    expect(screen.queryByTestId('crm-opportunities-error')).toBeNull();
+    expect(screen.getByText('智慧城市一期')).toBeTruthy();
+    mode = 'ok';
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('刷新后机会');
+    expect(screen.queryByTestId('crm-opportunities-error')).toBeNull();
+  });
+
+  it('B2: opportunity detail + timeline refresh failure keeps previous detail/events; closable errors; retry success updates both', async () => {
+    let fail = false;
+    let timelineCalls = 0;
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') {
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'detail down' } }, 503);
+        if (timelineCalls >= 2) return json({ ...DETAIL_ACTIVE, title: '刷新后机会详情', allowedNextStages: ['bidding'] });
+        return json(DETAIL_ACTIVE);
+      }
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') {
+        timelineCalls += 1;
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'timeline down' } }, 503);
+        if (timelineCalls >= 2) return json([{ id: 'audit-new', kind: 'stage_changed', occurredAt: '2026-12-25T10:00:00+08:00', title: '新时间线事件', edited: false, visibility: 'team', payload: { from: 'following', to: 'bidding', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' } }]);
+        return json(TIMELINE_EVENTS);
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    fireEvent.click(screen.getByText('智慧城市一期'));
+    await screen.findByTestId('opp-header');
+    await screen.findByText('商机归档');
+    fail = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByTestId('opp-detail-error-card');
+    await screen.findByTestId('opp-timeline-error');
+    expect(screen.getByTestId('opp-header').textContent).toContain('智慧城市一期');
+    expect(screen.getByText('商机归档')).toBeTruthy();
+    expect(screen.queryByTestId('opp-timeline-empty')).toBeNull();
+    expect(screen.getByTestId('opp-detail-error-card').textContent?.match(/机会读取失败：/g)).toHaveLength(1);
+    expect(screen.getByTestId('opp-timeline-error').textContent?.match(/时间线读取失败：/g)).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('opp-detail-error-close'));
+    expect(screen.queryByTestId('opp-detail-error-card')).toBeNull();
+    // timeline retry while old events are loaded: failure keeps old content; success replaces with server list.
+    fail = false;
+    fireEvent.click(within(screen.getByTestId('opp-timeline-error')).getByRole('button', { name: '重试' }));
+    await screen.findByText('新时间线事件');
+    expect(screen.queryByTestId('opp-timeline-error')).toBeNull();
+    expect(screen.queryByText('商机归档')).toBeNull();
+    expect(screen.getByTestId('opp-header').textContent).toContain('智慧城市一期');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('刷新后机会详情');
+    expect(screen.queryByText('商机归档')).toBeNull();
+    expect(screen.queryByTestId('opp-detail-error-card')).toBeNull();
+    expect(screen.queryByTestId('opp-timeline-error')).toBeNull();
+  });
+
+  it('B2: accounts list/detail/contacts/opportunities refresh failure keeps data and errors closable; refresh issues one contacts/opps GET each', async () => {
+    let fail = false;
+    let updated = false;
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') {
+        if (request.query?.accountId === 'acc_1') {
+          if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'opps down' } }, 503);
+          if (updated) return json({ items: [{ ...LIST_A, title: '刷新后关联机会' }], page: { hasMore: false } });
+          return json({ items: [LIST_A], page: { hasMore: false } });
+        }
+        return json({ items: [LIST_A], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/accounts' && request.method === 'GET') {
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'accounts down' } }, 503);
+        return json({ items: [{ id: 'acc_1', name: updated ? '刷新后客户' : '某客户有限公司', creditCode: null, creditCodeMissing: true, aliasCount: 1, opportunityCount: 1, revision: 12, updatedAt: '2026-12-24T17:30:00+08:00' }], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/accounts/acc_1' && request.method === 'GET') {
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'account down' } }, 503);
+        return json({ ...ACCOUNT_DETAIL, name: updated ? '刷新后客户' : '某客户有限公司' });
+      }
+      if (request.path === '/v1/accounts/acc_1/contacts' && request.method === 'GET') {
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'contacts down' } }, 503);
+        return json({ items: updated ? [{ ...CONTACT_1, name: '刷新后联系人' }] : [CONTACT_1], page: { hasMore: false } });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    const nav = await screen.findByTestId('crm-nav');
+    fireEvent.click(within(nav).getByRole('tab', { name: '客户' }));
+    await screen.findByText('某客户有限公司');
+    fail = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByTestId('accounts-error-card');
+    expect(screen.getByText('某客户有限公司')).toBeTruthy();
+    expect(screen.queryByText('还没有客户')).toBeNull();
+    fireEvent.click(screen.getByTestId('accounts-error-close'));
+    expect(screen.queryByTestId('accounts-error-card')).toBeNull();
+    expect(screen.getByText('某客户有限公司')).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByTestId('account-row-acc_1'));
+    await screen.findByTestId('account-detail');
+    await screen.findByText('李四');
+    await screen.findByText('智慧城市一期');
+    const contactGetsBefore = f.transport.filtered('GET', '/v1/accounts/acc_1/contacts').length;
+    const oppGetsBefore = f.transport.filtered('GET', '/v1/opportunities').filter((r) => r.query?.accountId === 'acc_1').length;
+    fail = true;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByTestId('account-error-card');
+    await screen.findByTestId('account-contacts-error');
+    await screen.findByTestId('account-opps-error');
+    expect(document.body.textContent).toContain('某客户有限公司');
+    expect(document.body.textContent).toContain('李四');
+    expect(document.body.textContent).toContain('智慧城市一期');
+    expect(screen.queryByTestId('account-contacts-empty')).toBeNull();
+    expect(screen.queryByTestId('account-opps-empty')).toBeNull();
+    expect(f.transport.filtered('GET', '/v1/accounts/acc_1/contacts')).toHaveLength(contactGetsBefore + 1);
+    expect(f.transport.filtered('GET', '/v1/opportunities').filter((r) => r.query?.accountId === 'acc_1')).toHaveLength(oppGetsBefore + 1);
+    fail = false;
+    updated = true;
+    // clear all three closable error cards, old content stays until refresh succeeds
+    for (const button of [...screen.getAllByRole('button', { name: '关闭' })]) fireEvent.click(button);
+    expect(document.body.textContent).toContain('某客户有限公司');
+    expect(screen.queryByTestId('account-error-card')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('刷新后客户');
+    await screen.findByText('刷新后联系人');
+    await screen.findByText('刷新后关联机会');
+  });
+
+  it('B5: accountId=null shows fixed contact prompt with 0 contact requests; capability_unknown shows no P2 nav and 0 P2 requests', async () => {
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A, LIST_B], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_2' && request.method === 'GET') return json({ ...DETAIL_ACTIVE, id: 'opp_2', opportunityId: 'opp_2', title: '未关联机会', primaryTenderId: 'tender_2', tenderId: 'tender_2', accountId: null, account: null, accountName: null, accountMatch: null, creditCodeMissing: false, contacts: [], tenders: [{ id: 'tender_2', title: '未关联机会', isPrimary: true, archiveState: 'active', stage: 'lead', paused: false, revision: 1 }] });
+      if (request.path === '/v1/opportunities/opp_2/timeline' && request.method === 'GET') return json([]);
+      return undefined;
+    });
+    const view = f.renderSurface();
+    await screen.findByText('未关联机会');
+    fireEvent.click(screen.getByText('未关联机会'));
+    await screen.findByTestId('opp-header');
+    expect(screen.getByText('该机会尚未关联客户，暂不能添加联系人')).toBeTruthy();
+    const contacts = screen.getByTestId('opp-contacts');
+    expect(within(contacts).queryByRole('button', { name: /添加联系人|编辑|删除/ })).toBeNull();
+    expect(f.transport.filtered('GET', '/v1/accounts')).toHaveLength(0);
+    expect(f.transport.filtered('GET', '/v1/contacts')).toHaveLength(0);
+    expect(f.transport.requests.filter((r) => r.path.endsWith('/contacts'))).toHaveLength(0);
+    view.unmount();
+    // capability_unknown
+    const unknown = createFixture({ capability: { state: 'capability_unknown', legacy: false, confirmed: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } });
+    baseRoutes(unknown.transport, () => undefined);
+    unknown.renderSurface();
+    await screen.findByText('招标雷达');
+    expect(screen.queryByTestId('crm-nav')).toBeNull();
+    expect(unknown.transport.filtered('GET', '/v1/opportunities')).toHaveLength(0);
+    expect(unknown.transport.filtered('GET', '/v1/accounts')).toHaveLength(0);
   });
 });
 
@@ -795,5 +1144,188 @@ describe('P2 CRM-A UI · old write additive top-level & helpers', () => {
     expect(minimal).not.toHaveProperty('stage');
     expect(applyContactWriteLocal).toBeDefined();
     expect(buildOpportunityTimeline([{ id: 'audit-9', kind: 'mystery', occurredAt: 't', title: 'raw', } as TenderTimelineItem])[0]).toMatchObject({ id: 'audit-9', title: '其他动态' });
+  });
+});
+
+describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => {
+  const detailClient = (over: Record<string, unknown> = {}) => ({
+    getOpportunity: vi.fn(async () => DETAIL_ACTIVE),
+    getOpportunityTimeline: vi.fn(async () => TIMELINE_EVENTS),
+    updateOpportunityStage: vi.fn(async () => WRITE_RESULT),
+    archiveOpportunity: vi.fn(async () => WRITE_RESULT),
+    ...over,
+  }) as unknown as TenderRadarClient;
+
+  it('offline write attempts 0 requests; 400 INVALID_ARGS shows message under input + crm-field-hint', async () => {
+    const update = vi.fn()
+      .mockRejectedValueOnce(new TenderRadarError('VALIDATION_ERROR', '提交的内容不符合要求：stage note invalid'))
+      .mockRejectedValueOnce(new TenderRadarError('INVALID_ARGS' as never, '空 stage 非法'));
+    const client = detailClient({ updateOpportunityStage: update });
+    const base = { client, opportunityId: 'opp_1', offline: false, onBack: vi.fn(), onOpenAccount: vi.fn(), onOpenTender: vi.fn(), onForbidden: vi.fn() };
+    const view = render(<RadarOpportunityDetail {...base} />);
+    await screen.findByTestId('opp-header');
+    fireEvent.click(screen.getByTestId('opp-stage-following'));
+    let dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('阶段目标只按服务端允许项提交');
+    // Offline: confirm is blocked before write gate/transport (0 requests) and shows a local validation hint.
+    view.rerender(<RadarOpportunityDetail {...base} offline />);
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    expect((await within(dialog).findByTestId('opp-modal-error')).textContent).toContain('当前离线，联网后才能提交');
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    view.rerender(<RadarOpportunityDetail {...base} offline={false} />);
+    // 400 VALIDATION_ERROR message shown in persistent card (no auto replay)
+    fireEvent.click(screen.getByTestId('opp-stage-following'));
+    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    let card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('提交的内容不符合要求：stage note invalid');
+    fireEvent.click(within(card).getByTestId('conflict-close'));
+    // raw INVALID_ARGS gate message also surfaces, never silent
+    fireEvent.click(screen.getByTestId('opp-stage-following'));
+    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    card = await screen.findByTestId('radar-conflict-card');
+    expect(card.textContent).toContain('空 stage 非法');
+    expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull();
+  });
+
+  it('offline retry/write buttons are disabled with offline title and issue 0 requests (detail + contacts)', async () => {
+    const update = vi.fn()
+      .mockRejectedValueOnce(new TenderRadarError('SERVICE_UNAVAILABLE', 'down'))
+      .mockResolvedValue(WRITE_RESULT);
+    const client = detailClient({ updateOpportunityStage: update });
+    const base = { client, opportunityId: 'opp_1', offline: false, onBack: vi.fn(), onOpenAccount: vi.fn(), onOpenTender: vi.fn(), onForbidden: vi.fn() };
+    const view = render(<RadarOpportunityDetail {...base} />);
+    await screen.findByTestId('opp-header');
+    fireEvent.click(screen.getByTestId('opp-stage-following'));
+    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    const card = await screen.findByTestId('radar-conflict-card');
+    expect(update).toHaveBeenCalledTimes(1);
+    view.rerender(<RadarOpportunityDetail {...base} offline />);
+    const stageButton = screen.getByTestId('opp-stage-bidding') as HTMLButtonElement;
+    expect(stageButton.disabled).toBe(true);
+    expect(stageButton.getAttribute('title')).toBe('当前离线，联网后才能提交');
+    const retry = within(card).getByTestId('opp-write-retry') as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    expect(retry.getAttribute('title')).toBe('当前离线，联网后才能提交');
+    fireEvent.click(retry);
+    expect(update).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const updateContact = vi.fn()
+      .mockRejectedValueOnce(new TenderRadarError('SERVICE_UNAVAILABLE', 'down'))
+      .mockResolvedValue({ ...CONTACT_1, revision: 15, title: '新职位' });
+    const createContact = vi.fn(async () => ({ ...CONTACT_1, id: 'ct_9' }));
+    const accountClient = {
+      getAccount: vi.fn(async () => ACCOUNT_DETAIL),
+      listAccountContacts: vi.fn(async () => ({ items: [CONTACT_1], page: { hasMore: false } })),
+      listOpportunities: vi.fn(async () => ({ items: [LIST_A], page: { hasMore: false } })),
+      updateContact,
+      createAccountContact: createContact,
+    } as unknown as TenderRadarClient;
+    const accountProps = { client: accountClient, selectedAccountId: 'acc_1', offline: false, onSelectAccount: vi.fn(), onOpenOpportunity: vi.fn(), onForbidden: vi.fn() };
+    const accountView = render(<RadarAccounts {...accountProps} />);
+    await screen.findByTestId('account-detail');
+    fireEvent.click(screen.getByTestId('contact-edit-ct_1'));
+    const editDialog = await screen.findByRole('dialog', { name: '编辑联系人' });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存' }));
+    await screen.findByTestId('radar-conflict-card');
+    expect(updateContact).toHaveBeenCalledTimes(1);
+    accountView.rerender(<RadarAccounts {...accountProps} offline />);
+    const addButton = screen.getByTestId('contact-add-more') as HTMLButtonElement;
+    expect(addButton.disabled).toBe(true);
+    expect(addButton.getAttribute('title')).toBe('当前离线，联网后才能提交');
+    const saveButton = within(editDialog).getByRole('button', { name: '保存' }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    const contactRetry = within(editDialog).getByTestId('contact-write-retry') as HTMLButtonElement;
+    expect(contactRetry.disabled).toBe(true);
+    expect(contactRetry.getAttribute('title')).toBe('当前离线，联网后才能提交');
+    fireEvent.click(contactRetry); fireEvent.click(saveButton);
+    expect(updateContact).toHaveBeenCalledTimes(1);
+    expect(createContact).not.toHaveBeenCalled();
+    accountView.unmount();
+    render(<RadarAccounts {...accountProps} offline />);
+    await screen.findByTestId('account-detail');
+    expect((screen.getByTestId('contact-add-more') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId('contact-add-more').getAttribute('title')).toBe('当前离线，联网后才能提交');
+    fireEvent.click(screen.getByTestId('contact-add-more'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('DELETE /v1/tenders/:id/claim additive response merges top-level Tender fields (claim removed; accountMatch hint surfaces)', async () => {
+    const tender = {
+      id: 'T-1', title: '带认领公告', kind: 'announcement', buyer: '采购人', region: '深圳', category: '直饮水',
+      publishedAt: '2026-12-01T00:00:00+08:00', updatedAt: '2026-12-02T00:00:00+08:00', version: 1,
+      contentVersion: 1, attachmentsVersion: 1, revision: 5, archiveState: 'active', archivedAt: null, archiveReason: null,
+      sources: [], summary: '', hasDetail: false, privacy: 'team', opportunityId: 'opp_1', stage: 'following', paused: false,
+      claim: { userId: 'u1', userName: '张三', claimedAt: '2026-12-24T18:00:00+08:00' },
+    };
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [tender], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...tender, attachments: [], versions: [] });
+      if (request.path === '/v1/tenders/T-1/timeline' && request.method === 'GET') return json([]);
+      if (request.path === '/v1/tenders/T-1/similar' && request.method === 'GET') return json({ items: [], page: { hasMore: false, total: 0 } });
+      if (request.path === '/v1/tenders/T-1/document' && request.method === 'GET') return json({ tenderId: 'T-1', pages: [] });
+      if (request.path === '/v1/tenders/T-1/claim' && request.method === 'DELETE') {
+        return json({
+          released: true, opportunityId: 'opp_1', stage: 'following', paused: false,
+          allowedNextStages: ['bidding'], adminRollbackStages: [], accountId: 'acc_1',
+          accountMatch: 'exact_credit', creditCodeMissing: false,
+          revision: 6, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null,
+        });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    const nav = await screen.findByTestId('crm-nav');
+    fireEvent.click(within(nav).getByRole('tab', { name: '公告' }));
+    await screen.findByText('带认领公告');
+    fireEvent.click(screen.getByText('带认领公告'));
+    await screen.findByTestId('claim-toggle');
+    expect(screen.getByTestId('claim-toggle').textContent).toContain('取消认领');
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    const dialog = await screen.findByRole('dialog', { name: '取消认领' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认取消' }));
+    await waitFor(() => expect(f.transport.filtered('DELETE', '/v1/tenders/T-1/claim')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId('claim-toggle').textContent).toContain('认领并跟进'));
+    const hint = await screen.findByTestId('detail-match-hint');
+    expect(hint.textContent).toContain('客户按统一社会信用代码精确匹配');
+  });
+});
+
+describe('P2 CRM-A UI review blockers · account switch isolation', () => {
+  it('account-changed clears previous account view and ignores late old-account list responses', async () => {
+    let switched = false;
+    let releaseFirst: ((value: TenderRadarTransportResponse<unknown>) => void) | undefined;
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') {
+        if (!switched) {
+          return new Promise<TenderRadarTransportResponse<unknown>>((resolve) => {
+            releaseFirst = () => resolve(json({ items: [{ ...LIST_A, title: 'A账号机会' }], page: { hasMore: false } }));
+          });
+        }
+        return json({ items: [{ ...LIST_B, title: 'B账号机会' }], page: { hasMore: false } });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    await waitFor(() => expect(releaseFirst).toBeTruthy());
+    await act(async () => {
+      switched = true;
+      f.emit('radar-cache-changed', { reason: 'account-changed' });
+    });
+    await screen.findByText('B账号机会');
+    await act(async () => {
+      releaseFirst?.(json({ items: [{ ...LIST_A, title: 'A账号机会' }], page: { hasMore: false } }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText('B账号机会')).toBeTruthy();
+    expect(screen.queryByText('A账号机会')).toBeNull();
   });
 });

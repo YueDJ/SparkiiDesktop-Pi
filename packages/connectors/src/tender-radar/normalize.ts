@@ -902,29 +902,33 @@ export function normalizeOpportunityDetail(raw: unknown): OpportunityDetail {
 export function normalizeOpportunityWriteResult(raw: unknown): OpportunityWriteResult {
   const source = record(raw);
   const opportunityId = text(source.opportunityId) ?? text(source.id) ?? '';
-  const result: Record<string, unknown> = {
-    id: opportunityId,
-    opportunityId,
-    tenderId: text(source.tenderId) ?? '',
-    revision: nonNegativeInt(source.revision) ?? 0,
-    contentVersion: nonNegativeInt(source.contentVersion) ?? 0,
-    attachmentsVersion: nonNegativeInt(source.attachmentsVersion) ?? 0,
-    archiveState: source.archiveState === 'archived' ? 'archived' : 'active',
-    archivedAt: nullableText(source.archivedAt),
-    archiveReason: normalizeOpportunityArchiveReason(source.archiveReason),
-    paused: typeof source.paused === 'boolean' ? source.paused : false,
-    status: typeof source.status === 'string' && source.status ? source.status : 'new',
-    allowedNextStages: normalizeStageList(source.allowedNextStages) ?? [],
-    adminRollbackStages: normalizeStageList(source.adminRollbackStages) ?? [],
-    ownerId: nullableText(source.ownerId),
-    ownerName: nullableText(source.ownerName),
-    accountId: nullableText(source.accountId),
-    accountMatch: normalizeAccountMatch(source.accountMatch),
-    creditCodeMissing: source.creditCodeMissing === true,
-    title: typeof source.title === 'string' ? source.title : '',
-    updatedAt: text(source.updatedAt) ?? '',
-  };
+  const result: Record<string, unknown> = { id: opportunityId, opportunityId };
+  const tenderId = text(source.tenderId);
+  if (tenderId !== undefined) result.tenderId = tenderId;
+  const revision = nonNegativeInt(source.revision);
+  if (revision !== undefined) result.revision = revision;
+  const contentVersion = nonNegativeInt(source.contentVersion);
+  if (contentVersion !== undefined) result.contentVersion = contentVersion;
+  const attachmentsVersion = nonNegativeInt(source.attachmentsVersion);
+  if (attachmentsVersion !== undefined) result.attachmentsVersion = attachmentsVersion;
+  if (source.archiveState === 'active' || source.archiveState === 'archived') result.archiveState = source.archiveState;
+  if (Object.prototype.hasOwnProperty.call(source, 'archivedAt')) result.archivedAt = nullableText(source.archivedAt);
+  if (Object.prototype.hasOwnProperty.call(source, 'archiveReason')) result.archiveReason = normalizeOpportunityArchiveReason(source.archiveReason);
   if (isStage(source.stage)) result.stage = source.stage;
+  if (typeof source.paused === 'boolean') result.paused = source.paused;
+  if (typeof source.status === 'string' && source.status) result.status = source.status;
+  const allowed = normalizeStageList(source.allowedNextStages);
+  if (allowed !== undefined) result.allowedNextStages = allowed;
+  const rollback = normalizeStageList(source.adminRollbackStages);
+  if (rollback !== undefined) result.adminRollbackStages = rollback;
+  if (Object.prototype.hasOwnProperty.call(source, 'ownerId')) result.ownerId = nullableText(source.ownerId);
+  if (Object.prototype.hasOwnProperty.call(source, 'ownerName')) result.ownerName = nullableText(source.ownerName);
+  if (Object.prototype.hasOwnProperty.call(source, 'accountId')) result.accountId = nullableText(source.accountId);
+  if (Object.prototype.hasOwnProperty.call(source, 'accountMatch')) result.accountMatch = normalizeAccountMatch(source.accountMatch);
+  if (typeof source.creditCodeMissing === 'boolean') result.creditCodeMissing = source.creditCodeMissing;
+  if (typeof source.title === 'string') result.title = source.title;
+  const updatedAt = text(source.updatedAt);
+  if (updatedAt !== undefined) result.updatedAt = updatedAt;
   return result as unknown as OpportunityWriteResult;
 }
 
@@ -974,6 +978,11 @@ export function normalizeAccountList(raw: unknown): AccountList {
   return { items, page: { hasMore, ...(cursor ? { cursor } : {}) } };
 }
 
+function rawNullableText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.trim() ? value : null;
+}
+
 export function normalizeContact(raw: unknown): Contact | null {
   const source = record(raw);
   const id = text(source.id);
@@ -983,25 +992,20 @@ export function normalizeContact(raw: unknown): Contact | null {
     id,
     accountId,
     name: typeof source.name === 'string' ? source.name : '',
-    title: nullableText(source.title),
-    phone: nullableText(source.phone),
-    email: nullableText(source.email),
-    wechat: nullableText(source.wechat),
+    title: rawNullableText(source.title),
+    phone: rawNullableText(source.phone),
+    email: rawNullableText(source.email),
+    wechat: rawNullableText(source.wechat),
     isPrimary: source.isPrimary === true,
-    note: nullableText(source.note),
+    note: rawNullableText(source.note),
     revision: nonNegativeInt(source.revision) ?? 0,
     createdAt: text(source.createdAt) ?? '',
     updatedAt: text(source.updatedAt) ?? '',
   };
 }
 
-export function normalizeContactWriteResult(raw: unknown): Contact {
-  const contact = normalizeContact(raw);
-  if (!contact) return normalizeContact({ id: text(record(raw).id) ?? '', accountId: text(record(raw).accountId) ?? '' }) ?? {
-    id: '', accountId: '', name: '', title: null, phone: null, email: null, wechat: null,
-    isPrimary: false, note: null, revision: 0, createdAt: '', updatedAt: '',
-  };
-  return contact;
+export function normalizeContactWriteResult(raw: unknown): Contact | null {
+  return normalizeContact(raw);
 }
 
 export function normalizeContactList(raw: unknown): ContactList {

@@ -150,7 +150,8 @@ describe('P2 CRM-A · opportunity detail bid import additive opportunityId', () 
     const select = screen.getByLabelText('选择要导入的公告');
     fireEvent.change(select, { target: { value: 'tender_2' } });
     await waitFor(() => expect((screen.getByTestId('opp-import-bid') as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByTestId('opp-import-bid'));
+    const importNow = screen.getByTestId('opp-import-bid');
+    fireEvent.click(importNow); fireEvent.click(importNow); fireEvent.click(importNow);
     await waitFor(() => expect(f.bidImportTender).toHaveBeenCalledTimes(1));
     const payload = f.bidImportTender.mock.calls[0]?.[0] as { targetTenderId: string; opportunityId?: string; agentId: string; source: string };
     expect(payload).toMatchObject({ targetTenderId: 'tender_2', opportunityId: 'opp_1', agentId: 'bid-writing', source: 'renderer' });

@@ -46,6 +46,10 @@ function networkCode(code?: string): boolean {
   return code === 'TRANSPORT_ERROR' || code === 'TIMEOUT';
 }
 
+function withPrefix(prefix: string, message: string): string {
+  return message.startsWith(prefix) ? message : `${prefix}${message}`;
+}
+
 function newKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `ct-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -146,6 +150,8 @@ export function RadarAccounts({
   const [refreshNonce, setRefreshNonce] = useState(0);
   const listEpochRef = useRef(0);
   const listLoadingMoreRef = useRef(false);
+  const listLoadedOkRef = useRef(false);
+  const lastQueryKeyRef = useRef<string | null>(null);
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
 
@@ -162,12 +168,18 @@ export function RadarAccounts({
   useEffect(() => {
     if (selectedAccountId !== null) return;
     const epoch = ++listEpochRef.current;
+    const queryChanged = lastQueryKeyRef.current !== queryKey;
+    lastQueryKeyRef.current = queryKey;
+    const hadData = listLoadedOkRef.current && !queryChanged;
     listLoadingMoreRef.current = false;
     setLoadingMore(false);
-    setItems([]);
-    setPage({ hasMore: false });
+    if (queryChanged) {
+      setItems([]);
+      setPage({ hasMore: false });
+      setLoadedOk(false);
+      listLoadedOkRef.current = false;
+    }
     setLoading(true);
-    setLoadedOk(false);
     setListError(null);
     void (async () => {
       try {
@@ -175,12 +187,17 @@ export function RadarAccounts({
         if (epoch !== listEpochRef.current) return;
         setItems(result.items);
         setLoadedOk(true);
+        listLoadedOkRef.current = true;
         setPage(result.page.hasMore === true && result.page.cursor ? { hasMore: true, cursor: result.page.cursor } : { hasMore: false });
       } catch (reason) {
         if (epoch !== listEpochRef.current) return;
         const code = forbiddenReadCodeOf(reason);
-        if (code) { onForbiddenRef.current(code); setItems([]); return; }
-        setItems([]);
+        if (code) { onForbiddenRef.current(code); setItems([]); setLoadedOk(false); listLoadedOkRef.current = false; return; }
+        if (!hadData) {
+          setItems([]);
+          setLoadedOk(false);
+          listLoadedOkRef.current = false;
+        }
         setListError({
           ...(reason instanceof TenderRadarError ? { code: reason.code } : {}),
           message: describeError(reason),
@@ -227,7 +244,6 @@ export function RadarAccounts({
   const [account, setAccount] = useState<AccountObject | null>(null);
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountError, setAccountError] = useState<ErrorInfo | null>(null);
-  const [accountRefreshNonce, setAccountRefreshNonce] = useState(0);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [contactsPage, setContactsPage] = useState<{ hasMore: boolean; cursor?: string }>({ hasMore: false });
   const [contactsLoading, setContactsLoading] = useState(false);
@@ -240,12 +256,15 @@ export function RadarAccounts({
   const [oppsLoadedOk, setOppsLoadedOk] = useState(false);
   const [oppsLoadingMore, setOppsLoadingMore] = useState(false);
   const [oppsError, setOppsError] = useState<ErrorInfo | null>(null);
-  const [oppsRefreshNonce, setOppsRefreshNonce] = useState(0);
   const detailEpochRef = useRef(0);
   const contactsEpochRef = useRef(0);
   const oppsEpochRef = useRef(0);
   const contactsLoadingMoreRef = useRef(false);
   const oppsLoadingMoreRef = useRef(false);
+  const contactsLoadedOkRef = useRef(false);
+  const oppsLoadedOkRef = useRef(false);
+  const contactAttemptedRef = useRef(false);
+  const latestAccountRevisionRef = useRef(0);
   const [contactModal, setContactModal] = useState<PendingContactWrite | null>(null);
   const [contactModalError, setContactModalError] = useState<string | null>(null);
   const [contactCard, setContactCard] = useState<ContactWriteCard | null>(null);
@@ -263,6 +282,8 @@ export function RadarAccounts({
     try {
       const result = await client.getAccount(accountId);
       if (epoch !== detailEpochRef.current) return false;
+      if (opts.auto && result.revision < latestAccountRevisionRef.current) return true;
+      latestAccountRevisionRef.current = Math.max(latestAccountRevisionRef.current, result.revision);
       setAccount(result);
       setAccountError(null);
       return true;
@@ -284,23 +305,28 @@ export function RadarAccounts({
 
   const loadContacts = useCallback(async (accountId: string): Promise<void> => {
     const epoch = ++contactsEpochRef.current;
+    const hadData = contactsLoadedOkRef.current;
     contactsLoadingMoreRef.current = false;
     setContactsLoading(true);
-    setContactsLoadedOk(false);
     setContactsLoadingMore(false);
     setContactsError(null);
-    setContacts([]);
-    setContactsPage({ hasMore: false });
     try {
       const result = await client.listAccountContacts(accountId, { limit: 50 });
       if (epoch !== contactsEpochRef.current) return;
       setContacts(result.items);
       setContactsLoadedOk(true);
+      contactsLoadedOkRef.current = true;
       setContactsPage(result.page.hasMore === true && result.page.cursor ? { hasMore: true, cursor: result.page.cursor } : { hasMore: false });
     } catch (reason) {
       if (epoch !== contactsEpochRef.current) return;
       const code = forbiddenReadCodeOf(reason);
       if (code) { onForbiddenRef.current(code); return; }
+      if (!hadData) {
+        setContacts([]);
+        setContactsLoadedOk(false);
+        contactsLoadedOkRef.current = false;
+        setContactsPage({ hasMore: false });
+      }
       setContactsError({
         ...(reason instanceof TenderRadarError ? { code: reason.code } : {}),
         message: describeError(reason),
@@ -312,24 +338,29 @@ export function RadarAccounts({
 
   const loadOpps = useCallback(async (accountId: string): Promise<void> => {
     const epoch = ++oppsEpochRef.current;
+    const hadData = oppsLoadedOkRef.current;
     oppsLoadingMoreRef.current = false;
     setOppsLoading(true);
-    setOppsLoadedOk(false);
     setOppsLoadingMore(false);
     setOppsError(null);
-    setOpps([]);
-    setOppsPage({ hasMore: false });
     const query: OpportunityListQuery = { accountId, scope: 'all', limit: 20 };
     try {
       const result = await client.listOpportunities(query);
       if (epoch !== oppsEpochRef.current) return;
       setOpps(result.items);
       setOppsLoadedOk(true);
+      oppsLoadedOkRef.current = true;
       setOppsPage(result.page.hasMore === true && result.page.cursor ? { hasMore: true, cursor: result.page.cursor } : { hasMore: false });
     } catch (reason) {
       if (epoch !== oppsEpochRef.current) return;
       const code = forbiddenReadCodeOf(reason);
       if (code) { onForbiddenRef.current(code); return; }
+      if (!hadData) {
+        setOpps([]);
+        setOppsLoadedOk(false);
+        oppsLoadedOkRef.current = false;
+        setOppsPage({ hasMore: false });
+      }
       setOppsError({
         ...(reason instanceof TenderRadarError ? { code: reason.code } : {}),
         message: describeError(reason),
@@ -337,7 +368,14 @@ export function RadarAccounts({
     } finally {
       if (epoch === oppsEpochRef.current) setOppsLoading(false);
     }
-  }, [client, onForbidden]);
+  }, [client]);
+
+  const refreshAccountDetail = useCallback(async () => {
+    if (!selectedAccountId) return;
+    void loadContacts(selectedAccountId);
+    void loadOpps(selectedAccountId);
+    await loadAccount(selectedAccountId);
+  }, [loadAccount, loadContacts, loadOpps, selectedAccountId]);
 
   useEffect(() => {
     if (!selectedAccountId) {
@@ -346,8 +384,12 @@ export function RadarAccounts({
       setOpps([]);
       setAccountError(null);
       setAccountLoading(false);
+      setContactsError(null);
+      setOppsError(null);
       setContactCard(null);
       setFailedContact(null);
+      setContactModal(null);
+      setContactModalError(null);
       return;
     }
     detailEpochRef.current += 1;
@@ -358,9 +400,19 @@ export function RadarAccounts({
     setOpps([]);
     setContactCard(null);
     setFailedContact(null);
+    setContactModal(null);
+    setContactModalError(null);
     setAccountError(null);
     setContactsError(null);
     setOppsError(null);
+    setAccountLoading(false);
+    setContactsLoading(false);
+    setOppsLoading(false);
+    setContactsLoadedOk(false);
+    setOppsLoadedOk(false);
+    contactsLoadedOkRef.current = false;
+    oppsLoadedOkRef.current = false;
+    latestAccountRevisionRef.current = 0;
     autoAccountRefreshRef.current = false;
     void (async () => {
       const ok = await loadAccount(selectedAccountId);
@@ -368,12 +420,7 @@ export function RadarAccounts({
       void loadContacts(selectedAccountId);
       void loadOpps(selectedAccountId);
     })();
-  }, [selectedAccountId, accountRefreshNonce]);
-
-  useEffect(() => {
-    if (!selectedAccountId || oppsRefreshNonce === 0) return;
-    void loadOpps(selectedAccountId);
-  }, [oppsRefreshNonce]);
+  }, [selectedAccountId, client, loadAccount, loadContacts, loadOpps]);
 
   const loadMoreContacts = async () => {
     if (!selectedAccountId || contactsLoadingMoreRef.current || contactsLoading || !contactsPage.hasMore || !contactsPage.cursor) return;
@@ -439,6 +486,7 @@ export function RadarAccounts({
     if (!account) return;
     const preserved = failedContact?.mode === 'create' ? failedContact.form : lastContactDraft;
     setContactModalError(null);
+    contactAttemptedRef.current = false;
     setContactModal({
       mode: 'create',
       form: preserved ? { ...preserved } : { ...EMPTY_FORM },
@@ -453,6 +501,7 @@ export function RadarAccounts({
     const preserved = failedContact?.mode === 'update' && failedContact.contactId === contact.id
       ? failedContact.form : contactDraftOf(contact);
     setContactModalError(null);
+    contactAttemptedRef.current = false;
     setContactModal({
       mode: 'update',
       contactId: contact.id,
@@ -478,6 +527,7 @@ export function RadarAccounts({
       setContactCard(null);
       setFailedContact(null);
       setLastContactDraft(null);
+      contactAttemptedRef.current = false;
       onNotice?.('联系人已保存');
     } catch (reason) {
       if (!mountedRef.current) return;
@@ -486,57 +536,71 @@ export function RadarAccounts({
       const message = describeError(reason);
       const accountCurrent = err?.accountCurrent as Record<string, unknown> | undefined;
       const contactCurrent = err?.contactCurrent as Record<string, unknown> | undefined;
-      if (accountCurrent) setAccount((current) => mergeAccountCurrent(current, accountCurrent));
+      if (accountCurrent) {
+        const currentRevision = typeof accountCurrent.revision === 'number' && Number.isSafeInteger(accountCurrent.revision) ? accountCurrent.revision : 0;
+        latestAccountRevisionRef.current = Math.max(latestAccountRevisionRef.current, currentRevision);
+        setAccount((current) => mergeAccountCurrent(current, accountCurrent));
+      }
       if (contactCurrent) setContacts((current) => mergeContactCurrent(current, contactCurrent));
       const retryable = code === 'TRANSPORT_ERROR' || code === 'TIMEOUT' || code === 'SERVICE_UNAVAILABLE' || code === 'INTERNAL_ERROR' || !err;
+      const revisionOf = (value: Record<string, unknown> | undefined): number | undefined => (
+        typeof value?.revision === 'number' && Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : undefined
+      );
+      const keepForm = (): void => {
+        setContactModal(pending);
+        if (pending.mode === 'create') setLastContactDraft(pending.form);
+      };
       if (code === 'REVISION_CONFLICT' || code === 'PRECONDITION_REQUIRED') {
         const summary = accountCurrent
           ? `最新版本 r${String(accountCurrent.revision ?? '')} · 客户 ${String(accountCurrent.name ?? '')}`
           : contactCurrent
             ? `最新版本 r${String(contactCurrent.revision ?? '')} · 联系人 ${String(contactCurrent.name ?? '')}`
             : undefined;
+        const nextRevision = pending.mode === 'create' ? revisionOf(accountCurrent) : revisionOf(contactCurrent);
+        const nextPending: PendingContactWrite = {
+          ...pending,
+          ...(nextRevision !== undefined ? { expectedRevision: nextRevision } : {}),
+          ...(pending.mode === 'create' && nextRevision !== undefined ? { expectedAccountRevision: nextRevision } : {}),
+          idempotencyKey: newKey(),
+        };
+        setContactModal(nextPending);
+        setFailedContact(nextPending);
+        if (pending.mode === 'create') setLastContactDraft(pending.form);
         setContactCard({
           code, title: '联系人保存失败',
           ...(summary ? { detail: summary } : {}),
-          body: '请求没有提交，表单已保留。',
+          body: '请求没有提交，表单已保留；请确认最新版本后重试。',
           retryable: true,
         });
-        setFailedContact(pending);
-        if (pending.mode === 'create') setLastContactDraft(pending.form);
-        setContactModal(null);
         if (accountCurrent && !autoAccountRefreshRef.current) {
           autoAccountRefreshRef.current = true;
           const accountId = selectedAccountId;
           void loadAccount(accountId, { auto: true });
         }
       } else if (code === 'FORBIDDEN' || code === 'ACCESS_DISABLED') {
+        keepForm();
+        setFailedContact(null);
         setContactCard({
           code, title: '联系人保存失败',
           body: message && message !== 'FORBIDDEN' ? message : '当前账号没有操作团队商机的权限，请联系管理员或切换账号。',
         });
-        setFailedContact(null);
-        if (pending.mode === 'create') setLastContactDraft(pending.form);
-        setContactModal(null);
       } else if (code === 'ACCOUNT_CONFLICT') {
+        keepForm();
+        setFailedContact(null);
         const readable = /contact/i.test(message) ? '该客户仍有关联联系人' : '客户名称/信用代码/别名已被占用';
         setContactCard({ code, title: '客户保存失败', body: readable });
-        setFailedContact(null);
-        setContactModal(null);
       } else if (code === 'VALIDATION_ERROR') {
-        setContactCard({ code, title: '联系人保存失败', body: message });
+        keepForm();
         setFailedContact(null);
-        if (pending.mode === 'create') setLastContactDraft(pending.form);
-        setContactModal(null);
+        setContactCard({ code, title: '联系人保存失败', body: withPrefix('联系人保存失败：', message) });
       } else if (retryable) {
-        setContactCard({ code, title: '联系人保存失败', body: `联系人保存失败：${message}`, retryable: true });
+        keepForm();
         setFailedContact(pending);
-        if (pending.mode === 'create') setLastContactDraft(pending.form);
-        setContactModal(null);
+        setContactCard({ code, title: '联系人保存失败', body: withPrefix('联系人保存失败：', message), retryable: true });
       } else {
-        setContactCard({ code, title: '联系人保存失败', body: `联系人保存失败：${message}` });
+        keepForm();
         setFailedContact(null);
-        if (pending.mode === 'create') setLastContactDraft(pending.form);
-        setContactModal(null);
+        setContactCard({ code, title: '联系人保存失败', body: withPrefix('联系人保存失败：', message) });
       }
     }
   };
@@ -546,12 +610,13 @@ export function RadarAccounts({
   const confirmContact = () => {
     const pending = contactModal;
     if (!pending) return;
-    if (offline) { setContactModalError('当前离线，联网后才能提交'); return; }
+    if (offline) { setContactModalError('当前离线，联网后才能提交'); setContactCard({ code: 'OFFLINE', title: '当前离线，联网后才能提交', body: '当前离线，联网后才能提交' }); return; }
     const invalid = validateContactForm(pending.form);
     if (invalid) { setContactModalError(invalid); return; }
     const key = contactGateKey(pending);
     if (!contactGateRef.current.tryAcquire(key)) return;
-    setContactModal(null);
+    contactAttemptedRef.current = true;
+    setContactCard(null);
     setContactModalError(null);
     setContactBusy(true);
     void executeContactWrite(pending).finally(() => {
@@ -563,14 +628,37 @@ export function RadarAccounts({
   const retryContact = () => {
     const pending = failedContact;
     if (!pending) return;
+    if (offline) {
+      setContactCard({ code: 'OFFLINE', title: '当前离线，联网后才能提交', body: '当前离线，联网后才能提交' });
+      return;
+    }
     const key = contactGateKey(pending);
     if (!contactGateRef.current.tryAcquire(key)) return;
+    contactAttemptedRef.current = true;
     setContactCard(null);
     setContactBusy(true);
     void executeContactWrite(pending).finally(() => {
       contactGateRef.current.release(key);
       if (mountedRef.current) setContactBusy(false);
     });
+  };
+
+  const patchContactForm = (updater: (form: ContactForm) => ContactForm): void => {
+    setContactModal((current) => {
+      if (!current) return current;
+      const changed = contactAttemptedRef.current;
+      return {
+        ...current,
+        form: updater(current.form),
+        ...(changed ? { idempotencyKey: newKey() } : {}),
+      };
+    });
+    if (contactAttemptedRef.current) {
+      contactAttemptedRef.current = false;
+      setContactCard(null);
+      setFailedContact(null);
+    }
+    setContactModalError(null);
   };
 
   /* ------------------------------ render ------------------------------ */
@@ -592,10 +680,10 @@ export function RadarAccounts({
             <button type="button" className="btn small ghost" onClick={() => onSelectAccount(null)}>关闭</button>
           </>} />
           : offlineEmpty
-            ? <DecisionCard tone="error" testId="account-offline" title="当前离线，暂时无法读取平台数据" actions={<button type="button" className="btn small" onClick={() => setAccountRefreshNonce((value) => value + 1)}>重试</button>} />
-            : <DecisionCard tone="error" testId="account-error-card" title="客户读取失败" detail={`客户读取失败：${accountError?.message ?? ''}`}
+            ? <DecisionCard tone="error" testId="account-offline" title="当前离线，暂时无法读取平台数据" actions={<><button type="button" className="btn small" onClick={() => void refreshAccountDetail()}>重试</button><button type="button" className="btn small ghost" onClick={() => onSelectAccount(null)}>关闭</button></>} />
+            : <DecisionCard tone="error" testId="account-error-card" title="客户读取失败" detail={withPrefix('客户读取失败：', accountError?.message ?? '')}
               actions={<>
-                <button type="button" className="btn small" onClick={() => setAccountRefreshNonce((value) => value + 1)}>重试</button>
+                <button type="button" className="btn small" onClick={() => void refreshAccountDetail()}>重试</button>
                 <button type="button" className="btn small ghost" onClick={() => onSelectAccount(null)}>关闭</button>
               </>} />}
       </div>;
@@ -603,19 +691,19 @@ export function RadarAccounts({
     const creditMissing = creditCodeMissingMarker(account.creditCodeMissing);
     return <div className="crm-accounts" data-testid="crm-accounts">
       <button type="button" className="back-btn" onClick={() => onSelectAccount(null)}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
-      {accountError ? <DecisionCard tone="error" testId="account-error-card" title="客户读取失败" detail={`客户读取失败：${accountError.message}`}
+      {accountError ? <DecisionCard tone="error" testId="account-error-card" title="客户读取失败" detail={withPrefix('客户读取失败：', accountError.message)}
         actions={<>
-          <button type="button" className="btn small" onClick={() => setAccountRefreshNonce((value) => value + 1)}>重试</button>
+          <button type="button" className="btn small" onClick={() => void refreshAccountDetail()}>重试</button>
           <button type="button" className="btn small ghost" onClick={() => setAccountError(null)}>关闭</button>
         </>} /> : null}
-      {contactCard ? <div role="alert" className="radar-conflict-slot">
+      {contactCard && !contactModal ? <div role="alert" className="radar-conflict-slot">
         <DecisionCard
           tone="error"
           testId="radar-conflict-card"
           title={contactCard.title}
           detail={[contactCard.detail, contactCard.body].filter(Boolean).join(' · ') || undefined}
           actions={<>
-            {contactCard.retryable ? <button type="button" className="btn small primary" data-testid="contact-write-retry" onClick={retryContact}>重试</button> : null}
+            {contactCard.retryable ? <button type="button" className="btn small primary" data-testid="contact-write-retry" disabled={offline} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={retryContact}>重试</button> : null}
             <button type="button" className="btn small" data-testid="conflict-close" onClick={() => { setContactCard(null); setFailedContact(null); }}>关闭</button>
           </>}
         />
@@ -629,7 +717,7 @@ export function RadarAccounts({
             <p className="muted">创建于 {formatWhen(account.createdAt) || account.createdAt} · 更新于 {formatWhen(account.updatedAt) || account.updatedAt}</p>
           </div>
           <div className="heading-actions">
-            <button type="button" className="btn" aria-label="刷新" onClick={() => { setAccountRefreshNonce((value) => value + 1); if (selectedAccountId) void loadContacts(selectedAccountId); }} disabled={accountLoading}>刷新</button>
+            <button type="button" className="btn" aria-label="刷新" onClick={() => void refreshAccountDetail()} disabled={accountLoading}>刷新</button>
           </div>
         </div>
         <div className="account-aliases" data-testid="account-aliases">
@@ -643,7 +731,7 @@ export function RadarAccounts({
 
       <section className="account-contacts" data-testid="account-contacts">
         <h3>联系人</h3>
-        {contactsError ? <DecisionCard tone="error" testId="account-contacts-error" title="联系人读取失败" detail={`联系人读取失败：${contactsError.message}`}
+        {contactsError ? <DecisionCard tone="error" testId="account-contacts-error" title="联系人读取失败" detail={withPrefix('联系人读取失败：', contactsError.message)}
           actions={<>
             <button type="button" className="btn small" onClick={() => { if (selectedAccountId) void loadContacts(selectedAccountId); }}>重试</button>
             <button type="button" className="btn small ghost" onClick={() => setContactsError(null)}>关闭</button>
@@ -676,9 +764,9 @@ export function RadarAccounts({
       <section className="account-opportunities" data-testid="account-opportunities">
         <h3>关联机会</h3>
         {oppsLoading ? <StatusSlot testId="account-opps-loading" tone="info" text="正在加载关联机会…" /> : null}
-        {oppsError ? <DecisionCard tone="error" testId="account-opps-error" title="机会读取失败" detail={`机会读取失败：${oppsError.message}`}
+        {oppsError ? <DecisionCard tone="error" testId="account-opps-error" title="机会读取失败" detail={withPrefix('机会读取失败：', oppsError.message)}
           actions={<>
-            <button type="button" className="btn small" onClick={() => setOppsRefreshNonce((value) => value + 1)}>重试</button>
+            <button type="button" className="btn small" onClick={() => { if (selectedAccountId) void loadOpps(selectedAccountId); }}>重试</button>
             <button type="button" className="btn small ghost" onClick={() => setOppsError(null)}>关闭</button>
           </>} /> : null}
         {oppsLoadedOk && !oppsLoading && !oppsError && opps.length === 0 ? <p data-testid="account-opps-empty">这个客户还没有关联机会</p> : null}
@@ -709,18 +797,27 @@ export function RadarAccounts({
       {contactModal ? <ConfirmModal
         title={contactModal.mode === 'create' ? '添加联系人' : '编辑联系人'}
         confirmLabel="保存"
-        busy={contactBusy}
-        onClose={() => { setContactModal(null); setContactModalError(null); }}
+        busy={contactBusy || offline}
+        onClose={() => { setContactModal(null); setContactModalError(null); setContactCard(null); setFailedContact(null); contactAttemptedRef.current = false; }}
         onConfirm={confirmContact}
       >
+        {contactCard ? <DecisionCard
+          tone="error" testId="radar-conflict-card" title={contactCard.title}
+          detail={[contactCard.detail, contactCard.body].filter(Boolean).join(' · ') || undefined}
+          actions={<>
+            {contactCard.retryable ? <button type="button" className="btn small primary" data-testid="contact-write-retry" disabled={offline} title={offline ? '当前离线，联网后才能提交' : undefined} onClick={retryContact}>重试</button> : null}
+            <button type="button" className="btn small" data-testid="conflict-close" onClick={() => { setContactCard(null); setFailedContact(null); }}>关闭</button>
+          </>}
+        /> : null}
+        <p className="crm-field-hint">姓名必填（trim 后 1–128 字）；职位≤128、电话≤64、邮箱≤256、微信≤128、备注≤1024 字。失败时不会清空已填内容。</p>
         <div className="form-grid contact-form">
-          <div className="field full"><label htmlFor="contact-name">姓名</label><input id="contact-name" value={contactModal.form.name} onChange={(event) => { setContactModalError(null); setContactModal((current) => current ? { ...current, form: { ...current.form, name: event.target.value } } : current); }} /></div>
-          <div className="field"><label htmlFor="contact-title">职位</label><input id="contact-title" value={contactModal.form.title} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, title: event.target.value } } : current)} /></div>
-          <div className="field"><label htmlFor="contact-phone">电话</label><input id="contact-phone" value={contactModal.form.phone} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, phone: event.target.value } } : current)} /></div>
-          <div className="field"><label htmlFor="contact-email">邮箱</label><input id="contact-email" value={contactModal.form.email} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, email: event.target.value } } : current)} /></div>
-          <div className="field"><label htmlFor="contact-wechat">微信</label><input id="contact-wechat" value={contactModal.form.wechat} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, wechat: event.target.value } } : current)} /></div>
-          <div className="field full"><label htmlFor="contact-note">备注</label><textarea id="contact-note" rows={2} value={contactModal.form.note} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, note: event.target.value } } : current)} /></div>
-          <div className="field full"><label className="check-label"><input type="checkbox" checked={contactModal.form.isPrimary} onChange={(event) => setContactModal((current) => current ? { ...current, form: { ...current.form, isPrimary: event.target.checked } } : current)} />主要联系人</label></div>
+          <div className="field full"><label htmlFor="contact-name">姓名</label><input id="contact-name" value={contactModal.form.name} onChange={(event) => patchContactForm((form) => ({ ...form, name: event.target.value }))} /></div>
+          <div className="field"><label htmlFor="contact-title">职位</label><input id="contact-title" value={contactModal.form.title} onChange={(event) => patchContactForm((form) => ({ ...form, title: event.target.value }))} /></div>
+          <div className="field"><label htmlFor="contact-phone">电话</label><input id="contact-phone" value={contactModal.form.phone} onChange={(event) => patchContactForm((form) => ({ ...form, phone: event.target.value }))} /></div>
+          <div className="field"><label htmlFor="contact-email">邮箱</label><input id="contact-email" value={contactModal.form.email} onChange={(event) => patchContactForm((form) => ({ ...form, email: event.target.value }))} /></div>
+          <div className="field"><label htmlFor="contact-wechat">微信</label><input id="contact-wechat" value={contactModal.form.wechat} onChange={(event) => patchContactForm((form) => ({ ...form, wechat: event.target.value }))} /></div>
+          <div className="field full"><label htmlFor="contact-note">备注</label><textarea id="contact-note" rows={2} value={contactModal.form.note} onChange={(event) => patchContactForm((form) => ({ ...form, note: event.target.value }))} /></div>
+          <div className="field full"><label className="check-label"><input type="checkbox" checked={contactModal.form.isPrimary} onChange={(event) => patchContactForm((form) => ({ ...form, isPrimary: event.target.checked }))} />主要联系人</label></div>
         </div>
         {contactModalError ? <DecisionCard tone="error" testId="contact-form-error" title={contactModalError} actions={<button type="button" className="btn small ghost" onClick={() => setContactModalError(null)}>关闭</button>} /> : null}
       </ConfirmModal> : null}
@@ -728,7 +825,7 @@ export function RadarAccounts({
   }
 
   const searchActive = query.trim() !== '';
-  const showOfflineEmpty = Boolean(listError && items.length === 0 && networkCode(listError.code));
+  const showOfflineEmpty = Boolean(items.length === 0 && ((listError && networkCode(listError.code)) || (!listError && loadedOk === false && loading === false && offline)));
   const filtered = items.length === 0;
   return <div className="crm-accounts" data-testid="crm-accounts">
     <div className="radar-heading"><div><h1>客户</h1></div><div className="heading-actions">
@@ -745,7 +842,7 @@ export function RadarAccounts({
             tone="error"
             testId="accounts-error-card"
             title={listError.code === 'VALIDATION_ERROR' ? '客户查询参数无效' : '客户读取失败'}
-            detail={listError.code === 'VALIDATION_ERROR' ? listError.message : `客户读取失败：${listError.message}`}
+            detail={listError.code === 'VALIDATION_ERROR' ? listError.message : withPrefix('客户读取失败：', listError.message)}
             actions={<>
               {listError.code !== 'VALIDATION_ERROR' ? <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button> : null}
               <button type="button" className="btn small ghost" data-testid="accounts-error-close" onClick={() => setListError(null)}>关闭</button>

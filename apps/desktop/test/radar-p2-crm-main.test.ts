@@ -7,7 +7,7 @@ import { TENDER_RADAR_SERVICE, type TenderRadarTransportRequest } from '@sparkii
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentDataService, AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { ExternalServiceHub } from '../electron/main/external-service.js';
-import { registerTenderRadarExternalService } from '../electron/main/external-service-registration.js';
+import { registerTenderRadarExternalService, tenderRadarRendererAction } from '../electron/main/external-service-registration.js';
 import { RadarCapabilityProbe, type RadarCapabilitySnapshot } from '../electron/main/radar-capability-probe.js';
 import { RadarLifecycleService } from '../electron/main/radar-lifecycle-service.js';
 import { extractOpportunityId, P2_WRITE_ACTIONS, finalizeOpportunityWrite } from '../electron/main/radar-opportunity-write.js';
@@ -81,7 +81,7 @@ function fakeProbe(snapshot: Partial<RadarCapabilitySnapshot>): RadarCapabilityP
 }
 
 interface Recorded { method: string; path: string; query?: Record<string, unknown>; headers: Record<string, string>; body?: unknown; idem?: string }
-function fixture(options: { fetch: (req: Recorded, init: RequestInit) => Response | Promise<Response>; snapshot?: Partial<RadarCapabilitySnapshot> }) {
+function fixture(options: { fetch: (req: Recorded, init: RequestInit) => Response | Promise<Response>; snapshot?: Partial<RadarCapabilitySnapshot>; onReadForbidden?: (input: unknown) => void | Promise<void>; onRadarReadForbidden?: (code: 'FORBIDDEN' | 'ACCESS_DISABLED', accountKey: string | undefined) => void | Promise<void> }) {
   const base = tempDir('radar-p2-crm-main-');
   const resolution: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' };
   const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
@@ -125,7 +125,8 @@ function fixture(options: { fetch: (req: Recorded, init: RequestInit) => Respons
     radarLifecycle: () => lifecycle,
     radarAccount: () => resolution,
     log: (level, msg, ctx) => { logs.push({ level, msg, ...(ctx ? { ctx } : {}) }); },
-    onReadForbidden: async () => undefined,
+    onReadForbidden: options.onReadForbidden ?? (async () => undefined),
+    ...(options.onRadarReadForbidden ? { onRadarReadForbidden: options.onRadarReadForbidden } : {}),
   });
   registerTenderRadarExternalService(hub, runtime);
   runtime.externalServices = hub;
@@ -449,17 +450,121 @@ describe('P2 CRM-A main · write backfill/conflict/delete/cache boundaries', () 
     }
   });
 
-  it('crm:false renders zero P2 requests (main does not gate) and no CRM SQLite tables/schema changes; read 403 enters forbidden hook', async () => {
-    const forbidden = vi.fn(async () => undefined);
-    const f = fixture({ fetch: () => json({ error: { code: 'FORBIDDEN', message: '无权限' } }, 403) });
-    // Replace hub? Instead use a fresh fixture with hook spy: just call GET through hub; hook called in real runtime via onReadForbidden; ours no-op but verify response code.
+  it('read 403 on /v1/opportunities enters the shared forbidden hook (and no CRM SQLite tables/schema changes)', async () => {
+    const onRadarReadForbidden = vi.fn(async () => undefined);
+    const onReadForbidden = vi.fn(async () => undefined);
+    const f = fixture({
+      fetch: () => json({ error: { code: 'FORBIDDEN', message: '无权限' } }, 403),
+      onRadarReadForbidden,
+      onReadForbidden,
+    });
     const result = await f.request(undefined, { method: 'GET', path: '/v1/opportunities/opp_1' });
     expect(result).toMatchObject({ ok: false, error: { code: 'FORBIDDEN', status: 403 } });
+    expect(onRadarReadForbidden).toHaveBeenCalledWith('FORBIDDEN', 'user-A');
+    expect(onReadForbidden).toHaveBeenCalledWith(expect.objectContaining({ serviceId: TENDER_RADAR_SERVICE, status: 403, code: 'FORBIDDEN' }));
     const tables = f.lifecycle.database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
     expect(tables.some((table) => /radar_(opportunity|account|contact)/.test(table.name))).toBe(false);
     const version = f.lifecycle.database.prepare("SELECT value FROM radar_meta WHERE key = 'schema_version'").get() as { value: string };
     expect(Number(version.value)).toBeGreaterThan(0);
-    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it('DELETE claim additive legacy response is merged into cache additive fields and passed through', async () => {
+    const f = fixture({
+      fetch: () => json({
+        released: true, opportunityId: 'opp_1', stage: 'following', paused: true,
+        allowedNextStages: ['bidding'], adminRollbackStages: [], accountId: 'acc_1',
+        accountMatch: 'exact_credit', creditCodeMissing: false,
+        revision: 6, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+      }),
+    });
+    f.lifecycle.upsertTenderFromDetail('user-A', baseTender({ revision: 5 }));
+    const releaseBody = {
+      released: true, opportunityId: 'opp_1', stage: 'following', paused: true,
+      allowedNextStages: ['bidding'], adminRollbackStages: [], accountId: 'acc_1',
+      accountMatch: 'exact_credit', creditCodeMissing: false,
+      revision: 6, contentVersion: 2, attachmentsVersion: 3, archiveState: 'active', archivedAt: null, archiveReason: null,
+    };
+    const transport = vi.fn(async () => ({ ok: true as const, status: 200, headers: {}, data: releaseBody, requestId: 'release-req' }));
+    const renderer = tenderRadarRendererAction(f.runtime);
+    const result = await renderer({
+      owner: 'session:session-1', action: 'tender.release',
+      request: { method: 'DELETE', path: '/v1/tenders/T-1/claim', headers: { 'If-Match': 'W/"5"' }, idempotencyKey: 'release-key' },
+      transport: transport as never,
+      validateTarget: async () => ({ ok: true }),
+      confirm: async () => true,
+    });
+    expect(result.ok).toBe(true);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const row = f.lifecycle.getTender('user-A', 'T-1')!;
+    expect(row.revision).toBe(6);
+    expect(row.payload).toMatchObject({
+      opportunityId: 'opp_1', stage: 'following', paused: true, allowedNextStages: ['bidding'],
+      adminRollbackStages: [], accountId: 'acc_1', accountMatch: 'exact_credit', creditCodeMissing: false,
+    });
+    expect((row.payload as Record<string, unknown>).claim).toBeUndefined();
+  });
+
+  it('428 PRECONDITION_REQUIRED with opportunity current merges current then auto-refreshes tender detail once (200) with no If-None-Match and no write replay', async () => {
+    const f = fixture({
+      fetch: (req) => {
+        if (req.method === 'GET' && req.path === '/v1/tenders/T-1') {
+          return json(baseTender({ revision: 503, title: '详情刷新标题', archiveState: 'archived', archiveReason: 'manual', archivedAt: '2026-12-24T21:00:00+08:00', updatedAt: '2026-12-24T21:00:00+08:00' }));
+        }
+        return json({ error: { code: 'PRECONDITION_REQUIRED', message: '缺少 If-Match 请求头', current: OPPORTUNITY_CURRENT } }, 428);
+      },
+    });
+    f.lifecycle.upsertTenderFromDetail('user-A', baseTender({ revision: 501, title: '旧标题' }));
+    const result = await f.request('opportunity.stage', {
+      method: 'PUT', path: '/v1/opportunities/opp_1/stage', json: { stage: 'following' },
+      headers: { 'If-Match': 'W/"501"' },
+    }, 'precondition-key');
+    expect(result).toMatchObject({ ok: false, error: { code: 'PRECONDITION_REQUIRED', status: 428 } });
+    expect(f.calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+    const gets = f.calls.filter((call) => call.method === 'GET' && call.path === '/v1/tenders/T-1');
+    expect(gets).toHaveLength(1);
+    expect(gets[0]?.headers['if-none-match']).toBeUndefined();
+    const row = f.lifecycle.getTender('user-A', 'T-1')!;
+    expect(row).toMatchObject({ revision: 503, detailRevision: 503, title: '详情刷新标题', archiveState: 'archived', archiveReason: 'manual' });
+  });
+
+  it('TENDER_DELETED with no existing cache row never inserts a row/tombstone/broadcast and leaves the error readable (with/without current)', async () => {
+    for (const withCurrent of [false, true]) {
+      const f = fixture({
+        fetch: () => json(withCurrent
+          ? { error: { code: 'TENDER_DELETED', message: '商机已删除', current: { ...OPPORTUNITY_CURRENT, tenderId: 'T-missing', id: 'opp-missing', opportunityId: 'opp-missing' } } }
+          : { error: { code: 'TENDER_DELETED', message: '商机已删除' } }, 409),
+      });
+      const events: unknown[] = [];
+      f.lifecycle.onCacheChanged((event) => events.push(event));
+      const result = await f.request('opportunity.stage', {
+        method: 'PUT', path: '/v1/opportunities/opp-missing/stage', json: { stage: 'following' },
+        headers: { 'If-Match': 'W/"1"' },
+      }, 'missing-key');
+      expect(result).toMatchObject({ ok: false, error: { code: 'TENDER_DELETED' } });
+      expect(f.calls).toHaveLength(1);
+      expect(f.lifecycle.listTenders('user-A')).toEqual([]);
+      expect(f.lifecycle.listRemoved('user-A')).toEqual([]);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it('contact update 409 passes contactCurrent shape through without PII or cache changes', async () => {
+    const f = fixture({
+      snapshot: { enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false, crm: true } },
+      fetch: () => json({ error: { code: 'REVISION_CONFLICT', message: '资源已被更新', current: { id: 'ct_1', accountId: 'acc_1', name: '李四', revision: 14, updatedAt: '2026-12-24T20:00:00+08:00', phone: '13800000000' } } }, 409),
+    });
+    f.lifecycle.upsertTenderFromDetail('user-A', baseTender({ revision: 5 }));
+    const before = JSON.stringify(f.lifecycle.getTender('user-A', 'T-1'));
+    const result = await f.request('contact.update', {
+      method: 'PATCH', path: '/v1/contacts/ct_1', json: { title: '新职位' },
+      headers: { 'If-Match': 'W/"13"' },
+    }, 'contact-conflict-key');
+    expect(result).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT', status: 409 } });
+    const error = (result as { error: { contactCurrent?: Record<string, unknown> } }).error;
+    expect(error.contactCurrent).toEqual({ id: 'ct_1', accountId: 'acc_1', name: '李四', revision: 14, updatedAt: '2026-12-24T20:00:00+08:00' });
+    expect(JSON.stringify(result)).not.toContain('13800000000');
+    expect(JSON.stringify(f.lifecycle.getTender('user-A', 'T-1'))).toBe(before);
+    expect(f.calls).toHaveLength(1);
   });
 
   it('finalizeOpportunityWrite awaits lifecycle deletion and supports deferred result ordering', async () => {

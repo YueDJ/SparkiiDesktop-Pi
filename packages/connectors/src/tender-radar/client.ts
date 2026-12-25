@@ -861,7 +861,11 @@ export class TenderRadarClient {
         json: contactWriteBody(input),
       };
     } catch (error) { return Promise.reject(error); }
-    return this.request<unknown>(request).then(normalizeContactWriteResult);
+    return this.request<unknown>(request).then((raw) => {
+      const contact = normalizeContactWriteResult(raw);
+      if (!contact) throw new TenderRadarError('INTERNAL_ERROR', 'invalid contact response');
+      return contact;
+    });
   }
 
   updateContact(contactId: string, input: ContactWriteInput, options: OpportunityWriteOptions): Promise<Contact> {
@@ -874,7 +878,11 @@ export class TenderRadarClient {
         json: contactWriteBody(input),
       };
     } catch (error) { return Promise.reject(error); }
-    return this.request<unknown>(request).then(normalizeContactWriteResult);
+    return this.request<unknown>(request).then((raw) => {
+      const contact = normalizeContactWriteResult(raw);
+      if (!contact) throw new TenderRadarError('INTERNAL_ERROR', 'invalid contact response');
+      return contact;
+    });
   }
 
   getDigest(options: TenderRadarRequestOptions = {}): Promise<Digest> {

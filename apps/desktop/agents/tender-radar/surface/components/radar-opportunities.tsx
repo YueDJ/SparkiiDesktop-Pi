@@ -33,6 +33,10 @@ function networkCode(code?: string): boolean {
   return code === 'TRANSPORT_ERROR' || code === 'TIMEOUT';
 }
 
+function withPrefix(prefix: string, message: string): string {
+  return message.startsWith(prefix) ? message : `${prefix}${message}`;
+}
+
 export interface RadarOpportunitiesProps {
   client: TenderRadarClient;
   forbidden?: boolean;
@@ -60,6 +64,8 @@ export function RadarOpportunities({
   const [accountsError, setAccountsError] = useState<string | null>(null);
   const epochRef = useRef(0);
   const loadingMoreRef = useRef(false);
+  const loadedOkRef = useRef(false);
+  const lastFiltersKeyRef = useRef<string | null>(null);
   const accountsEpochRef = useRef(0);
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
@@ -80,7 +86,7 @@ export function RadarOpportunities({
       if (epoch !== accountsEpochRef.current) return;
       const code = forbiddenCodeOf(reason);
       if (code) { onForbiddenRef.current(code); return; }
-      setAccountsError(`客户读取失败：${describeError(reason)}`);
+      setAccountsError(describeError(reason));
     } finally {
       if (epoch === accountsEpochRef.current) setAccountsLoading(false);
     }
@@ -104,12 +110,18 @@ export function RadarOpportunities({
 
   useEffect(() => {
     const epoch = ++epochRef.current;
+    const filtersChanged = lastFiltersKeyRef.current !== filtersKey;
+    lastFiltersKeyRef.current = filtersKey;
+    const hadData = loadedOkRef.current && !filtersChanged;
     loadingMoreRef.current = false;
     setLoadingMore(false);
-    setItems([]);
-    setPage({ hasMore: false });
+    if (filtersChanged) {
+      setItems([]);
+      setPage({ hasMore: false });
+      setLoadedOk(false);
+      loadedOkRef.current = false;
+    }
     setLoading(true);
-    setLoadedOk(false);
     setError(null);
     const run = async (): Promise<void> => {
       try {
@@ -117,12 +129,17 @@ export function RadarOpportunities({
         if (epoch !== epochRef.current) return;
         setItems(result.items);
         setLoadedOk(true);
+        loadedOkRef.current = true;
         setPage(result.page.hasMore === true && result.page.cursor ? { hasMore: true, cursor: result.page.cursor } : { hasMore: false });
       } catch (reason) {
         if (epoch !== epochRef.current) return;
         const code = forbiddenCodeOf(reason);
-        if (code) { onForbiddenRef.current(code); setItems([]); setLoading(false); return; }
-        setItems([]);
+        if (code) { onForbiddenRef.current(code); setItems([]); setLoadedOk(false); loadedOkRef.current = false; setLoading(false); return; }
+        if (!hadData) {
+          setItems([]);
+          setLoadedOk(false);
+          loadedOkRef.current = false;
+        }
         setError({
           ...(reason instanceof TenderRadarError ? { code: reason.code } : {}),
           message: describeError(reason),
@@ -174,7 +191,7 @@ export function RadarOpportunities({
 
   const clearFilters = () => setFilters({ ...DEFAULT_OPPORTUNITY_FILTERS, scope: filters.scope });
   const filtered = filters.stage !== '' || filters.accountId !== '' || filters.q.trim() !== '' || filters.mine;
-  const showOfflineEmpty = Boolean(error && items.length === 0 && (networkCode(error.code) || (offline && !error)));
+  const showOfflineEmpty = Boolean(items.length === 0 && ((error && networkCode(error.code)) || (!error && loadedOk === false && loading === false && offline)));
   const showForbidden = forbidden;
 
   return <div className="crm-opportunities" data-testid="crm-opportunities">
@@ -205,18 +222,21 @@ export function RadarOpportunities({
         <label className="search"><Icon name="search" size={14} /><input aria-label="搜索机会" placeholder="搜索机会标题" value={filters.q} onChange={(event) => patch({ q: event.target.value })} />{filters.q ? <button type="button" aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
         <label className="check-label"><input type="checkbox" checked={filters.mine} onChange={(event) => patch({ mine: event.target.checked })} />仅我负责</label>
       </div>
-      {accountsError ? <DecisionCard tone="error" testId="crm-accounts-filter-error" title="客户读取失败" detail={accountsError} actions={<button type="button" className="btn small ghost" onClick={() => { setAccountsError(null); setAccountsLoaded(false); }}>关闭</button>} /> : null}
+      {accountsError ? <DecisionCard tone="error" testId="crm-accounts-filter-error" title="客户读取失败" detail={withPrefix('客户读取失败：', accountsError)} actions={<button type="button" className="btn small ghost" onClick={() => { setAccountsError(null); setAccountsLoaded(false); }}>关闭</button>} /> : null}
       {error && !showForbidden ? <div role="alert">
         {showOfflineEmpty ? <DecisionCard
           tone="error"
           testId="crm-opportunities-offline"
           title="当前离线，暂时无法读取平台数据"
-          actions={<button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>}
+          actions={<>
+            <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>
+            <button type="button" className="btn small ghost" data-testid="crm-opportunities-offline-close" onClick={() => setError(null)}>关闭</button>
+          </>}
         /> : <DecisionCard
           tone="error"
           testId="crm-opportunities-error"
           title={error.code === 'VALIDATION_ERROR' ? '机会查询参数无效' : '机会读取失败'}
-          detail={error.code === 'VALIDATION_ERROR' ? error.message : `机会读取失败：${error.message}`}
+          detail={error.code === 'VALIDATION_ERROR' ? error.message : withPrefix('机会读取失败：', error.message)}
           actions={<>
             {error.code !== 'VALIDATION_ERROR' ? <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button> : null}
             <button type="button" className="btn small ghost" data-testid="crm-opportunities-error-close" onClick={() => setError(null)}>关闭</button>
