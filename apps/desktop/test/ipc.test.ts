@@ -5417,96 +5417,49 @@ describe('ipc provider handlers', () => {
     });
   });
 
-  it('connector_read document.read is handled by executeDocumentRead', async () => {
+  it('connector_read document.read legacy read route is retired', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);
     const piAgentDir = join(dataDir, 'pi-agent');
     await mkdir(piAgentDir, { recursive: true });
-    await writeFile(
-      join(dataDir, 'settings.json'),
-      JSON.stringify({ activeProviderId: 'deepseek', defaultModel: 'deepseek-v4-pro' }),
-      'utf8',
-    );
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ activeProviderId: 'deepseek', defaultModel: 'deepseek-v4-pro' }), 'utf8');
     const client = {
       onEvent: vi.fn(() => () => {}),
-      send: async (command: any) => {
-        if (command.type === 'get_state') {
-          return { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } };
-        }
-        return { success: true };
-      },
-    };
-    const rt = await makeRuntime({
-      dataDir,
-      piAgentDir,
-      client,
-      chatSession: { profileId: 'contract-review', model: 'deepseek-v4-pro' },
-      profile: {
-        dir: join(dataDir, 'profiles', 'contract-review'),
-        profile: {
-          manifest: { name: 'contract-review', displayName: '合同审核' },
-          agent: { tools: ['document.read'], prompts: { system: 'test' } },
-        },
-        router: { resolve: () => undefined },
-      },
-    });
-    const handlers = await registeredHandlers();
-    await handlers.get('sparkii:promptSession')!(null, 's1', '开始');
-    const read = (rt as any).__onConnectorRead;
-    const fullText = '# 合同全文不得写入审计';
-    executeDocumentReadMock.mockResolvedValue({
-      ok: true,
-      data: {
-        text: fullText,
-        engine: 'structure',
-        meta: { fileName: 'a.docx', pageCount: 2, quality: { score: 0.91 } },
-      },
-    });
-    const out = await read?.({ requestId: 'r1', toolName: 'document.read', args: { documents: ['/tmp/a.docx'] } });
-    expect(out?.ok).toBe(true);
-    expect(out?.error?.message).not.toBe('unhandled');
-    expect(executeDocumentReadMock).toHaveBeenCalled();
-    expect(rt.audit.append).toHaveBeenCalledWith(expect.objectContaining({
-      actor: 'tester',
-      action: 'tool.read',
-      resource: 'document.read',
-      sessionId: 's1',
-    }));
-    const auditCall = (rt.audit.append as ReturnType<typeof vi.fn>).mock.calls.find(
-      (call: unknown[]) => (call[0] as { resource?: string })?.resource === 'document.read',
-    );
-    const summary = String((auditCall?.[0] as { payloadSummary?: string })?.payloadSummary ?? '');
-    expect(summary).toContain('a.docx');
-    expect(summary).toContain('structure');
-    expect(summary).toContain('0.91');
-    expect(summary).not.toContain(fullText);
-  });
-
-  it('connector_read document.read forwards vision capability and never audits images/base64', async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
-    dirs.push(dataDir);
-    const piAgentDir = join(dataDir, 'pi-agent');
-    await mkdir(piAgentDir, { recursive: true });
-    await writeFile(
-      join(dataDir, 'settings.json'),
-      JSON.stringify({ activeProviderId: 'deepseek', defaultModel: 'deepseek-v4-pro' }),
-      'utf8',
-    );
-    const client = {
-      onEvent: vi.fn(() => () => {}),
-      send: async (command: any) => command.type === 'get_state'
-        ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
-        : { success: true },
+      send: async (command: any) => command.type === 'get_state' ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } } : { success: true },
     };
     const rt = await makeRuntime({
       dataDir, piAgentDir, client,
       chatSession: { profileId: 'contract-review', model: 'deepseek-v4-pro' },
       profile: {
         dir: join(dataDir, 'profiles', 'contract-review'),
-        profile: {
-          manifest: { name: 'contract-review', displayName: '合同审核' },
-          agent: { tools: ['document.read'], prompts: { system: 'test' } },
-        },
+        profile: { manifest: { name: 'contract-review', displayName: '合同审核' }, agent: { tools: ['document.read'], prompts: { system: 'test' } } },
+        router: { resolve: () => undefined },
+      },
+    });
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', '开始');
+    const read = (rt as any).__onConnectorRead;
+    const out = await read?.({ requestId: 'r1', toolName: 'document.read', args: { documents: ['/tmp/a.docx'] } });
+    expect(out).toMatchObject({ ok: false, error: { code: 'CONNECTOR_DENIED', message: 'document.read must route through RuntimeActionRouter' } });
+    expect(executeDocumentReadMock).not.toHaveBeenCalled();
+  });
+
+  it('connector_read document.read never forwards vision or audits images through the retired route', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({ activeProviderId: 'deepseek', defaultModel: 'deepseek-v4-pro' }), 'utf8');
+    const client = {
+      onEvent: vi.fn(() => () => {}),
+      send: async (command: any) => command.type === 'get_state' ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } } : { success: true },
+    };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client,
+      chatSession: { profileId: 'contract-review', model: 'deepseek-v4-pro' },
+      profile: {
+        dir: join(dataDir, 'profiles', 'contract-review'),
+        profile: { manifest: { name: 'contract-review', displayName: '合同审核' }, agent: { tools: ['document.read'], prompts: { system: 'test' } } },
         router: { resolve: () => undefined },
       },
     });
@@ -5514,35 +5467,13 @@ describe('ipc provider handlers', () => {
     await handlers.get('sparkii:promptSession')!(null, 's1', '开始');
     const read = (rt as any).__onConnectorRead;
     const base64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
-    executeDocumentReadMock.mockResolvedValue({
-      ok: true,
-      data: { text: '已附上第 1 页页图', engine: 'vision', meta: { fileName: '29f.pdf', pageCount: 5 } },
-      images: [{ page: 1, total: 5, mimeType: 'image/jpeg', data: base64, width: 1, height: 1, bytes: 3 }],
-    });
-    const out = await read?.({
-      requestId: 'r-vision',
-      toolName: 'document.read',
-      args: { documents: ['/tmp/29f.pdf'] },
-      supportsImages: true,
-      imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 },
-    });
-    expect(out?.ok).toBe(true);
-    expect(executeDocumentReadMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ documents: ['/tmp/29f.pdf'] }),
-      expect.objectContaining({
-        supportsVision: true,
-        imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 },
-      }),
-    );
-    const auditCall = (rt.audit.append as ReturnType<typeof vi.fn>).mock.calls.find(
-      (call: unknown[]) => (call[0] as { resource?: string })?.resource === 'document.read',
-    );
-    const summary = String((auditCall?.[0] as { payloadSummary?: string })?.payloadSummary ?? '');
-    expect(summary).toContain('vision');
-    expect(summary).toContain('29f.pdf');
+    const out = await read?.({ requestId: 'r-vision', toolName: 'document.read', args: { documents: ['/tmp/29f.pdf'] }, supportsImages: true, imageLimits: { maxWidth: 1999, maxHeight: 1500, maxBytes: 4000000, jpegQuality: 70 } });
+    expect(out).toMatchObject({ ok: false, error: { code: 'CONNECTOR_DENIED' } });
+    expect(executeDocumentReadMock).not.toHaveBeenCalled();
+    const summary = JSON.stringify((rt.audit.append as ReturnType<typeof vi.fn>).mock.calls);
     expect(summary).not.toContain(base64);
-    expect(summary).not.toContain('已附上');
   });
+
 
   it('parseDocumentPreview returns structured error code, logs, and records visible error without body', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
@@ -6182,7 +6113,7 @@ describe('ipc provider handlers', () => {
       return {
         client,
         lease: 1,
-        supervisor: { onProposal, onExit: () => () => {} },
+        supervisor: { onAction: vi.fn(), onProposal, onExit: () => () => {} },
         getSessionId: () => boundSessionId,
       };
     });
@@ -6197,6 +6128,11 @@ describe('ipc provider handlers', () => {
 
     expect(onProposal).toHaveBeenCalledTimes(1);
     expect(onProposal).toHaveBeenCalledWith(expect.any(Function));
+    const legacyHandler = onProposal.mock.calls[0][0] as (req: any) => Promise<any>;
+    await expect(legacyHandler({ requestId: 'legacy-1', toolName: 'report.export' })).resolves.toMatchObject({
+      approved: false, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated',
+    });
+    expect(rt.audit.append).toHaveBeenCalledWith(expect.objectContaining({ action: 'tool.local.unaccounted', resource: 'report.export', sessionId: 's-new' }));
   });
 
   it('getModelOptions without agentId uses generic chat requirements instead of a default agent', async () => {
@@ -9206,8 +9142,7 @@ describe('R8 runtime binding regressions', () => {
     }, promptA.originToken);
 
     expect(lateAction).toMatchObject({ status: 'denied', error: { code: 'ORIGIN_REQUIRED' } });
-    expect(lateProposal).toBeInstanceOf(Error);
-    expect((lateProposal as Error).message).toMatch(/origin.*not executable/i);
+    expect(lateProposal).toMatchObject({ approved: false, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated' });
     expect(lateConnector).toMatchObject({ ok: false, error: { code: 'ORIGIN_REQUIRED' } });
     expect(h.executor.execute).not.toHaveBeenCalled();
     expect((h.rt.security as any).workspaceExecutor.execute).not.toHaveBeenCalled();
@@ -9289,17 +9224,12 @@ describe('R8 runtime binding regressions', () => {
       createdAt: Date.now(), expiresAt: Date.now() + 60_000,
     }), undefined, undefined, sessionId);
     const onProposal = (rt as any).__onProposal as (request: unknown) => Promise<unknown>;
-    let proposalSettled = false;
-    const lateProposal = onProposal({
+    const lateProposal = await onProposal({
       requestId: 'late-original-proposal', toolName: 'memory_forget', targetSystem: 'memory',
       summary: 'forget', payload: {}, risk: 'high-risk', executionMode: 'caller',
-    }).then((decision) => { proposalSettled = true; return { decision }; }, (error: unknown) => { proposalSettled = true; return { error }; });
-    await waitUntil(() => proposals.length === 2 || proposalSettled);
-    for (const proposal of [...proposals]) invalidate?.(proposal);
-    const outcome = await lateProposal;
+    });
 
-    expect(outcome).toHaveProperty('error');
-    expect((outcome as any).error).toMatchObject({ message: expect.stringMatching(/origin.*not executable/i) });
+    expect(lateProposal).toMatchObject({ approved: false, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated' });
     expect(proposals).toHaveLength(1);
     expect(proposals[0].taskId).toBe(originalTaskId);
     expect(taskLifecycle.active(sessionId)?.taskId).toBe('replacement-task');
@@ -10182,43 +10112,17 @@ describe('approval execution canonical race regressions', () => {
   }
 
   it.each(['audit', 'gateway'] as const)(
-    'blocks legacy proposal-mode execution when privacy redaction wins during the %s await',
-    async (window) => {
+    'never issues a lease or executes legacy proposal-mode approvals during decideApproval (%s)',
+    async () => {
       const h = await raceRuntime();
       const proposal = await submitProposal(h, true, 'legacy.export');
-      const entered = deferred();
-      const release = deferred();
-      if (window === 'audit') {
-        const append = h.audit.append.getMockImplementation()!;
-        h.audit.append.mockImplementation(async (event: any) => {
-          if (event.action === 'gateway.lease-issued') {
-            entered.resolve();
-            await release.promise;
-          }
-          return append(event);
-        });
-      } else {
-        const execute = h.gateway.execute.bind(h.gateway);
-        vi.spyOn(h.gateway, 'execute').mockImplementation((async (
-          action: SecurityAction,
-          leaseId: string,
-          grant: TaskGrant,
-          handler: (signal: AbortSignal) => Promise<unknown>,
-        ) => {
-          entered.resolve();
-          await release.promise;
-          return execute(action, leaseId, grant, handler);
-        }) as typeof h.gateway.execute);
-      }
-
-      const deciding = h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true);
-      await entered.promise;
-      expect(h.gate.get(proposal.id)?.privacyRedacted).not.toBe(true);
-      expect(h.gate.redactTexts([secret])).toBe(1);
-      expect(h.connectorHandler).not.toHaveBeenCalled();
-      release.resolve();
-      const out = await deciding as Proposal;
-      expect(out).toMatchObject({ id: proposal.id, privacyRedacted: true });
+      const issueSpy = vi.spyOn(h.gateway, 'issue');
+      const executeSpy = vi.spyOn(h.gateway, 'execute');
+      const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
+      expect(out).toMatchObject({ id: proposal.id, status: 'approved' });
+      expect(out.execution).toBeUndefined();
+      expect(issueSpy).not.toHaveBeenCalled();
+      expect(executeSpy).not.toHaveBeenCalled();
       expect(h.connectorHandler).not.toHaveBeenCalled();
     },
   );
@@ -10233,15 +10137,15 @@ describe('approval execution canonical race regressions', () => {
     expect(dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
-  it('blocks approved legacy connector execution when session privacy admission fails', async () => {
+  it('decideApproval never executes legacy connector approvals even when session privacy admission would fail', async () => {
     const h = await raceRuntime();
     const proposal = await submitProposal(h, true, 'legacy.export');
     h.rt.sessionPromptGuard = vi.fn(async () => ({ ok: false, error: { code: 'SESSION_ISOLATED', message: 'isolated' } }));
     const out = await h.handlers.get('sparkii:decideApproval')!(null, proposal.id, true) as Proposal;
-    expect(out.execution?.ok).toBe(false);
-    expect(h.rt.sessionPromptGuard).toHaveBeenCalledWith('s-race', 'general');
+    expect(out).toMatchObject({ status: 'approved' });
+    expect(out.execution).toBeUndefined();
+    expect(h.rt.sessionPromptGuard).not.toHaveBeenCalled();
     expect(h.connectorHandler).not.toHaveBeenCalled();
-    expect(h.audit.append.mock.calls.some(([event]) => event.action === 'execution.blocked' && event.payloadSummary === 'SESSION_ISOLATED')).toBe(true);
   });
 
   it.each(['revalidation', 'audit'] as const)(

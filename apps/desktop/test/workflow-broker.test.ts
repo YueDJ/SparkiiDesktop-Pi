@@ -202,7 +202,7 @@ it.each(['task-a', 'task-b'])('R8 review runtime B6 keeps the original workflow 
   }
 });
 
-it('R8 round5 r1 rejects workflow proposals when no admission can be proven', async () => {
+it('workflow runtime bindings do not install legacy proposal handlers', async () => {
   const { rt, getWindow, sessionId, profileId } = makeHarness({
     steps: [{ id: 'review', type: 'human', inputs: { from: 'x' } }],
     timeoutMs: 1000,
@@ -222,11 +222,8 @@ it('R8 round5 r1 rejects workflow proposals when no admission can be proven', as
   });
   const outcome = running.then(() => undefined, (error: unknown) => error);
   try {
-    await waitUntil(() => submit.mock.calls.length === 1 && proposalHandler !== undefined);
-    await expect(proposalHandler!({
-      requestId: 'unowned-proposal', toolName: 'memory_forget', targetSystem: 'memory',
-      summary: 'forget', payload: {}, risk: 'high-risk', executionMode: 'caller',
-    })).rejects.toThrow(/workflow proposal origin is not executable|admission is not ready/i);
+    await waitUntil(() => submit.mock.calls.length === 1);
+    expect(proposalHandler).toBeUndefined();
     expect(submit).toHaveBeenCalledTimes(1);
   } finally {
     broker.decide('p1', { approved: false, status: 'denied' });

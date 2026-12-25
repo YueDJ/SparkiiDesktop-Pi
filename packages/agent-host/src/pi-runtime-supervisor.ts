@@ -54,6 +54,20 @@ function staleAction(request: RuntimeActionRequest): ActionExecutionResult {
   };
 }
 
+type LegacyProposalDecisionEnvelope = {
+  direction: "main-to-runtime"; requestId: string; sessionGeneration: number;
+  proposalDecision: { approved: false; proposalId: string; status: "denied"; code: "TOOL_ROUTE_MIGRATED"; ruleId: "platform.tool-route-migrated"; reason: string };
+};
+function legacyProposalDecisionEnvelope(requestId: string, sessionGeneration: number): PiRuntimeEnvelope {
+  const legacyEnvelope: LegacyProposalDecisionEnvelope = {
+    direction: "main-to-runtime", requestId, sessionGeneration,
+    proposalDecision: {
+      approved: false, proposalId: requestId, status: "denied",
+      code: "TOOL_ROUTE_MIGRATED", ruleId: "platform.tool-route-migrated", reason: "proposal envelope retired",
+    },
+  };
+  return legacyEnvelope as unknown as PiRuntimeEnvelope;
+}
 const UNHANDLED_ACTION = (request: RuntimeActionRequest): ActionExecutionResult => ({
   requestId: request.requestId,
   status: "denied",
@@ -139,6 +153,13 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
   }
 
   private async consume(envelope: PiRuntimeEnvelope): Promise<void> {
+    const legacy = envelope as unknown as { proposal?: { requestId: string; toolName?: string }; sessionGeneration?: number };
+    if (legacy.proposal) {
+      if (!this.handle) return;
+      const sessionGeneration = legacy.sessionGeneration ?? 0;
+      this.handle.postMessage(legacyProposalDecisionEnvelope(legacy.proposal.requestId, sessionGeneration));
+      return;
+    }
     if ("ready" in envelope) { this.resolveReady(); return; }
     if ("response" in envelope) {
       const key = envelope.response.id ?? envelope.id;
@@ -248,10 +269,13 @@ export class PiRuntimeSupervisor {
   /** stop() 等待者：按句柄区分，旧句柄的迟到 exit 不会唤醒等待新句柄的人。 */
   private exitWaiters = new Map<PiRuntimeHostHandle, Set<() => void>>();
   private exitedHandles = new WeakSet<PiRuntimeHostHandle>();
-  private proposalCb: ProposalHandler = async () => ({
+  private proposalCb: ProposalHandler = async (request) => ({
     approved: false,
-    proposalId: "unhandled",
+    proposalId: request.requestId,
     status: "denied",
+    code: "TOOL_ROUTE_MIGRATED",
+    ruleId: "platform.tool-route-migrated",
+    reason: "proposal envelope retired",
   });
   private actionCb: ActionHandler = async (request) => UNHANDLED_ACTION(request);
   private toolAuditCb: ToolAuditHandler = async () => {};

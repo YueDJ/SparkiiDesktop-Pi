@@ -766,23 +766,18 @@ describe("resolveToolDefinitions", () => {
   });
 });
 
-it('routes unified saddle tools through requestAction instead of legacy propose/connectorRead', async () => {
+it('routes unified saddle tools through requestAction', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'ws-'));
-  const legacyPropose = vi.fn(async () => ({ approved: false, proposalId: 'x', status: 'denied' }) as ProposalDecision);
-  const connectorRead = vi.fn();
-  const unifiedRequestAction = vi.fn(async (request: any) => ({
+  const requestAction = vi.fn(async (request: any) => ({
     requestId: request.requestId,
     status: 'executed' as const,
     decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' },
     result: { ok: true },
   }));
   const defs = resolveToolDefinitions(['knowledge.search'], {
-    cwd: tmpdir(), workspaceRoot: ws, propose: legacyPropose,
-    requestAction: unifiedRequestAction, connectorRead, unifiedTools: ['knowledge.search'],
+    cwd: tmpdir(), workspaceRoot: ws, requestAction,
   });
   const out = await (defs[0] as any).execute('c-unified', { query: 'x' });
-  expect(unifiedRequestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'knowledge.search', args: { query: 'x' } }));
-  expect(legacyPropose).not.toHaveBeenCalled();
-  expect(connectorRead).not.toHaveBeenCalled();
+  expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'knowledge.search', args: { query: 'x' } }));
   expect(JSON.parse(out.content[0].text)).toMatchObject({ ok: true });
 });

@@ -47,11 +47,12 @@ describe('Pi 1.5 tool argument validation compatibility', () => {
       .toMatchObject({ path: 'a.txt' });
   });
 
-  it('coerces converted connector arguments before the proposal payload is validated', async () => {
-    const propose = vi.fn(async (request: { requestId: string }) => ({
-      approved: false,
-      proposalId: request.requestId,
-      status: 'denied',
+  it('coerces converted connector arguments before the action request is validated', async () => {
+    const requestAction = vi.fn(async (request: { requestId: string }) => ({
+      requestId: request.requestId,
+      status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' },
+      result: { ok: true, data: {} },
     }));
     const connectorTool = {
       name: 'report.export',
@@ -68,7 +69,7 @@ describe('Pi 1.5 tool argument validation compatibility', () => {
       },
       handler: vi.fn(),
     };
-    const [converted] = buildPiRuntimeTools({ tools: [connectorTool], propose });
+    const [converted] = buildPiRuntimeTools({ tools: [connectorTool], requestAction });
 
     expect(converted.parameters).toMatchObject({
       properties: {
@@ -90,8 +91,8 @@ describe('Pi 1.5 tool argument validation compatibility', () => {
     }))).toThrow(/extra: unknown field/i);
 
     await converted.execute('call-report', validated);
-    expect(propose).toHaveBeenCalledWith(expect.objectContaining({
-      payload: { limit: 5, tags: ['one'] },
+    expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'report.export', args: { limit: 5, tags: ['one'] },
     }));
   });
 

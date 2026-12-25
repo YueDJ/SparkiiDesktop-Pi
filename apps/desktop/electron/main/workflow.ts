@@ -14,7 +14,6 @@ import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
-import { rejectLegacyProposalTool } from './security/p0b-rollout.js';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -648,47 +647,6 @@ export async function runWorkflow(
       thinkingLevel: sessionThinking ?? thinkingLevel,
       inputs: inputFiles,
       piSessionFile: sessionFile ?? null,
-    });
-    slot.supervisor.onProposal(async (req, context) => {
-      assertBinding(sessionId!);
-      const owner = rt.resolveRuntimeOrigin?.(sessionId!, context?.originToken, slot.client, bindingLease);
-      if (!owner) throw new Error(`session ${sessionId} workflow proposal origin is not executable`);
-      let memoryToolsEnabled = false;
-      try { memoryToolsEnabled = rt.agentOf(profileId).manifest.memory?.enabled !== false && rt.memory?.getSettings().enabled === true; } catch { memoryToolsEnabled = false; }
-      const declared = new Set([
-        ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
-        ...(memoryToolsEnabled ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
-      ]);
-      const blocked = rejectLegacyProposalTool(req.toolName, declared);
-      if (blocked) {
-        void rt.audit?.append({ actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: req.toolName, sessionId: sessionId!, decision: 'denied', payloadSummary: blocked.error.code });
-        return { approved: false, proposalId: req.requestId, status: 'denied', code: blocked.error.code, ruleId: blocked.error.code === 'TOOL_ROUTE_MIGRATED' ? 'platform.tool-route-migrated' : 'profile.tool-not-declared', reason: blocked.error.message };
-      }
-      const taskId = owner.taskId;
-      const admission = owner.admission;
-      const assertOwner = (): void => {
-        assertBinding(sessionId!);
-        if (opts?.onReady && (!taskId || !admission)) {
-          throw new Error(`session ${sessionId} workflow task admission is not ready`);
-        }
-        if (taskId && admission && rt.security?.taskLifecycle.assertOwner) {
-          try {
-            rt.security.taskLifecycle.assertOwner(sessionId!, { taskId, admission });
-          } catch {
-            throw new Error(`session ${sessionId} proposal owner is no longer active`);
-          }
-        } else {
-          if (taskId && rt.security?.taskLifecycle.active(sessionId!)?.taskId !== taskId) {
-            throw new Error(`session ${sessionId} proposal task is no longer active`);
-          }
-          if (admission && rt.security?.taskLifecycle.currentAdmission?.(sessionId!) !== admission) {
-            throw new Error(`session ${sessionId} proposal admission is no longer current`);
-          }
-        }
-      };
-      const decision = await broker.route({ ...req, auditMode: 'engine-action' }, { sessionId: sessionId!, profileId, taskId, admission }, assertOwner);
-      assertOwner();
-      return decision;
     });
     workflowAdmission = (await opts?.onReady?.(sessionId, slot, bindingLease)) ?? undefined;
     assertBinding(sessionId);

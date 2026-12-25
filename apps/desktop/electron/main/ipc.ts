@@ -169,7 +169,6 @@ import { recordToolAuditEvent } from './security/tool-audit.js';
 import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
 import { createConnectorExportAudit } from './security/action-audit.js';
 import { createConnectorActionExecutor, buildBusinessAction, toMainAdmissionToken, toTaskAdmissionToken, mapConnectorExportOutcome } from './security/connector-action-executor.js';
-import { P0B_UNIFIED_TOOLS, rejectLegacyProposalTool } from './security/p0b-rollout.js';
 import { createContractExportProposeContext } from './contract-review/propose-context.js';
 import { createExportBindSavePath } from './security/export-bind.js';
 import { validateApproval } from './security/approval-settlement.js';
@@ -382,6 +381,12 @@ function userLibraryAgent(rt: Runtime): AgentRuntime | null {
   return [...rt.agents.values()]
     .filter((agent) => agent.manifest.skillLibrary === 'user')
     .sort((a, b) => (a.manifest.sortOrder ?? 0) - (b.manifest.sortOrder ?? 0))[0] ?? null;
+}
+
+function rejectLegacyProposalEnvelope(toolName: string): {
+  approved: false; status: 'denied'; code: 'TOOL_ROUTE_MIGRATED'; ruleId: 'platform.tool-route-migrated'; reason: string;
+} {
+  return { approved: false, status: 'denied', code: 'TOOL_ROUTE_MIGRATED', ruleId: 'platform.tool-route-migrated', reason: `${toolName} must use RuntimeActionRequest` };
 }
 
 export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, logger: Logger) {
@@ -1063,6 +1068,15 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       assertRuntimeRequest(context, captured);
       return result;
     });
+    if (typeof slot.supervisor.onProposal === 'function') {
+      slot.supervisor.onProposal(async (request) => {
+        void rt.audit.append({
+          actor: rt.subject?.userId ?? 'agent', action: 'tool.local.unaccounted', resource: request.toolName,
+          sessionId, decision: 'denied', payloadSummary: 'legacy proposal envelope rejected: TOOL_ROUTE_MIGRATED',
+        }).catch(() => {});
+        return rejectLegacyProposalEnvelope(request.toolName);
+      });
+    }
     // Local guard rejections and post-authorization local failures are emitted
     // by the utility process; record them in Main's audit store and log without
     // recording file contents or secrets.
@@ -1099,36 +1113,6 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         });
       });
     }
-  };
-
-  const bindProposalRequests = (
-    slot: Awaited<ReturnType<typeof rt.pool.acquire>>,
-    sessionId: string,
-    profileId: string,
-  ): void => {
-    const captured = captureRuntimeBinding(sessionId);
-    slot.supervisor.onProposal(async (request, context) => {
-      assertRuntimeRequest(context, captured);
-      const owner = resolveRuntimeOrigin(sessionId, context.originToken, captured.client, captured.lease);
-      if (!owner) throw new Error(`session ${sessionId} proposal origin is not executable`);
-      const blocked = rejectLegacyProposalTool(request.toolName, declaredToolsForProfile(profileId));
-      if (blocked) {
-        void rt.audit.append({
-          actor: rt.subject?.userId ?? 'agent', action: 'proposal.denied', resource: request.toolName,
-          sessionId, decision: 'denied', payloadSummary: blocked.error.code,
-        }).catch(() => {});
-        return { approved: false, proposalId: request.requestId, status: 'denied', code: blocked.error.code, ruleId: blocked.error.code === 'TOOL_ROUTE_MIGRATED' ? 'platform.tool-route-migrated' : 'profile.tool-not-declared', reason: blocked.error.message };
-      }
-      const taskId = owner?.taskId;
-      const admission = owner?.admission;
-      const assertOwner = (): void => {
-        assertRuntimeRequest(context, captured);
-        assertTaskOwner(sessionId, owner, 'proposal');
-      };
-      const decision = await broker.route({ ...request, auditMode: 'engine-action' }, { sessionId, profileId, taskId, admission }, assertOwner);
-      assertOwner();
-      return decision;
-    });
   };
 
   const startSessionTask = async (
@@ -3173,7 +3157,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const open = await ensureOpenSession(sessionId);
       assertOpenBinding(sessionId, open);
       ensureProcessPipe(open.slot);
-      bindProposalRequests(open.slot, sessionId, open.profileId);
       bindRuntimeActions(open.slot, sessionId);
       bindConnectorRead(open.slot, open.profileId);
       const rec = rt.chatSessions.get(sessionId);
@@ -3299,7 +3282,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!ownsCreated()) throw new Error(`session ${createdSessionId} is no longer bound`);
       openSessions.set(createdSessionId, entry);
       ensureProcessPipe(slot);
-      bindProposalRequests(slot, createdSessionId!, profileId);
       bindRuntimeActions(slot, createdSessionId!);
       bindConnectorRead(slot, profileId);
       if (profileId === 'contract-review') {
@@ -5666,10 +5648,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { ok: false, message: checked.error.message };
   }
 
-  const isDeclaredToolForProfile = (profileId: string, toolName: string): boolean => {
-    try { return rt.agentOf(profileId).tools.some((tool) => tool.toLowerCase() === toolName.toLowerCase()); }
-    catch { return false; }
-  };
   ipcMain.handle('sparkii:decideApproval', async (
     _e,
     id: string,
@@ -5681,11 +5659,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const pending = rt.gate.get(id);
     let subject = rt.subject;
     if (approved && pending && rt.approvalSubject) {
-      try {
-        subject = await rt.approvalSubject(pending.profileId, pending.sessionId, pending.toolName) ?? rt.subject;
-      } catch {
-        subject = { userId: rt.subject.userId, roles: [] };
-      }
+      try { subject = await rt.approvalSubject(pending.profileId, pending.sessionId, pending.toolName) ?? rt.subject; }
+      catch { subject = { userId: rt.subject.userId, roles: [] }; }
     }
     let out = await rt.gate.decide(id, subject, approved, note, expectedTaskId);
     const decided = rt.gate.get(out.id);
@@ -5720,137 +5695,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         return next;
       }
     }
-    const legacyEligible = out.status === 'approved'
-      && out.executionMode !== 'caller'
-      && out.toolName !== 'workflow.approval'
-      && out.auditMode !== 'business-proposal'
-      && out.auditMode !== 'engine-action'
-      && !P0B_UNIFIED_TOOLS.has(out.toolName)
-      && isDeclaredToolForProfile(out.profileId, out.toolName);
-    if (legacyEligible) {
-      let result: unknown;
-      let executionBlocked = false;
-      if (out.toolName === 'report.export') {
-        const payload = (out.payload ?? {}) as Record<string, unknown>;
-        const suggested = typeof payload.path === 'string' && payload.path.trim() ? payload.path : undefined;
-        const path = suggested ?? await resolveExportPath(getWindow, process.env, (win, opts) =>
-          dialog.showSaveDialog(win as BrowserWindow, opts));
-        broker.assertOwner(id);
-        if (path) {
-          const canonical = approvedProposalForExecution(rt, out.id, out);
-          const updated = canonical ? rt.gate.updateApprovedPayload(canonical, { ...payload, path }) : undefined;
-          if (!updated) {
-            executionBlocked = true;
-            out = rt.gate.get(out.id) ?? out;
-          } else {
-            out = updated;
-          }
-        } else {
-          await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName });
-          out.execution = { ok: false, error: 'export path canceled' };
-        }
-      }
-      if (!executionBlocked && out.toolName === 'report.export' && out.payload
-        && typeof out.payload === 'object' && (out.payload as Record<string, unknown>).contractReview) {
-        const currentSession = rt.chatSessions.get(out.sessionId);
-        const targetCheck = await verifyContractExportWorkspaceTarget({ payload: out.payload, currentWorkspacePath: currentSession?.workspacePath, fence: contractExportFence });
-        if (!targetCheck.ok) {
-          executionBlocked = true;
-          out = { ...out, execution: { ok: false, error: targetCheck.message } };
-          await rt.audit.append({ actor: rt.subject.userId, action: 'execution.blocked', resource: out.toolName, sessionId: out.sessionId, decision: 'denied', payloadSummary: targetCheck.code, payloadHash: out.payloadHash });
-        }
-      }
-      if (!executionBlocked && out.execution?.error !== 'export path canceled') {
-        broker.assertOwner(id);
-        if (rt.security) {
-          let legacyGrant: TaskGrant | undefined;
-          let legacyAction: SecurityAction | undefined;
-          try {
-            if (!expectedTaskId) throw new Error('approval has no owning task');
-            legacyGrant = rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
-            broker.assertOwner(id);
-            legacyAction = {
-              id: out.id, subjectId: rt.subject.userId, taskId: legacyGrant.taskId, sessionId: out.sessionId,
-              agentId: legacyGrant.agentId, profileId: out.profileId, toolName: out.toolName,
-              capability: 'connector.invoke', approvalClass: 'human_required',
-              resources: [{ kind: 'connector', value: out.toolName, scope: 'external' }],
-              payload: out.payload, payloadHash: out.payloadHash, risk: out.risk, reason: out.summary,
-              externalEffect: 'connector',
-            };
-            const lease = rt.security.capabilityGateway.issue(legacyAction, legacyGrant);
-            await rt.audit.append({
-              actor: rt.subject.userId, action: 'gateway.lease-issued', resource: out.toolName,
-              payloadSummary: lease.fingerprint, sessionId: out.sessionId, taskId: legacyAction.taskId,
-              actionId: legacyAction.id, ruleId: 'gateway.lease', capability: legacyAction.capability,
-              payloadHash: legacyAction.payloadHash, platform: process.platform,
-              sandboxVersion: rt.security.hostShellReport.version, decision: 'approved',
-            });
-            broker.assertOwner(id);
-            rt.security.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
-            const canonical = approvedProposalForExecution(rt, out.id, out);
-            if (!canonical || !proposalMatchesConnectorAction(canonical, legacyAction)) {
-              throw new Error('approval invalidated before gateway execution');
-            }
-            out = canonical;
-            out = await rt.security.capabilityGateway.execute(legacyAction, lease.id, legacyGrant, async () => {
-              broker.assertOwner(id);
-              rt.security?.taskLifecycle.assertActive(out.sessionId, expectedTaskId);
-              const current = approvedProposalForExecution(rt, out.id, out);
-              if (!current || !proposalMatchesConnectorAction(current, legacyAction!)) {
-                throw new Error('approval invalidated before connector execution');
-              }
-              const target = await guardApprovedExternalTarget(current);
-              if (!target.ok) throw new Error(target.message);
-              return rt.executor.execute(current, { actor: rt.subject.userId });
-            });
-            result = out.execution?.result;
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            out.execution = { ok: false, error: message };
-            await rt.audit.append({
-              actor: rt.subject.userId, action: 'gateway.execution-blocked', resource: out.toolName,
-              payloadSummary: message, sessionId: out.sessionId, taskId: legacyGrant?.taskId,
-              actionId: legacyAction?.id, ruleId: 'gateway.execution-blocked', capability: legacyAction?.capability,
-              payloadHash: legacyAction?.payloadHash, platform: process.platform,
-              sandboxVersion: rt.security?.hostShellReport.version, decision: 'failed',
-            });
-          }
-        } else {
-          const canonical = approvedProposalForExecution(rt, out.id, out);
-          if (!canonical) {
-            executionBlocked = true;
-            out = rt.gate.get(out.id) ?? out;
-          } else {
-            const target = await guardApprovedExternalTarget(canonical);
-            if (!target.ok) {
-              executionBlocked = true;
-              out = { ...canonical, execution: { ok: false, error: target.message } };
-            } else {
-              out = await rt.executor.execute(canonical, { actor: rt.subject.userId });
-            }
-            result = out.execution?.result;
-          }
-        }
-      }
-      const current = rt.gate.get(out.id);
-      const legacyOk = !executionBlocked && out.execution?.ok !== false
-        && Boolean(current && !current.privacyRedacted && (current.status === 'approved' || current.status === 'executed'));
-      broker.decide(out.id, {
-        approved: legacyOk,
-        status: legacyOk ? out.status : current?.privacyRedacted ? 'denied' : 'failed',
-        result: legacyOk ? result : undefined,
-        ...(approvalScope ? { approvalScope } : {}),
-      });
-      return legacyOk ? out : current;
-    }
-    if (out.status === 'approved') {
-      broker.decide(out.id, { approved: true, status: out.status, ...(approvalScope ? { approvalScope } : {}) });
+    if (out.status === 'denied') {
+      broker.decide(out.id, { approved: false, status: 'denied', cancelReason: 'user-denied', ...(approvalScope ? { approvalScope } : {}) });
       return out;
     }
-    broker.decide(out.id, {
-      approved: false, status: 'denied', cancelReason: 'user-denied',
-      ...(approvalScope ? { approvalScope } : {}),
-    });
+    broker.decide(out.id, { approved: true, status: out.status, ...(approvalScope ? { approvalScope } : {}) });
     return out;
   });
 
@@ -6129,7 +5978,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       saddle: buildAgentSaddle(rt.agentOf(profileId), anchorDir(sessionId), undefined, undefined, undefined, undefined, false, rt.externalServices?.definitions()),
       meta: profilePoolMeta(rt, profileId),
     });
-    bindProposalRequests(slot, sessionId, profileId);
     bindRuntimeActions(slot, sessionId);
     bindConnectorRead(slot, profileId);
     let bindingLease: number | undefined;
@@ -6389,7 +6237,6 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         const assertBinding = (): void => assertOpenBinding(args.sessionId, open);
         assertBinding();
         ensureProcessPipe(open.slot);
-        bindProposalRequests(open.slot, args.sessionId, open.profileId);
         bindRuntimeActions(open.slot, args.sessionId);
         bindConnectorRead(open.slot, open.profileId);
         const lease = open.lease;

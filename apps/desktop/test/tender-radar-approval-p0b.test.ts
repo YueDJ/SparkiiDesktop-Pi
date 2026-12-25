@@ -20,8 +20,6 @@ const readTools = ['tender.search','tender.get','analysis.get','news.list','sour
 
 describe('P0b-A4 tender reads', () => {
   it('tender reads stay 0 ask with privacy guard and target checks', async () => {
-    const { P0B_UNIFIED_TOOLS } = await import('../electron/main/security/p0b-rollout.js');
-    for (const name of readTools) expect(P0B_UNIFIED_TOOLS.has(name), name).toBe(true);
     const definitions = TENDER_RADAR_TOOL_DECLARATIONS.filter((t) => readTools.includes(t.name));
     const normalizer = createActionNormalizer({
       descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors(definitions)),
@@ -61,8 +59,6 @@ describe('P0b-A4 tender writes and high-risk', () => {
   const writeTools = ['tender.generate_analysis','tender.claim','tender.status','tender.feedback','personal.notes.save','personal.manual.update','personal.followup','bid.create_project'];
 
   it('tender generate_analysis requires high-risk double confirmation with presentation and no session/trust', async () => {
-    const { P0B_UNIFIED_TOOLS } = await import('../electron/main/security/p0b-rollout.js');
-    for (const name of writeTools) expect(P0B_UNIFIED_TOOLS.has(name), name).toBe(true);
     const { createActionNormalizer, mergeToolDescriptors, DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors } = await import('../electron/main/security/action-normalizer.js');
     const { TENDER_RADAR_TOOL_DECLARATIONS } = await import('../../../packages/connectors/src/tender-radar/tools.js');
     const { evaluatePolicy } = await import('@sparkii/approval');
@@ -301,36 +297,34 @@ describe('P0b-A4 real router/gate/audit integration', () => {
 });
 
 describe('P0b-A4 saddle and tool-registry unified wiring', () => {
-  it('buildAgentSaddle carries all P0B unified tools and tool-registry routes them via requestAction', async () => {
-    const { P0B_UNIFIED_TOOL_NAMES } = await import('../electron/main/security/p0b-rollout.js');
-    expect(new Set(P0B_UNIFIED_TOOL_NAMES).size).toBe(22);
-    expect(P0B_UNIFIED_TOOL_NAMES).toContain('report.export');
-    expect(P0B_UNIFIED_TOOL_NAMES).toContain('document.read');
-    expect(P0B_UNIFIED_TOOL_NAMES).toContain('knowledge.fetch_document');
-    expect(P0B_UNIFIED_TOOL_NAMES).toContain('memory_forget');
+  it('buildAgentSaddle exposes no legacy rollout switch and tool-registry routes all unified tools via requestAction', async () => {
+    const unifiedNames = [
+      'tender.search','tender.get','analysis.get','news.list','sources.health','knowledge.search','personal.notes.get','radar.view.get',
+      'tender.generate_analysis','tender.claim','tender.status','tender.feedback','personal.notes.save','personal.manual.update','personal.followup','bid.create_project',
+      'knowledge.fetch_document','report.export','document.read','memory_search','memory_remember','memory_forget',
+    ];
+    expect(new Set(unifiedNames).size).toBe(22);
     const agent = {
-      id: 'tender-radar', tools: [...P0B_UNIFIED_TOOL_NAMES], dir: 'C:/agents/tender-radar',
+      id: 'tender-radar', tools: [...unifiedNames], dir: 'C:/agents/tender-radar',
       skillsDir: 'C:/agents/tender-radar/skills', systemPrompt: 'test',
-      manifest: { id: 'tender-radar', version: '1.0.0', surface: { type: 'chat' }, capabilities: { tools: [...P0B_UNIFIED_TOOL_NAMES] } },
+      manifest: { id: 'tender-radar', version: '1.0.0', surface: { type: 'chat' }, capabilities: { tools: [...unifiedNames] } },
     } as any;
     const saddle = buildAgentSaddle(agent, 'C:/ws', 'C:/ws', undefined, undefined, undefined, false);
     expect((saddle as any).unifiedTools).toBeUndefined();
     const handler = vi.fn();
-    const propose = vi.fn(async () => ({ approved: false, status: 'denied' }));
     const requestAction = vi.fn(async (request: any) => ({
       requestId: request.requestId, status: 'executed' as const,
       decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: { ok: true },
     }));
     const declarations = TENDER_RADAR_TOOL_DECLARATIONS.map((decl) => ({ ...decl, handler }));
-    const defs = resolveToolDefinitions([...P0B_UNIFIED_TOOL_NAMES], {
+    const defs = resolveToolDefinitions([...unifiedNames], {
       cwd: 'C:/ws', workspaceRoot: 'C:/ws', requestAction,
       extraTools: declarations,
     } as any);
-    expect(defs).toHaveLength(P0B_UNIFIED_TOOL_NAMES.length);
+    expect(defs).toHaveLength(unifiedNames.length);
     const status = defs.find((d) => d.name === 'tender_status')!;
     await (status as any).execute('c1', { targetTenderId: 'T-42', status: 'following' }, undefined, undefined, {});
     expect(requestAction).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'tender.status', args: { targetTenderId: 'T-42', status: 'following' } }));
-    expect(propose).not.toHaveBeenCalled();
     expect(handler).not.toHaveBeenCalled();
     const sdkSource = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'agent-host', 'src', 'pi-sdk-runtime.ts'), 'utf8');
     expect(sdkSource).toContain('requestAction: requestActionFromTool');

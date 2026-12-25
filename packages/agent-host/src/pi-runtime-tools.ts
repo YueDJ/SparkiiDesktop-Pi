@@ -123,4 +123,3 @@ export function buildPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolD
   });
 }
 
-export const buildUnifiedPiRuntimeTools = buildPiRuntimeTools;

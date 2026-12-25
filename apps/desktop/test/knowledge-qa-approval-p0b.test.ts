@@ -14,7 +14,6 @@ import {
   PLATFORM_MEMORY_DESCRIPTORS,
 } from '../electron/main/security/action-normalizer.js';
 import { fetchAndCacheDocument, SAFE_CACHE_EXTENSIONS } from '../electron/main/rag-open.js';
-import { P0B_UNIFIED_TOOLS } from '../electron/main/security/p0b-rollout.js';
 import { createConnectorActionExecutor } from '../electron/main/security/connector-action-executor.js';
 import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
@@ -64,8 +63,8 @@ describe('P0b-A4/A10 knowledge-qa', () => {
     expect(evaluatePolicy({
       action, grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true,
     })).toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
-    expect(P0B_UNIFIED_TOOLS.has('knowledge.fetch_document')).toBe(true);
-    expect(P0B_UNIFIED_TOOLS.has('knowledge.search')).toBe(true);
+    expect(action.toolName).toBe('knowledge.fetch_document');
+    expect(action.risk).toBe('read');
   });
 
   it('rag-cache path guard rejects traversal/unsafe extension and keeps writes inside cacheDir', async () => {

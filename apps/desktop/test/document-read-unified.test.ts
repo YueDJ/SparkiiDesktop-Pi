@@ -22,7 +22,6 @@ import { buildOldFileSummaryLines } from '../electron/main/security/approval-pre
 import { createRuntimeActionRouter } from '../electron/main/security/runtime-action-router.js';
 import { verifyDocumentReadTargets } from '../electron/main/security/document-access.js';
 import { evaluatePolicy, type TaskGrant } from '@sparkii/approval';
-import { P0B_UNIFIED_TOOLS } from '../electron/main/security/p0b-rollout.js';
 
 const grant: TaskGrant = {
   taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', actorId: 'u1',
@@ -59,7 +58,7 @@ describe('P0b-A10 document.read unified', () => {
     const action = await normalizer.normalize({ requestId: 'r1', toolName: 'document.read', args: { documents: ['C:/trusted/a.pdf'] } }, grant);
     expect(evaluatePolicy({ action, grant, profilePolicy: { requireApproval: [], timeoutMs: 300000 }, platformReady: true }))
       .toMatchObject({ decision: 'allow', ruleId: 'trusted.read' });
-    expect(P0B_UNIFIED_TOOLS.has('document.read')).toBe(true);
+    expect(action.toolName).toBe('document.read');
   });
 
   it('document.read rejects multi-document and passes canonical documents; writes tool.read metadata without body or path', async () => {
