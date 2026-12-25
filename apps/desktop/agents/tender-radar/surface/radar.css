@@ -965,9 +965,10 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .radar-error-card,
 .tender-radar .removed-bar,
 .tender-radar .ui-fb.bw-decision-card { margin-bottom: 10px; }
-/* True fixed-height reserved slots (design §4.4/§9.2): the components set the exact pixel
-   height inline (empty and non-empty are identical). Longer cards scroll INSIDE the slot so
-   showing/dismissing an alert or archive banner never pushes KPI/table/body down. */
+/* Fixed-height slots for NON-EMPTY list alert/removed slots (design §4.4/§9.2): the components
+   omit the slot entirely when empty (so the healthy list has no reserved 204px band) and set the
+   exact pixel height inline when non-empty. Longer cards scroll INSIDE the slot so their content
+   growth never pushes KPI/table/body down. Archive/detail slots remain unchanged. */
 .tender-radar .radar-alert-slot,
 .tender-radar .radar-removed-slot,
 .tender-radar .archive-slot {
