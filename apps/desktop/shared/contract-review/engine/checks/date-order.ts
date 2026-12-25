@@ -13,6 +13,16 @@ const DATE_KEY_MAP: Record<string, DateField> = {
   warranty_end: 'warrantyEnd',
 };
 
+/** 用户可见日期字段中文名；内部 machine key 仅保留在 details/custom pairs 中。 */
+const DATE_KEY_LABEL: Record<string, string> = {
+  sign_date: '签订日期',
+  effective_date: '生效日期',
+  start_date: '开始日期',
+  delivery_date: '交付日期',
+  acceptance_date: '验收日期',
+  warranty_end: '质保期截止',
+};
+
 export function checkDateOrder(ctx: CheckerContext): CheckerOutcome {
   const params = ctx.checkPoint.checker?.params ?? {};
   const rawPairs = Array.isArray(params.pairs)
@@ -54,7 +64,9 @@ export function checkDateOrder(ctx: CheckerContext): CheckerOutcome {
           : {}),
       };
       const quote = info.quote;
-      const rationale = `日期先后矛盾：${firstKey}（${firstDate}）晚于 ${secondKey}（${secondDate}）。`;
+      const firstLabel = DATE_KEY_LABEL[firstKey] ?? firstKey;
+      const secondLabel = DATE_KEY_LABEL[secondKey] ?? secondKey;
+      const rationale = `日期先后矛盾：${firstLabel}（${firstDate}）晚于 ${secondLabel}（${secondDate}）。`;
       findings.push({
         quote,
         anchor,

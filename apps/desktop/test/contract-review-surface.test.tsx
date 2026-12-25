@@ -1043,6 +1043,11 @@ describe('W6 导出面板（09/10）', () => {
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_审查意见书.docx');
     expect(dialog.textContent).toContain('导出需经现有审批门');
     expect(dialog.textContent).toContain('output/contract-review/');
+    // UI 口径：0 已采纳必须明示；“未定位”改为与导出实际 locate 结果不混淆的“原文锚点降级”，不承诺具体附录数
+    expect(screen.getByTestId('export-scope-summary').textContent).toContain('已采纳 0 条');
+    expect(screen.getByTestId('export-scope-summary').textContent).toContain('原文锚点降级');
+    expect(screen.getByTestId('export-scope-summary').textContent).not.toMatch(/· 未定位 \d+ 条/);
+    expect(screen.getByTestId('export-gate-hint').textContent).toContain('实际数量以导出结果提示为准');
     fireEvent.click(screen.getByTestId('export-kind-revised'));
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_修订版.docx');
     fireEvent.click(screen.getByTestId('export-kind-clean'));

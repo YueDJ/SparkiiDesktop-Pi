@@ -70,6 +70,7 @@ import {
   readReviewMeta,
   readResultPackage,
   updateReviewMeta,
+  writeDocumentStructure,
   writeEffectiveRules,
   writeEngineSnapshot,
   writePartialGroup,
@@ -810,6 +811,9 @@ export async function runContractOrchestrator(
       status: 'running' as const,
     };
     await writeReviewMeta(dataDir, userKey, meta);
+    // 结构单一真相：把本次审核真实使用的 DocumentStructure（含 parserVersion/text sha）
+    // 原子写入 reviewDir/structure.json，导出只读该文件，禁止导出时另起 pdfjs 重解析。
+    await writeDocumentStructure(dataDir, userKey, reviewId, structure, { parserVersion, source: 'review' });
 
     await writeProgressState((current) => ({
       ...current,

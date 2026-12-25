@@ -31,20 +31,20 @@ const KINDS: Array<{
     id: 'opinion',
     title: '审查意见书',
     badge: '默认',
-    description: '按发现分组列出原文、理由与建议改法；可直接发给对方或内部留档。',
+    description: '按发现分组列出原文引用、理由与建议改法；可直接发给对方或内部留档。',
     testId: 'export-kind-opinion',
   },
   {
     id: 'revised',
     title: '修订版',
     badge: 'Word 修订',
-    description: '在原合同上以修订模式标出增删改，并保留批注与依据。',
+    description: '始终包含完整原合同正文：已采纳项以修订模式标出增删改，需法务项保留批注，已采纳/需法务的无法定位或重叠项列入文末附录。',
     testId: 'export-kind-revised',
   },
   {
     id: 'clean',
     title: '清洁版',
-    description: '应用已采纳的改法，输出可直接签署的干净文本。',
+    description: '始终包含完整原合同正文并接受全部已采纳改法，输出可直接签署的干净文本；已采纳/需法务的无法定位或重叠项列入文末附录。',
     testId: 'export-kind-clean',
   },
 ];
@@ -273,9 +273,13 @@ export function ExportPanel(props: ExportPanelProps) {
                 <div className="cr-export-options" role="radiogroup" aria-label="导出格式">
                   {KINDS.map((item) => {
                     const active = kind === item.id;
-                    const desc = item.id === 'clean' && counts.accepted > 0
-                      ? `应用已采纳的改法（${counts.accepted} 条），输出可直接签署的干净文本。`
-                      : item.description;
+                    const desc = item.id === 'clean'
+                      ? counts.accepted > 0
+                        ? `应用已采纳的改法（${counts.accepted} 条），输出可直接签署的干净文本（保留完整原合同正文）。`
+                        : '当前已采纳 0 条：输出完整原合同正文（未采纳任何修改），可直接签署或继续人工批注。'
+                      : item.id === 'revised' && counts.accepted === 0
+                        ? '当前已采纳 0 条：输出完整原合同正文，需法务确认项以批注标出，无法定位或重叠项列入文末附录。'
+                        : item.description;
                     return (
                       <button
                         key={item.id}
@@ -306,8 +310,11 @@ export function ExportPanel(props: ExportPanelProps) {
               <div className="cr-export-row">
                 <div className="cr-field cr-export-scope">
                   <span className="cr-field-label">导出范围</span>
-                  <div className="cr-readonly-value">
-                    全部发现 {counts.total} 条{counts.accepted > 0 ? ` · 已采纳 ${counts.accepted} 条` : ''} · 需法务确认 {counts.needsLegal} 条
+                  <div className="cr-readonly-value" data-testid="export-scope-summary">
+                    全部发现 {counts.total} 条 · 已采纳 {counts.accepted} 条 · 需法务确认 {counts.needsLegal} 条 · 原文锚点降级 {counts.unlocated} 条
+                  </div>
+                  <div className="cr-hint" data-testid="export-gate-hint">
+                    修订版/清洁版始终输出完整原合同正文；导出时会按合同结构重新定位：无法定位或与其他修改重叠的已采纳/需法务项会列入文末「未自动应用的建议」，实际数量以导出结果提示为准。
                   </div>
                 </div>
                 <div className="cr-field cr-export-name-field">

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
-import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
+import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, createWorkflowRouteAction, type WorkflowRunHooks } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
@@ -12,6 +12,7 @@ import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
+import { rebuildContractStructure } from './contract-review/structure-rebuild.js';
 import { runContractOrchestrator } from './contract-review/orchestrator.js';
 import { retrieveContractKnowledge } from './contract-review/knowledge-retrieve.js';
 import { resolveLawLibrary } from './contract-review/law-library-client.js';
@@ -6417,10 +6418,46 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       audit: exportAudit,
       bindSavePath: contractBindSavePath,
       loadStructure: async (meta) => {
+        // 历史 review 无 structure.json 时才走这里：必须与审核同一 executeDocumentRead/OCR 链路重建。
+        // 仅允许当前合同审核会话读取该 review meta 自己记录的文档路径（归属校验已由导出服务前置），
+        // 不使用 pdfjs 原生解析（扫描 PDF 文本层为空 -> 0 blocks 空结构），并记录解析诊断元数据。
         const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
-        if (!documentPath) return null;
-        const parsed = await parseDocument(documentPath, { includeStructure: true });
-        return parsed.structure ?? null;
+        const sessionId = typeof meta?.sessionId === 'string' ? meta.sessionId : '';
+        if (!documentPath || !sessionId) return null;
+        const session = rt.chatSessions.get(sessionId);
+        if (!session || session.profileId !== 'contract-review') return null;
+        const fileName = typeof meta?.document?.fileName === 'string' ? meta.document.fileName : basename(documentPath);
+        try {
+          const structure = await rebuildContractStructure({
+            documentPath,
+            sessionId,
+            actor: rt.subject.userId,
+          });
+          void logger.log({
+            level: 'info',
+            msg: 'contract structure rebuilt from document.read',
+            ctx: {
+              sessionId,
+              reviewId: typeof meta?.reviewId === 'string' ? meta.reviewId : undefined,
+              fileName,
+              parserVersion: structure?.parserVersion,
+              blocks: structure?.blocks?.length ?? 0,
+            },
+          });
+          return structure;
+        } catch (error) {
+          void logger.log({
+            level: 'warn',
+            msg: 'contract structure rebuild failed',
+            ctx: {
+              sessionId,
+              reviewId: typeof meta?.reviewId === 'string' ? meta.reviewId : undefined,
+              fileName,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
+          throw error;
+        }
       },
       propose: createContractExportProposeContext({
         rt,

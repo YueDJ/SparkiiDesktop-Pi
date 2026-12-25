@@ -351,8 +351,8 @@ function assertTraps(ctx: GoldenContext, result: ReviewResultPackage, evaluation
     } else if (trap === 'date-order') {
       const items = result.items.filter((candidate) => candidate.ruleId === 'delivery-001' && candidate.source.includes('deterministic'));
       expect(items.length, `${ctx.id} date-order findings`).toBeGreaterThanOrEqual(2);
-      expect(items.some((item) => item.rationale.includes('sign_date') && item.rationale.includes('effective_date'))).toBe(true);
-      expect(items.some((item) => item.rationale.includes('delivery_date') && item.rationale.includes('acceptance_date'))).toBe(true);
+      expect(items.some((item) => item.rationale.includes('签订日期') && item.rationale.includes('生效日期'))).toBe(true);
+      expect(items.some((item) => item.rationale.includes('交付日期') && item.rationale.includes('验收日期'))).toBe(true);
     } else if (trap === 'party-consistency') {
       const item = result.items.find((candidate) => candidate.ruleId === 'gen-002' && candidate.source.includes('deterministic'));
       expect(item, `${ctx.id} party-consistency finding`).toBeDefined();

@@ -89,6 +89,32 @@ describe('P0b connector action executor', () => {
     expect(denied).toMatchObject({ ok: false, error: { code: 'TARGET_DENIED', ruleId: 'workspace.input-readonly' }, audited: true });
   });
 
+  it('report.export creates missing target parent directory so first export in a new workspace succeeds', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-newdir-'));
+    const out = join(dir, 'output', 'contract-review', 'first.docx');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx', path: out }, payloadHash: hashPayload({ title: 'T', format: 'docx', path: out }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const executor = createConnectorActionExecutor({
+      broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true,
+      pathProbe: { inspect: async () => ({ canonicalPath: out, isReparsePoint: false, linkCount: 1, exists: false, isDirectory: false }) } as any,
+      authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }),
+      buildOldFileSummaryLines: async () => [], dataDir: dir,
+      capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any,
+      resolveExportPath: async () => out, external: {}, document: {} as any, knowledge: {} as any,
+    });
+    const res = await executor.executeApprovedExport({
+      proposal: P1, action, grant: { taskId: 't1', sessionId: 's1', profileId: 'p1', agentId: 'a1', actorId: 'u1', workspaceRoot: dir } as any,
+      admission: toMainAdmissionToken(token), auditMode: 'engine-action', audit,
+      state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any,
+      assertOwner: () => {},
+      bindSavePath: async () => ({ ok: true, canonicalPath: out, approvedAction: action, canonicalProposal: P1, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } }) as any,
+    });
+    expect(res.ok).toBe(true);
+    expect(existsSync(out)).toBe(true);
+    expect(readFileSync(out).length).toBeGreaterThan(0);
+  });
+
   it('engine audit sequence has exact rows and business mode writes zero action events', () => {
     const r = mapConnectorExportOutcome({ ok: false, error: { code: 'APPROVAL_INVALIDATED', message: 'x', ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: true });
     expect(r).toEqual({ failure: { decision: 'denied', code: 'APPROVAL_INVALIDATED', message: 'x', ruleId: 'approval.invalidated', audited: true } });
