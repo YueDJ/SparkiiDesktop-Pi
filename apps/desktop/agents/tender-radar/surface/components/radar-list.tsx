@@ -9,8 +9,9 @@ import {
 } from '../model.js';
 
 const statusNames: Record<string, string> = STATUS_FILTER_LABELS;
-/** True fixed slot heights (px): empty and non-empty slots have exactly the same height.
- *  Taller alert content scrolls inside the slot instead of pushing the KPI/table down. */
+/** Fixed heights (px) for NON-EMPTY list alert/removed slots. Empty slots are not rendered,
+ *  so the default healthy list keeps only the heading's 16px spacing; while a card is shown,
+ *  its slot height stays fixed and taller content scrolls inside instead of pushing the KPI/table down. */
 export const RADAR_ALERT_SLOT_HEIGHT = 76;
 export const RADAR_REMOVED_SLOT_HEIGHT = 60;
 export interface RadarFacets { categories: string[]; regions: string[] }
@@ -233,35 +234,39 @@ export function RadarList({
   const pendingRemoved = (removed ?? []).filter((row) => !row.acknowledged);
   const archivedEmpty = !searchMode && lifecycle === 'archived' && items.length === 0;
   const searchQ = filters.q.trim();
+  // Empty slots are not rendered at all (not just hidden): in the normal healthy state they
+  // must contribute 0px so the heading→KPI gap is only .radar-heading's 16px margin-bottom.
+  const showAlertSlot = forbidden || Boolean(error);
+  const showRemovedSlot = pendingRemoved.length > 0;
 
   return <div className="radar-list-view">
     <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" aria-label="刷新" onClick={onRefresh} disabled={loading}><Icon name="refresh" />{loading ? '同步中…' : '刷新'}</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
-    <StatusSlot
+    {offline ? <StatusSlot
       testId="radar-offline-slot"
       tone="error"
-      text={offline ? (items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机') : ''}
-      action={offline ? <button type="button" className="btn small" onClick={onRefresh}>重试</button> : undefined}
-    />
-    <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty={!forbidden && !error ? 'true' : 'false'} style={{ height: RADAR_ALERT_SLOT_HEIGHT }}>
+      text={items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机'}
+      action={<button type="button" className="btn small" onClick={onRefresh}>重试</button>}
+    /> : null}
+    {showAlertSlot ? <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty="false" style={{ height: RADAR_ALERT_SLOT_HEIGHT }}>
       {forbidden ? <div role="alert" className="radar-forbidden-slot" data-testid="radar-forbidden-card"><DecisionCard
         tone="error"
         testId="radar-forbidden-decision"
         title="当前账号无权查看团队商机"
         detail="你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。"
         actions={<button type="button" className="btn small primary" data-testid="radar-forbidden-recheck" onClick={onRecheck ?? onRefresh}>重新检查</button>}
-      /></div> : error ? <div role="alert"><DecisionCard
+      /></div> : <div role="alert"><DecisionCard
         tone="error"
         testId="radar-error-card"
         title="读取失败"
-        detail={error}
+        detail={error ?? ''}
         actions={<>
           <button type="button" className="btn small" onClick={onRefresh}>重试</button>
           <button type="button" className="btn small ghost" onClick={() => onDismissError?.()}>关闭</button>
         </>}
-      /></div> : null}
-    </div>
-    <div className="radar-removed-slot" data-testid="radar-removed-slot" data-empty={pendingRemoved.length === 0 ? 'true' : 'false'} style={{ height: RADAR_REMOVED_SLOT_HEIGHT }}>
-      {pendingRemoved.length > 0 ? <DecisionCard
+      /></div>}
+    </div> : null}
+    {showRemovedSlot ? <div className="radar-removed-slot" data-testid="radar-removed-slot" data-empty="false" style={{ height: RADAR_REMOVED_SLOT_HEIGHT }}>
+      <DecisionCard
         tone="info"
         testId="removed-bar"
         title={removedBarTitle(pendingRemoved)}
@@ -269,9 +274,9 @@ export function RadarList({
           <button type="button" className="btn small" data-testid="removed-view-open" onClick={() => setRemovedOpen(true)}>查看</button>
           <button type="button" className="btn small ghost" data-testid="removed-ack" onClick={() => onAcknowledgeRemoved?.()}>关闭</button>
         </>}
-      /> : null}
-    </div>
-    <StatusSlot testId="search-mode-note" tone="info" text={searchMode ? '搜索显示平台商机；本机手动商机请清除搜索后查看' : ''} />
+      />
+    </div> : null}
+    {searchMode ? <StatusSlot testId="search-mode-note" tone="info" text="搜索显示平台商机；本机手动商机请清除搜索后查看" /> : null}
     {!searchMode ? <section className="kpi-grid" aria-label="商机概览">
       <button className="kpi-card card" onClick={reset}><span className="kpi-label">{hasMore ? '已加载商机' : '全部商机'}</span><strong>{kpis.total}</strong><small>{hasMore ? '继续滚动加载更多' : '当前可见范围'}</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'strong', status: 'all', urgent: false, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot green" />强匹配</span><strong>{kpis.strong}</strong><small>匹配度 ≥ 80</small></button>

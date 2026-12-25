@@ -1193,7 +1193,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
     await waitFor(() => expect(screen.getByText('本机手动商机')).toBeTruthy());
     expect(screen.queryByText('搜索403商机')).toBeNull();
-    expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true');
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
   }, 20_000);
 
   it('B6 search 加载更多 403 triggers forbidden cleanup once (no retry), clears search results and shows forbidden state', async () => {
@@ -1222,7 +1222,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(pageRequests).toHaveLength(2);
     expect(pageRequests[1]?.query?.cursor).toBe('o:50');
     expect(screen.queryByText('分页结果一')).toBeNull();
-    expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true');
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
     expect(localActionMock.mock.calls.filter((call) => call[1] === 'radar.lifecycle.forbidden')).toHaveLength(1);
   }, 20_000);
 
@@ -1609,7 +1609,7 @@ describe('M1 real ConnectorTransport PLATFORM_ACCESS_DISABLED/403 read path', ()
     expect(card.textContent).toContain('当前账号无权查看团队商机');
     expect(screen.queryByText('搜索403商机')).toBeNull();
     expect(await screen.findByText('本机手动商机')).toBeTruthy();
-    expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true');
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
     expect(screen.queryByTestId('radar-error-card')).toBeNull();
     expect(screen.queryByText(/当前离线/)).toBeNull();
     await waitFor(() => expect(mounted.localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'ACCESS_DISABLED' })));
@@ -1658,7 +1658,7 @@ describe('M1 real ConnectorTransport PLATFORM_ACCESS_DISABLED/403 read path', ()
     expect(card.textContent).toContain('当前账号无权查看团队商机');
     expect(screen.queryByText('分页结果一')).toBeNull();
     expect(await screen.findByText('本机手动商机')).toBeTruthy();
-    expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true');
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
     expect(screen.queryByTestId('radar-error-card')).toBeNull();
     expect(screen.queryByText(/当前离线/)).toBeNull();
     await waitFor(() => expect(mounted.localActionMock).toHaveBeenCalledWith('tender-radar', 'radar.lifecycle.forbidden', expect.objectContaining({ code: 'ACCESS_DISABLED' })));
@@ -1729,7 +1729,7 @@ describe('M2 uncached search detail 404 tombstone semantics', () => {
       expect(await screen.findByTestId('removed-bar')).toBeTruthy();
       expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见');
       fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
-      await waitFor(() => expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true'));
+      await waitFor(() => expect(screen.queryByTestId('search-mode-note')).toBeNull());
       fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
       await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
       // stale list/delta re-upsert at rev12 cannot revive the removed row.
@@ -1770,7 +1770,7 @@ describe('M2 uncached search detail 404 tombstone semantics', () => {
       fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
       expect(screen.queryByTestId('removed-bar')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
-      await waitFor(() => expect(screen.getByTestId('search-mode-note').getAttribute('data-empty')).toBe('true'));
+      await waitFor(() => expect(screen.queryByTestId('search-mode-note')).toBeNull());
       fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
       await waitFor(() => expect(mounted.lifecycle.listRemoved('user-A')).toEqual([]));
       expect(screen.queryByTestId('removed-bar')).toBeNull();
@@ -1848,21 +1848,21 @@ describe('M3 lifecycle=false + delta=true gated UI', () => {
 });
 
 describe('P1-7 closeout — fixed slots, forbidden empty state, search status chip, removed copy, subresource retry', () => {
-  it('reserves true fixed-height alert/removed/archive/detail slots; empty and non-empty heights are equal (no layout shift)', () => {
+  it('omits empty list slots (KPI directly after heading) while non-empty alert/removed keep fixed heights; detail slots stay fixed-height', () => {
     const active = teamTender({ id: 'A1', title: '活跃商机' });
     const removed: RemovedRow[] = [{ id: 'gone-1', reason: 'deleted', lastTitle: '已删商机', removedAt: 1700000000000, acknowledged: false }];
     const { container, rerender } = render(<RadarList
       items={[active]} filters={DEFAULT_FILTERS} setFilters={vi.fn()}
       loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
     />);
-    const slot = screen.getByTestId('radar-alert-slot');
-    const removedSlot = screen.getByTestId('radar-removed-slot');
-    expect(slot.getAttribute('data-empty')).toBe('true');
-    expect(removedSlot.getAttribute('data-empty')).toBe('true');
-    expect(slot.style.height).toBe(`${RADAR_ALERT_SLOT_HEIGHT}px`);
-    expect(removedSlot.style.height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
-    expect(getComputedStyle(slot).height).toBe(`${RADAR_ALERT_SLOT_HEIGHT}px`);
-    expect(getComputedStyle(removedSlot).height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
+    // Normal healthy state: all four list slots are out of the DOM, so the heading is
+    // immediately followed by the KPI grid (only .radar-heading's 16px margin-bottom remains).
+    expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
+    expect(screen.queryByTestId('radar-alert-slot')).toBeNull();
+    expect(screen.queryByTestId('radar-removed-slot')).toBeNull();
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
+    const heading = container.querySelector('.radar-heading');
+    expect(heading?.nextElementSibling).toBe(container.querySelector('.kpi-grid'));
     rerender(<RadarList
       items={[active]} filters={DEFAULT_FILTERS} setFilters={vi.fn()}
       loading={false} error="同步失败：平台服务出错" offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
@@ -1870,12 +1870,15 @@ describe('P1-7 closeout — fixed slots, forbidden empty state, search status ch
     />);
     // Error and pendingRemoved live in TWO separate fixed-height slots; neither grows the other.
     expect(container.querySelectorAll('.radar-alert-slot')).toHaveLength(1);
+    expect(container.querySelectorAll('.radar-removed-slot')).toHaveLength(1);
     expect(screen.getByTestId('radar-alert-slot').style.height).toBe(`${RADAR_ALERT_SLOT_HEIGHT}px`);
     expect(getComputedStyle(screen.getByTestId('radar-alert-slot')).height).toBe(`${RADAR_ALERT_SLOT_HEIGHT}px`);
     expect(screen.getByTestId('radar-removed-slot').style.height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
     expect(getComputedStyle(screen.getByTestId('radar-removed-slot')).height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
     expect(screen.getByTestId('radar-error-card')).toBeTruthy();
     expect(screen.getByTestId('removed-bar')).toBeTruthy();
+    expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
+    expect(screen.queryByTestId('search-mode-note')).toBeNull();
     cleanup();
 
     const actions = detailActions();
