@@ -236,7 +236,7 @@ export interface BidImportDeps {
    * 写交接单 + **提交 project.json** + 回滚 + 导航，全部在主进程。
    * 渲染层**不再预检**（plan §6-C1-4：预检删掉，判定只在命令内部做一次）。
    */
-  importTender(targetTenderId: string, action: string, force?: boolean): Promise<{
+  importTender(targetTenderId: string, action: string, force?: boolean, opportunityId?: string): Promise<{
     ok: boolean;
     sessionId?: string;
     code?: string;
@@ -263,6 +263,8 @@ export interface BidImportDeps {
 export interface BidImportOptions {
   /** F4 的「新建一份」：显式新建第二份（supersede），不复用已有的那一份。 */
   force?: boolean;
+  /** P2 additive: 来源机会 id（仅写入 project.json.source.opportunityId，不参与判重）。 */
+  opportunityId?: string;
 }
 
 export interface BidImporter {
@@ -369,7 +371,7 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
     return !opened || opened.ok !== false;
   };
 
-  const run = async (targetTenderId: string, force = false): Promise<BidImportResult> => {
+  const run = async (targetTenderId: string, force = false, opportunityId?: string): Promise<BidImportResult> => {
     /** 每个失败出口都要过一遍「是不是其实建好了」（F3 的物证判据）。 */
     const settle = async (err: BidImportErr): Promise<BidImportErr> => {
       if (err.ok || err.code === ALREADY_IMPORTING) return err;
@@ -387,7 +389,9 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
           return { ok: true, sessionId: found.sessionId, reused: true };
         }
       }
-      const result = await deps.importTender(targetTenderId, BID_IMPORT_ACTION, force || undefined);
+      const result = opportunityId
+        ? await deps.importTender(targetTenderId, BID_IMPORT_ACTION, force || undefined, opportunityId)
+        : await deps.importTender(targetTenderId, BID_IMPORT_ACTION, force || undefined);
       if (!result.ok || typeof result.sessionId !== 'string' || !result.sessionId) {
         let source: unknown = result.code
           ? { code: result.code, message: result.message }
@@ -413,6 +417,8 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
 
   const importOnce = (targetTenderId: string, options?: BidImportOptions): Promise<BidImportResult> => {
     const force = options?.force === true;
+    const opportunityId = typeof options?.opportunityId === 'string' && options.opportunityId.trim() && options.opportunityId.trim() !== targetTenderId
+      ? options.opportunityId.trim() : undefined;
     // 快路径缓存只适用于“不新建”的那条路；显式新建必须真的走一次命令。
     if (!force) {
       const done = imported.get(targetTenderId);
@@ -423,7 +429,7 @@ export function createBidImporter(deps: BidImportDeps): BidImporter {
       return Promise.resolve(failure(ALREADY_IMPORTING, ALREADY_IMPORTING));
     }
     active = true;
-    const pending = run(targetTenderId, force).finally(() => { inFlight.delete(targetTenderId); active = false; });
+    const pending = run(targetTenderId, force, opportunityId).finally(() => { inFlight.delete(targetTenderId); active = false; });
     inFlight.set(targetTenderId, pending);
     return pending;
   };

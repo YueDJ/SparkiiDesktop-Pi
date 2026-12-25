@@ -90,6 +90,8 @@ export type BidImportSource = 'renderer' | 'tool';
 export interface BidImportRequest {
   agentId: string;
   targetTenderId: string;
+  /** P2 additive: 来源机会 id（不参与判重；不得与 targetTenderId 相同）。 */
+  opportunityId?: string;
   source: BidImportSource;
   /** `session:<id>` / `desktop:<principal>`：平台侧的 owner，审计与传输都用它。 */
   owner: string;
@@ -375,7 +377,11 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
     // 4. 先建会话（拿到 sessionId + 工作区）——fenced 写盘要求会话先存在。
     const created = await host.createSession({
       agentId: request.agentId,
-      promptContext: { targetTenderId: request.targetTenderId, tender: verified.target },
+      promptContext: {
+        targetTenderId: request.targetTenderId,
+        tender: verified.target,
+        ...(request.opportunityId ? { opportunityId: request.opportunityId } : {}),
+      },
       files: attachments.files,
     });
     if (!created.ok) {
@@ -450,9 +456,10 @@ export function createBidImportCommand(host: BidImportHost): BidImportCommand {
         ...(raw?.serviceId ? { serviceId: raw.serviceId } : {}),
         ...(raw?.action ? { action: raw.action } : {}),
         ...(raw?.force === true ? { force: true } : {}),
+        ...(typeof raw?.opportunityId === 'string' && raw.opportunityId.trim() ? { opportunityId: raw.opportunityId.trim() } : {}),
       };
       const target = request.targetTenderId;
-      if (!target || !request.owner) {
+      if (!target || !request.owner || (request.opportunityId !== undefined && request.opportunityId === target)) {
         // 形状不对：不碰网络、不建东西，也不写成「平台拒绝」。
         await host.auditContext({
           owner: request.owner, serviceId: request.serviceId ?? BID_IMPORT_SERVICE,

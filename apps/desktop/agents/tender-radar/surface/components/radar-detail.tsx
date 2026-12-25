@@ -13,10 +13,10 @@ import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 export const ARCHIVE_SLOT_HEIGHT = 78;
 export const DETAIL_ALERT_SLOT_HEIGHT = 92;
 import {
-  ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
+  ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, accountMatchBaseCopy, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, parseFailureReasonLabel, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
-  type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
+  creditCodeMissingMarker, type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
 
 export interface AttachmentBytes { name: string; bytes: Uint8Array; contentType?: string; warning?: string }
@@ -403,6 +403,7 @@ function ChangeFeed({ entries }: { entries: ChangeEntry[] }) {
     {/* 平台没给发生时间就不印「—」：那是缺数据，不是时间。 */}
     {entry.at ? <div className="tl-time">{formatWhen(entry.at)}</div> : null}
     <div className="tl-title" data-testid="change-title" title={entry.hint}>{entry.title}</div>
+    {entry.badge ? <div className="tl-badges"><span className="badge outline" data-testid="change-badge">{entry.badge}</span></div> : null}
     {entry.details?.length
       ? entry.details.map((line, index) => <div className="tl-text" key={`${entry.id}-${index}`} data-testid="change-detail">{line}</div>)
       : entry.detail ? <div className="tl-text" data-testid="change-detail">{entry.detail}</div> : null}
@@ -436,7 +437,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, lifecycleEnabled = true }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, lifecycleEnabled = true, crmEnabled = false }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -466,6 +467,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   offline?: boolean;
   /** Per-bit lifecycle capability: ready+lifecycle=false never shows archived read-only/banner chrome. */
   lifecycleEnabled?: boolean;
+  /** P2 CRM gate: only crm:true renders tender detail account-match hint. */
+  crmEnabled?: boolean;
   /** P1-4 team annotations + local notes two-zone panel (only when capabilities.annotations=true). */
   annotationPanel?: ReactNode;
   /** Persistent error cards must be manually dismissible (shared/feedback §9.2). */
@@ -848,6 +851,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{archived ? <span className="badge outline archived-badge" data-testid="detail-archived-badge">已归档</span> : null}{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
         {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
         <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
+        {crmEnabled && !privateItem && (item as { accountMatch?: string | null }).accountMatch ? <div className="opportunity-match-hint" data-testid="detail-match-hint"><span>{accountMatchBaseCopy((item as { accountMatch?: string | null }).accountMatch)}</span>{(item as { creditCodeMissing?: boolean }).creditCodeMissing ? <span className="badge outline">{creditCodeMissingMarker(true)}</span> : null}</div> : null}
       </header>
       <div className="archive-slot" data-testid="archive-slot" data-empty={archived ? 'false' : 'true'} style={{ height: ARCHIVE_SLOT_HEIGHT }}>
         {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">

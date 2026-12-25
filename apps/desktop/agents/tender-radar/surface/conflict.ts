@@ -1,4 +1,7 @@
-import type { Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
+import type { AccountMatch, Stage, Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
+
+const STAGE_VALUES = new Set(['lead', 'following', 'bidding', 'submitted', 'won', 'lost']);
+const isStage = (value: unknown): value is Stage => typeof value === 'string' && STAGE_VALUES.has(value);
 import { STATUS_FILTER_LABELS, UNCLAIMED_ARCHIVED_RESULT_HINT, formatWhen, isOpaqueUserId, type Opportunity } from './model.js';
 
 export type ConflictAction =
@@ -207,15 +210,27 @@ export function mergeConflictCurrentIntoTender(item: Tender, current: TenderConf
   return merged;
 }
 
-/** Apply the 6-field write lifecycle echo onto a local Tender (legacy responses lack them -> no change). */
+/** Apply the 6-field write lifecycle echo + P2 additive fields onto a local Tender (absent -> no change). */
 export function applyWriteLifecycle<T extends TenderWriteLifecycle>(item: Tender, response: T): Tender {
   const next: Tender = { ...item };
+  const additive = response as unknown as Record<string, unknown>;
   if (typeof response.revision === 'number' && Number.isSafeInteger(response.revision) && response.revision >= 0) next.revision = response.revision;
   if (typeof response.contentVersion === 'number' && Number.isSafeInteger(response.contentVersion)) next.contentVersion = response.contentVersion;
   if (typeof response.attachmentsVersion === 'number' && Number.isSafeInteger(response.attachmentsVersion)) next.attachmentsVersion = response.attachmentsVersion;
   if (response.archiveState === 'active' || response.archiveState === 'archived') next.archiveState = response.archiveState;
   if (response.archivedAt === null || typeof response.archivedAt === 'string') next.archivedAt = response.archivedAt;
   if (response.archiveReason === null || response.archiveReason === 'deadline_passed' || response.archiveReason === 'manual') next.archiveReason = response.archiveReason;
+  // P2 additive top-level merge (N3/B12): present-only, missing keys never fabricated; archiveReason stays P1 two-value.
+  if (typeof additive.opportunityId === 'string' && additive.opportunityId) next.opportunityId = additive.opportunityId;
+  if (isStage(additive.stage)) next.stage = additive.stage;
+  if (typeof additive.paused === 'boolean') next.paused = additive.paused;
+  if (Array.isArray(additive.allowedNextStages)) next.allowedNextStages = additive.allowedNextStages.filter(isStage);
+  if (Array.isArray(additive.adminRollbackStages)) next.adminRollbackStages = additive.adminRollbackStages.filter(isStage);
+  if (additive.accountId === null || typeof additive.accountId === 'string') next.accountId = additive.accountId;
+  if (additive.accountMatch === null || additive.accountMatch === 'exact_credit' || additive.accountMatch === 'exact_name' || additive.accountMatch === 'created') {
+    next.accountMatch = additive.accountMatch as AccountMatch | null;
+  }
+  if (typeof additive.creditCodeMissing === 'boolean') next.creditCodeMissing = additive.creditCodeMissing;
   return next;
 }
 

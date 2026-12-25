@@ -43,7 +43,7 @@ export interface TenderRadarPlatformApi {
    * → 导航」。`ok:true` 只在提交点之后；失败已在主进程回滚（`residue` 是残留清单）。
    * `force: true` = F4 的「新建一份」：显式新建第二份（判重只看最新一份，旧的不删）。
    */
-  bidImportTender?(request: { agentId: string; targetTenderId: string; source?: 'renderer' | 'tool'; force?: boolean }): Promise<{
+  bidImportTender?(request: { agentId: string; targetTenderId: string; source?: 'renderer' | 'tool'; force?: boolean; opportunityId?: string }): Promise<{
     ok: boolean;
     sessionId?: string;
     projectId?: string;

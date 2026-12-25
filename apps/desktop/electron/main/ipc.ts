@@ -3539,6 +3539,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         const accountKey = resolved.accountKey ?? 'local';
         const tender = input.handoff.promptContext.tender as Record<string, unknown>;
         const snapshot = snapshotFromTender(tender, Date.now());
+        const rawOpportunityId = input.handoff.promptContext.opportunityId;
+        const opportunityId = typeof rawOpportunityId === 'string'
+          && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(rawOpportunityId)
+          && !/^[A-Za-z]:/.test(rawOpportunityId)
+          && rawOpportunityId !== String(input.handoff.promptContext.targetTenderId ?? '')
+          ? rawOpportunityId : undefined;
         const imported = await importTenderHandoff({
           api: importWorkspaceApi(input.sessionId),
           sessionId: input.sessionId,
@@ -3547,6 +3553,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           handoff: { ...input.handoff } as unknown as TenderHandoff,
         }, {
           accountId: accountKey,
+          ...(opportunityId ? { opportunityId } : {}),
           ...(snapshot ? { snapshot } : {}),
         });
         // commit 成功后用实际保存名重建首条 prompt 前缀：只引用 input/<saved>，
@@ -3637,7 +3644,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       : undefined;
   };
   ipcMain.handle('sparkii:bidImportTender', async (event, request: {
-    agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool'; force?: boolean;
+    agentId?: string; targetTenderId?: string; source?: 'renderer' | 'tool'; force?: boolean; opportunityId?: string;
   }) => {
     const principal = principalFor(event);
     if (!principal || !rt.externalServices) {
@@ -3645,6 +3652,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     const identityBlocked = importIdentityUnconfirmed();
     if (identityBlocked) return identityBlocked;
+    const rawTargetId = typeof request?.targetTenderId === 'string' ? request.targetTenderId.trim() : '';
+    const rawOpportunityId = typeof request?.opportunityId === 'string' ? request.opportunityId.trim() : '';
+    if (rawOpportunityId && ((rawOpportunityId === rawTargetId) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(rawOpportunityId))) {
+      return { ok: false, code: 'INVALID_ARGS', message: '机会 id 不能作为公告 id 导入', retryable: false };
+    }
     return bidImporter.importTender({
       agentId: typeof request?.agentId === 'string' ? request.agentId : BID_IMPORT_AGENT,
       targetTenderId: typeof request?.targetTenderId === 'string' ? request.targetTenderId : '',
@@ -3652,6 +3664,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       owner: ownerFor(principal),
       serviceId: BID_IMPORT_SERVICE,
       action: BID_IMPORT_ACTION,
+      // P2 additive: opportunityId only (never used as targetTenderId).
+      ...(rawOpportunityId ? { opportunityId: rawOpportunityId } : {}),
       // F4 的「新建一份」：显式新建第二份（判重只看最新一份，旧的不删）。
       ...(request?.force === true ? { force: true } : {}),
     });

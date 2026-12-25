@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import {
-  formatIfMatch, isStage, normalizeConflictCurrent, normalizeStageList, normalizeTenderDelta,
-  type TenderConflictCurrent, type TenderDelta, type TenderDeltaRemoved,
+  formatIfMatch, isStage, normalizeConflictCurrent, normalizeOpportunityConflictCurrent, normalizeOpportunityWriteResult, normalizeStageList, normalizeTenderDelta,
+  type OpportunityConflictCurrent, type OpportunityWriteResult, type TenderConflictCurrent, type TenderDelta, type TenderDeltaRemoved,
 } from '@sparkii/connectors';
 import { createRadarLifecycleDatabase, radarLifecycleSchemaVersion } from './radar-lifecycle-db.js';
 import type { RadarSyncStatus, RadarSyncStatusView } from './radar-sync-coordinator.js';
@@ -2213,6 +2213,191 @@ export class RadarLifecycleService {
     }
     if (typeof data.creditCodeMissing === 'boolean') merged.creditCodeMissing = data.creditCodeMissing;
     return this.upsertTender(accountKey, merged, 'write');
+  }
+
+  /** Resolve a cached tender row id by its payload additive `opportunityId` (N5 lookup helper). */
+  tenderIdForOpportunity(accountKey: string, opportunityId: string): string | undefined {
+    return this.findCacheRowByOpportunityId(accountKey, opportunityId)?.id;
+  }
+
+  private findCacheRowByOpportunityId(accountKey: string, opportunityId: string): { id: string; payload: Record<string, unknown> } | undefined {
+    if (!opportunityId) return undefined;
+    const rows = this.database.prepare('SELECT id, payload_json AS payloadJson FROM radar_tender WHERE account_key = ?')
+      .all(accountKey) as Array<{ id: string; payloadJson: string }>;
+    for (const row of rows) {
+      let payload: Record<string, unknown> | null = null;
+      try { payload = object(JSON.parse(row.payloadJson)); } catch { payload = null; }
+      if (payload && (payload.opportunityId === opportunityId || payload.id === opportunityId)) return { id: row.id, payload };
+    }
+    return undefined;
+  }
+
+  private locateOpportunityCacheRow(accountKey: string, tenderId: string | undefined, opportunityId: string | undefined): { id: string; payload: Record<string, unknown> } | undefined {
+    if (tenderId) {
+      const raw = this.database.prepare('SELECT id, payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?')
+        .get(accountKey, tenderId) as { id: string; payloadJson: string } | undefined;
+      if (raw) {
+        let payload: Record<string, unknown> = {};
+        try { payload = object(JSON.parse(raw.payloadJson)) ?? {}; } catch { payload = {}; }
+        return { id: raw.id, payload };
+      }
+    }
+    return opportunityId ? this.findCacheRowByOpportunityId(accountKey, opportunityId) : undefined;
+  }
+
+  private mirrorOpportunityArchiveReason(raw: unknown): string | null {
+    if (raw === 'deadline_passed') return 'deadline_passed';
+    if (raw === 'manual_abandoned' || raw === 'admin' || raw === 'manual') return 'manual';
+    return null;
+  }
+
+  private mergeOpportunitySharedFields(
+    base: Record<string, unknown>,
+    source: {
+      revision: number;
+      archiveState: 'active' | 'archived';
+      archivedAt: string | null;
+      archiveReason: unknown;
+      stage?: unknown;
+      paused?: unknown;
+      status?: unknown;
+      allowedNextStages?: unknown;
+      adminRollbackStages?: unknown;
+      ownerId?: string | null;
+      ownerName?: string | null;
+      accountId?: string | null;
+      accountMatch?: unknown;
+      creditCodeMissing?: unknown;
+      opportunityId?: string | null;
+      updatedAt: string;
+    },
+    hasOwnerFields: boolean,
+  ): Record<string, unknown> {
+    const existingFollowUp = object(base.followUp) ?? {};
+    const existingClaim = object(base.claim);
+    const merged: Record<string, unknown> = {
+      ...base,
+      privacy: 'team',
+      revision: source.revision,
+      archiveState: source.archiveState,
+      archivedAt: source.archivedAt,
+      archiveReason: this.mirrorOpportunityArchiveReason(source.archiveReason),
+      updatedAt: source.updatedAt,
+    };
+    if (isStage(source.stage)) merged.stage = source.stage;
+    if (typeof source.paused === 'boolean') merged.paused = source.paused;
+    const allowed = normalizeStageList(source.allowedNextStages);
+    if (allowed !== undefined) merged.allowedNextStages = allowed;
+    const rollback = normalizeStageList(source.adminRollbackStages);
+    if (rollback !== undefined) merged.adminRollbackStages = rollback;
+    if (typeof source.opportunityId === 'string' && source.opportunityId) merged.opportunityId = source.opportunityId;
+    if (typeof source.status === 'string' && source.status) {
+      merged.followUp = { ...existingFollowUp, status: source.status, updatedAt: source.updatedAt };
+    } else {
+      merged.followUp = existingFollowUp;
+    }
+    if (hasOwnerFields) {
+      const ownerId = typeof source.ownerId === 'string' && source.ownerId.trim() ? source.ownerId.trim() : null;
+      const ownerName = typeof source.ownerName === 'string' && source.ownerName.trim() ? source.ownerName.trim() : null;
+      const followUp = { ...(object(merged.followUp) ?? {}) };
+      if (ownerId === null) {
+        delete merged.claim;
+        delete followUp.ownerUserId;
+        delete followUp.ownerName;
+      } else {
+        const sameClaim = existingClaim && existingClaim.userId === ownerId;
+        const existingClaimName = sameClaim && typeof existingClaim.userName === 'string' && existingClaim.userName ? existingClaim.userName : '';
+        merged.claim = {
+          userId: ownerId,
+          userName: ownerName ?? existingClaimName,
+          claimedAt: sameClaim && typeof existingClaim.claimedAt === 'string' ? existingClaim.claimedAt : source.updatedAt,
+        };
+        followUp.ownerUserId = ownerId;
+        if (ownerName !== null) followUp.ownerName = ownerName;
+        else delete followUp.ownerName;
+      }
+      merged.followUp = followUp;
+    }
+    if (hasOwnerFields || source.accountId !== undefined || source.accountMatch !== undefined || source.creditCodeMissing !== undefined) {
+      const accountId = typeof source.accountId === 'string' && source.accountId.trim() ? source.accountId.trim() : null;
+      merged.accountId = accountId;
+      merged.accountMatch = source.accountMatch === 'exact_credit' || source.accountMatch === 'exact_name' || source.accountMatch === 'created'
+        ? source.accountMatch : null;
+      merged.creditCodeMissing = source.creditCodeMissing === true;
+    }
+    if (Object.prototype.hasOwnProperty.call(merged, 'accountName') && merged.accountId === null) merged.accountName = null;
+    return merged;
+  }
+
+  /**
+   * P2 write success cache merge (contract v1.3 §6.2.0; spec §1.2②):
+   * locate existing row by tenderId or opportunityId, merge SQL columns + payload additive,
+   * then call the existing `upsertTender(..., 'write')` (detail_revision=NULL, attachment flags, broadcast).
+   * When no cache row exists, do nothing (never insert a fabricated tender).
+   */
+  applyOpportunityWriteResponse(accountKey: string, tenderId: string | undefined, opportunityId: string | undefined, rawData: unknown, _action?: string): RadarTenderRow | undefined {
+    const data: OpportunityWriteResult = normalizeOpportunityWriteResult(rawData);
+    const raw = object(rawData);
+    if (!raw || !Number.isSafeInteger(data.revision) || data.revision < 0) return undefined;
+    const located = this.locateOpportunityCacheRow(accountKey, tenderId || undefined, opportunityId || data.opportunityId || undefined);
+    if (!located) return undefined;
+    const base = located.payload;
+    const merged = this.mergeOpportunitySharedFields(base, {
+      revision: data.revision,
+      archiveState: data.archiveState,
+      archivedAt: data.archivedAt,
+      archiveReason: data.archiveReason,
+      stage: raw.stage,
+      paused: raw.paused,
+      status: raw.status,
+      allowedNextStages: raw.allowedNextStages,
+      adminRollbackStages: raw.adminRollbackStages,
+      ownerId: raw.ownerId === null || typeof raw.ownerId === 'string' ? raw.ownerId as string | null : null,
+      ownerName: raw.ownerName === null || typeof raw.ownerName === 'string' ? raw.ownerName as string | null : null,
+      accountId: raw.accountId === null || typeof raw.accountId === 'string' ? raw.accountId as string | null : null,
+      accountMatch: raw.accountMatch,
+      creditCodeMissing: raw.creditCodeMissing,
+      opportunityId: data.opportunityId || opportunityId || null,
+      updatedAt: data.updatedAt,
+    }, true);
+    merged.id = located.id;
+    merged.privacy = 'team';
+    if (typeof raw.title === 'string') merged.title = raw.title;
+    if (typeof raw.contentVersion === 'number' && Number.isSafeInteger(raw.contentVersion)) merged.contentVersion = raw.contentVersion;
+    if (typeof raw.attachmentsVersion === 'number' && Number.isSafeInteger(raw.attachmentsVersion)) merged.attachmentsVersion = raw.attachmentsVersion;
+    return this.upsertTender(accountKey, merged, 'write');
+  }
+
+  /**
+   * P2 409/428 opportunity `error.current` merge (spec §1.2②): only fields present in current
+   * are updated; contentVersion/attachmentsVersion/title/buyer/deadline/archiveOverride stay.
+   */
+  applyOpportunityConflictCurrent(accountKey: string, rawCurrent: unknown, _code?: string): RadarTenderRow | undefined {
+    const current: OpportunityConflictCurrent | undefined = normalizeOpportunityConflictCurrent(rawCurrent);
+    if (!current) return undefined;
+    const located = this.locateOpportunityCacheRow(accountKey, current.tenderId || undefined, current.opportunityId || current.id);
+    if (!located) return undefined;
+    const merged = this.mergeOpportunitySharedFields(located.payload, {
+      revision: current.revision,
+      archiveState: current.archiveState,
+      archivedAt: current.archivedAt,
+      archiveReason: current.archiveReason,
+      stage: current.stage,
+      paused: current.paused,
+      status: current.status,
+      allowedNextStages: current.allowedNextStages,
+      adminRollbackStages: current.adminRollbackStages,
+      ownerId: current.ownerId,
+      ownerName: current.ownerName,
+      accountId: current.accountId,
+      accountMatch: current.accountMatch,
+      creditCodeMissing: current.creditCodeMissing,
+      opportunityId: current.opportunityId || current.id,
+      updatedAt: current.updatedAt,
+    }, true);
+    merged.id = located.id;
+    merged.privacy = 'team';
+    return this.upsertTender(accountKey, merged, 'conflict');
   }
 
   /**

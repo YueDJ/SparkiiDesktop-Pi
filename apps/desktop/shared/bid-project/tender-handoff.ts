@@ -308,6 +308,8 @@ export interface TenderHandoffImportDeps {
 export interface TenderHandoffImportIdentity {
   /** 主进程 `resolveAccount()` 解析出的 accountId（confirmed=userId，local='local'）。 */
   accountId?: string;
+  /** P2 additive: 机会详情导入时携带的机会 id（判重仍只看 targetTenderId）。 */
+  opportunityId?: string;
   /** 主进程核实过的 `GET /v1/tenders/:id` 快照。 */
   snapshot?: ProjectSourceSnapshot;
 }
@@ -400,6 +402,8 @@ export async function importTenderHandoff(
    */
   const targetTenderId = asString(handoff.promptContext.targetTenderId) ?? asString(handoff.promptContext.tender.id) ?? '';
   const accountId = typeof identity.accountId === 'string' && identity.accountId.trim() ? identity.accountId.trim() : undefined;
+  const identityOpportunityId = typeof identity.opportunityId === 'string' && identity.opportunityId.trim() ? identity.opportunityId.trim() : undefined;
+  const opportunityId = identityOpportunityId && identityOpportunityId !== targetTenderId ? identityOpportunityId : undefined;
   const snapshot = identity.snapshot;
   const project: ProjectFile = {
     ...newProject({
@@ -416,6 +420,7 @@ export async function importTenderHandoff(
           targetTenderId,
           importedAt,
           ...(accountId !== undefined ? { accountId } : {}),
+          ...(opportunityId !== undefined ? { opportunityId } : {}),
           ...(snapshot !== undefined ? { snapshot } : {}),
         },
       } : {}),
