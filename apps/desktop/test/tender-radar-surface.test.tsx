@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TenderRadarMockTransport, type TenderRadarTransport } from '../../../packages/connectors/src/tender-radar/index.js';
+import { TenderRadarMockTransport, containsContactData, type TenderRadarTransport } from '../../../packages/connectors/src/tender-radar/index.js';
 import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 import TenderRadarSurface from '../agents/tender-radar/surface/index.js';
 import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
@@ -14,7 +14,7 @@ import { installMemoryStorage } from './fixtures/memory-storage.js';
 import { createTenderRadarLocalActions } from '../electron/main/tender-radar-local-actions.js';
 import { TenderRadarViewSnapshots } from '../electron/main/tender-radar-view-snapshot.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
-import { DEFAULT_FILTERS, type Opportunity, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { DEFAULT_FILTERS, attachmentName, openableInPlace, type Opportunity, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 
 const privateItem: PrivateOpportunity = { kind: 'private', id: 'M1', title: '我的私有商机', region: '深圳', category: '商用净水', status: 'new', createdAt: '', updatedAt: '', attachments: [], timeline: [] };
@@ -745,6 +745,17 @@ describe('Tender Radar surface', () => {
     const card = await screen.findByTestId('bid-import-card');
     expect(card.textContent).toContain('平台拒绝了这个商机的导入：不在你的团队可见范围内。');
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
+  });
+  it('sanitized attachment fallback name cannot itself look like a phone number', () => {
+    // A random UUID can contain an 11-digit run shaped like a mobile number (e.g. ...18815326857);
+    // putting the raw id in the fallback name made uploadAttachment reject its own sanitized name.
+    const fallback = attachmentName('13800138000-王主任-需求.txt', 'file-00000000-0000-4000-8000-18815326857');
+    expect(fallback).not.toContain('13800138000');
+    expect(fallback).not.toContain('王主任');
+    expect(fallback.endsWith('.txt')).toBe(true);
+    expect(/\d/.test(fallback)).toBe(false);
+    expect(openableInPlace(fallback)).toBe(true);
+    expect(containsContactData(fallback)).toBe(false);
   });
   it('persists private attachment bytes locally and uploads them only after sharing', async () => {
     const transport = new TenderRadarMockTransport();
