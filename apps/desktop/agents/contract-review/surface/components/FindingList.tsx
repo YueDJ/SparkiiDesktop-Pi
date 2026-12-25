@@ -90,13 +90,15 @@ export function FindingList(props: FindingListProps) {
                       <span className="cr-fitem-right">
                         {decision.status === 'accepted' ? <span className="cr-tag cr-tag--ok">已采纳</span> : null}
                         {decision.status === 'ignored' ? <span className="cr-tag">已忽略</span> : null}
+                        {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent" data-testid="unlocated-badge">原文未定位</span> : null}
                         {decision.needsLegal ? <span className="cr-tag cr-tag--accent">需法务确认</span> : null}
                       </span>
                     </div>
-                    <div className="cr-fitem-quote">{item.quote}</div>
+                    <div className="cr-fitem-quote">{item.quote || '原文未定位（缺少可引用原文，请人工核对）'}</div>
                     <div className="cr-fitem-meta">
                       {item.anchor?.clauseNo ? `${item.anchor.clauseNo} · ` : ''}
                       {handled && decision.edited ? '改法已编辑' : ''}
+                      {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent" data-testid="unlocated-list-badge">未定位</span> : null}
                       {item.needsConfirm ? <span className="cr-tag cr-tag--accent" data-testid="needs-confirm-badge">需确认</span> : null}
                     </div>
                   </button>

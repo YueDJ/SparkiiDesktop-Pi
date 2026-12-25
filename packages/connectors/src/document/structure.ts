@@ -7,6 +7,38 @@ import {
   type HtmlNode,
 } from './html-markdown.js';
 import { pdfPagesToMarkdown, type PdfPageText } from './native-markdown.js';
+import {
+  detectRepeatedEdgeNoise,
+  isOcrHeaderFooterLine,
+  isOcrWatermarkLine,
+  isRepeatedEdgeLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  registerOcrNoiseOptions,
+  weakHeaderFooterShape,
+  type OcrNoiseFilterOptions,
+} from './ocr-noise.js';
+
+export {
+  DEFAULT_OCR_HEADER_FOOTER_PATTERNS,
+  DEFAULT_OCR_WATERMARK_BLACKLIST,
+  DEFAULT_OCR_WATERMARK_PATTERNS,
+  detectRepeatedEdgeNoise,
+  getOcrNoiseOptions,
+  isOcrDeterministicNoiseLine,
+  isOcrDocumentStructure,
+  isOcrHeaderFooterLine,
+  isOcrNoiseLine,
+  isOcrNoiseQuote,
+  isOcrPageHeadingLine,
+  isOcrWatermarkLine,
+  isOcrWeakHeaderFooterLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  parseOcrPageHeadingLine,
+  prepareOcrQuote,
+  registerOcrNoiseOptions,
+  type OcrNoiseFilterOptions,
+  type PreparedOcrQuote,
+} from './ocr-noise.js';
 
 export const DOC_STRUCTURE_PARSER_VERSION = 'doc-struct-v1';
 
@@ -552,10 +584,89 @@ export function buildPdfStructure(input: BuildPdfStructureInput): StructureBuild
   };
 }
 
-const PAGE_HEADING_RE = /^# 第\s*(\d+)\s*页/gm;
+const PAGE_HEADING_RE = /^#\s*第\s*(\d{1,4})\s*页(?:\s*[（(]?\s*(?:\/\s*)?共\s*\d{1,4}\s*页\s*[）)]?)?\s*$/gm;
+const OCR_EMPTY_BODY_WARNING = 'structure: OCR 正文在过滤水印/页眉页脚后为空，请核对扫描件质量与噪声规则';
 
-/** OCR / structure 引擎 markdown 按 `# 第 N 页` 生成 page anchors 与段落 blocks（无 bbox）。 */
-export function buildOcrStructure(text: string): StructureBuildResult {
+interface OcrPageLines {
+  page: number;
+  lines: LineRange[];
+}
+
+/**
+ * 过滤页内水印/页眉页脚，并计算跨页重复首尾行/同形弱页码；保持原始 char offsets。
+ * 规则：水印整行近似匹配（全页任意位置）；明确页码与自定义页眉页脚只在页首/页尾 2 行；
+ * `Page N of M`/`- N -`/`N/M` 还需跨页同形重复，避免误删页中表格/正文。
+ */
+function filterOcrPageLines(
+  pages: Array<{ page: number; lines: LineRange[] }>,
+  options: OcrNoiseFilterOptions,
+): OcrPageLines[] {
+  const staticFiltered = pages.map((page) => ({
+    page: page.page,
+    lines: page.lines.filter((line) => !isOcrWatermarkLine(line.text, options)),
+  }));
+  const repeated = pages.length >= 2
+    ? detectRepeatedEdgeNoise(staticFiltered.map((page) => page.lines.map((line) => line.text)), options)
+    : { top: new Set<string>(), bottom: new Set<string>() };
+
+  // 页边窗口：首尾各 2 行（水印已先行剔除，页脚/页眉只作用于页首尾）。
+  const edgeIndexes = (count: number): Set<number> => {
+    const set = new Set<number>();
+    for (let i = 0; i < Math.min(2, count); i += 1) set.add(i);
+    for (let i = Math.max(0, count - 2); i < count; i += 1) set.add(i);
+    return set;
+  };
+
+  const weakShapePages = new Map<string, Set<number>>();
+  const strongEdgeKeys = new Set<string>();
+  const weakEdgeKeys = new Map<string, string>(); // key -> shape
+  staticFiltered.forEach((page, pageIndex) => {
+    const edges = edgeIndexes(page.lines.length);
+    for (const index of edges) {
+      const line = page.lines[index]!;
+      const key = `${pageIndex}:${index}`;
+      if (isOcrHeaderFooterLine(line.text, options, 'strong')) {
+        strongEdgeKeys.add(key);
+      } else if (isOcrHeaderFooterLine(line.text, options, 'weak')) {
+        const shape = weakHeaderFooterShape(line.text);
+        weakEdgeKeys.set(key, shape);
+        const bucket = weakShapePages.get(shape) ?? new Set<number>();
+        bucket.add(pageIndex);
+        weakShapePages.set(shape, bucket);
+      }
+    }
+  });
+  const repeatedWeakShapes = new Set<string>();
+  const nonEmptyPageCount = staticFiltered.filter((page) => page.lines.length > 0).length;
+  const weakRepeatThreshold = Math.max(2, Math.ceil(nonEmptyPageCount * 0.75));
+  for (const [shape, pageSet] of weakShapePages) {
+    if (pageSet.size >= weakRepeatThreshold) repeatedWeakShapes.add(shape);
+  }
+
+  return staticFiltered.map((page, pageIndex) => {
+    const lines = page.lines.filter((line, index) => {
+      const key = `${pageIndex}:${index}`;
+      if (strongEdgeKeys.has(key)) return false;
+      const weakShape = weakEdgeKeys.get(key);
+      if (weakShape && repeatedWeakShapes.has(weakShape)) return false;
+      return !isRepeatedEdgeLine(line.text, index, page.lines.length, repeated);
+    });
+    return { page: page.page, lines };
+  });
+}
+
+/**
+ * OCR / structure 引擎 markdown 按 `# 第 N 页` 生成 page anchors 与段落 blocks（无 bbox）。
+ *
+ * - `# 第 N 页`（含带后缀页标题）只生成 page anchor，不进入 clause 正文（也不生成 heading block）；
+ * - 扫描 App 水印、页眉页脚（含跨页重复首尾行/同形弱页码）不进入 blocks；
+ * - `structure.text` 保持 OCR markdown 原文不变，char offsets / 文本 sha / JSON 结构与既有消费方兼容；
+ * - 正文全被过滤为空时在 warnings 中明确降级提示。
+ */
+export function buildOcrStructure(
+  text: string,
+  options: OcrNoiseFilterOptions = {},
+): StructureBuildResult {
   const headings: Array<{ page: number; index: number; lineEnd: number }> = [];
   PAGE_HEADING_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -568,84 +679,93 @@ export function buildOcrStructure(text: string): StructureBuildResult {
       lineEnd: lineEnd === -1 ? text.length : lineEnd,
     });
   }
+  const buildWarnings = (blocks: DocumentBlock[], base: string[] = []): string[] => {
+    const warnings = [...base];
+    if (blocks.length === 0 && text.trim().length > 0) warnings.push(OCR_EMPTY_BODY_WARNING);
+    return warnings;
+  };
   if (headings.length === 0) {
-    const blocks = splitPlainBlocks(text, 'ocr', { page: 1 });
-    return {
-      structure: {
-        parserVersion: DOC_STRUCTURE_PARSER_VERSION,
-        text,
-        blocks,
-        pages: singlePage(text),
-      },
-      warnings: ['structure: OCR page headings not found; using single page-level fallback'],
-    };
-  }
-
-  const blocks: DocumentBlock[] = [];
-  const pageRanges: Array<{ page: number; charStart: number; charEnd: number }> = [];
-  let seq = 0;
-  const firstHeading = headings[0]!;
-  if (firstHeading.index > 0) {
-    for (const line of lineRanges(text, 0, firstHeading.index)) {
+    const rawLines = lineRanges(text);
+    const filtered = filterOcrPageLines([{ page: 1, lines: rawLines }], options)[0]!;
+    const blocks: DocumentBlock[] = [];
+    let seq = 0;
+    for (const line of filtered.lines) {
       const kind = lineKind(line.text);
       const paragraphIndex = seq;
       blocks.push({
         id: blockId(kind, seq, line.start),
         kind,
-        page: firstHeading.page,
+        page: 1,
         paragraph: paragraphIndex,
         charStart: line.start,
         charEnd: line.end,
         text: line.text,
-        locator: { source: 'ocr', page: firstHeading.page, paragraphIndex },
+        locator: { source: 'ocr', page: 1, paragraphIndex },
       });
       seq += 1;
     }
+    const structure: DocumentStructure = {
+      parserVersion: OCR_STRUCTURE_PARSER_VERSION,
+      text,
+      blocks,
+      pages: singlePage(text),
+    };
+    registerOcrNoiseOptions(structure, options);
+    return {
+      structure,
+      warnings: buildWarnings(blocks, ['structure: OCR page headings not found; using single page-level fallback']),
+    };
   }
+
+  const pageRanges: Array<{ page: number; charStart: number; charEnd: number }> = [];
+  const rawPages: Array<{ page: number; lines: LineRange[] }> = [];
+  const firstHeading = headings[0]!;
+  const preHeadingLines = firstHeading.index > 0
+    ? lineRanges(text, 0, firstHeading.index)
+    : [];
   headings.forEach((heading, i) => {
     const nextIndex = headings[i + 1]?.index ?? text.length;
     let sectionEnd = nextIndex;
     while (sectionEnd > heading.lineEnd + 1 && /\s/.test(text[sectionEnd - 1] ?? '')) sectionEnd -= 1;
     pageRanges.push({ page: heading.page, charStart: heading.index, charEnd: sectionEnd });
-
-    const headingText = text.slice(heading.index, heading.lineEnd).trim();
-    const headingSeq = seq;
-    blocks.push({
-      id: blockId('heading', headingSeq, heading.index),
-      kind: 'heading',
+    const contentStart = Math.min(heading.lineEnd + 1, sectionEnd);
+    const lines = lineRanges(text, contentStart, sectionEnd);
+    rawPages.push({
       page: heading.page,
-      paragraph: headingSeq,
-      charStart: heading.index,
-      charEnd: heading.index + headingText.length,
-      text: headingText,
-      locator: { source: 'ocr', page: heading.page, paragraphIndex: headingSeq },
+      lines: i === 0 ? [...preHeadingLines, ...lines] : lines,
     });
-    seq += 1;
+  });
 
-    for (const line of lineRanges(text, Math.min(heading.lineEnd + 1, sectionEnd), sectionEnd)) {
+  const filteredPages = filterOcrPageLines(rawPages, options);
+  const blocks: DocumentBlock[] = [];
+  let seq = 0;
+  for (const page of filteredPages) {
+    for (const line of page.lines) {
       const kind = lineKind(line.text);
       const paragraphIndex = seq;
       blocks.push({
         id: blockId(kind, seq, line.start),
         kind,
-        page: heading.page,
+        page: page.page,
         paragraph: paragraphIndex,
         charStart: line.start,
         charEnd: line.end,
         text: line.text,
-        locator: { source: 'ocr', page: heading.page, paragraphIndex },
+        locator: { source: 'ocr', page: page.page, paragraphIndex },
       });
       seq += 1;
     }
-  });
+  }
+  const structure: DocumentStructure = {
+    parserVersion: OCR_STRUCTURE_PARSER_VERSION,
+    text,
+    blocks,
+    pages: pageRanges,
+  };
+  registerOcrNoiseOptions(structure, options);
   return {
-    structure: {
-      parserVersion: DOC_STRUCTURE_PARSER_VERSION,
-      text,
-      blocks,
-      pages: pageRanges,
-    },
-    warnings: [],
+    structure,
+    warnings: buildWarnings(blocks),
   };
 }
 

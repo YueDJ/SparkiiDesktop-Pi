@@ -190,8 +190,12 @@ export interface ReviewItem {
   /** 来自生效规则 default_tier（与 severity 独立） */
   negotiationTier: NegotiationTier;
   anchor: Anchor;
-  /** 必须可回查原文（缺失类条款用最近段落，见 spec 4.3） */
+  /** 必须可回查原文（缺失类条款用最近段落，见 spec 4.3）；未定位项为空字符串并由 unlocated=true 标识 */
   quote: string;
+  /** 原文未定位（缺失条款类 finding 无真实签署区/正文上下文）：不参与原文替换，UI/审核结果需明确提示 */
+  unlocated?: boolean;
+  /** 可选附加诊断（如 anchorStatus: 'located' | 'unlocated'），保留供审计/UI 使用 */
+  details?: Record<string, unknown>;
   rationale: string;
   legalBasisStatus: 'found' | 'not_found';
   /** 仅绑定本地检索命中的法规快照条目；空时 UI 精确显示「未在法规库找到对应依据」 */

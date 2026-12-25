@@ -17,7 +17,7 @@ import type {
 import type { EffectiveRule, EffectiveRuleSet } from '../rules/schema.js';
 import { splitClauses, parseClauseNumber } from '../engine/clause-split.js';
 import type { EngineCheck, EngineClause } from '../engine/types.js';
-import { anchorForRange, lineRangeAt, signatureTailAnchor } from '../engine/extract-elements.js';
+import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../engine/extract-elements.js';
 import { buildDeterministicReviewItem } from '../engine/review-item.js';
 import {
   DEFAULT_BLANK_PATTERNS,
@@ -342,6 +342,17 @@ function buildTemplateFindingItems(
 export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutcome {
   const { structure, template } = args;
   const clauses = args.clauses ?? splitClauses(structure);
+  let tailCache: { located: boolean; evidence: ReturnType<typeof unlocatedEvidence> } | undefined;
+  const tailResult = () => {
+    if (tailCache === undefined) {
+      const found = signatureTailAnchor(structure, clauses);
+      tailCache = found
+        ? { located: true, evidence: found }
+        : { located: false, evidence: unlocatedEvidence() };
+    }
+    return tailCache;
+  };
+  const tailEvidence = () => tailResult().evidence;
   const rules = rulesFromInput(args.effectiveRules);
   const gen001 = rules.find((rule) => rule.id === 'gen-001' && rule.enabled);
   const cpLock = gen001?.checkPoints.find((cp) => cp.checker?.key === 'template.lock-changed');
@@ -424,7 +435,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const alignment = alignments.find((entry) => entry.templateClause === templateClause);
     if (!alignment || alignment.status === 'missing' || !alignment.contractClause) {
       lockedStats.missing++;
-      const tail = signatureTailAnchor(structure, clauses);
+      const tailRes = tailResult();
+      const tail = tailRes.evidence;
       lockFindings.push({
         quote: tail.quote,
         anchor: tail.anchor,
@@ -433,6 +445,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           kind: 'missing',
           clauseNo: templateClause.clauseNo,
           templateText: templateClause.text,
+          anchorStatus: tailRes.located ? 'located' : 'unlocated',
         },
       });
       continue;
@@ -463,8 +476,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     gen001,
     cpLock.id,
     lockFindings.length > 0 ? 'fail' : 'pass',
-    lockFindings[0]?.quote ?? signatureTailAnchor(structure, clauses).quote,
-    lockFindings[0]?.anchor ?? signatureTailAnchor(structure, clauses).anchor,
+    lockFindings[0]?.quote ?? tailEvidence().quote,
+    lockFindings[0]?.anchor ?? tailEvidence().anchor,
     { ...lockedStats },
   );
   const lockItems = buildTemplateFindingItems(gen001, cpLock.id, lockFindings);
@@ -512,22 +525,47 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const isOptional = !required;
 
     if (entry.clauseNo > 0) {
-      const contractClause = clauses.find((clause) => parseClauseNumber(clause.clauseNo) === entry.clauseNo);
-      if (!contractClause) {
+      const matchingClauses = clauses.filter((clause) => parseClauseNumber(clause.clauseNo) === entry.clauseNo);
+      if (matchingClauses.length === 0) {
         if (isOptional) {
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const tail = signatureTailAnchor(structure, clauses);
+          const tailRes = tailResult();
+          const tail = tailRes.evidence;
           fillFindings.push({
             quote: tail.quote,
             anchor: tail.anchor,
             rationale: `可填字段「${entry.label}」（${entry.key}）位于第${entry.clauseNo}条，但合同缺少对应条款。`,
-            details: { kind: 'clause_missing', key: entry.key, label: entry.label, clauseNo: entry.clauseNo },
+            details: {
+              kind: 'clause_missing',
+              key: entry.key,
+              label: entry.label,
+              clauseNo: entry.clauseNo,
+              anchorStatus: tailRes.located ? 'located' : 'unlocated',
+            },
           });
         }
         continue;
       }
+      // 跨页续条合并用于模板比对；锚点偏移必须映射回对应续条的真实 charStart，
+      // 不能用首条 charStart + 拼接文本下标（会因 gap/换行偏移）。
+      let combinedText = '';
+      const segments: Array<{ start: number; end: number; clause: EngineClause }> = [];
+      matchingClauses.forEach((clause, index) => {
+        if (index > 0) combinedText += '\n';
+        const start = combinedText.length;
+        combinedText += clause.text;
+        segments.push({ start, end: combinedText.length, clause });
+      });
+      const absoluteOffset = (localIndex: number): number => {
+        const clamped = Math.max(0, Math.min(combinedText.length, localIndex));
+        const segment = segments.find((item) => clamped >= item.start && clamped < item.end)
+          ?? segments.find((item) => clamped <= item.end)
+          ?? segments[segments.length - 1]!;
+        return segment.clause.charStart + (clamped - segment.start);
+      };
+      const contractClause = { ...matchingClauses[0]!, text: combinedText };
       const inspected = inspectFieldInContractClause(
         entry,
         template,
@@ -540,7 +578,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const abs = contractClause.charStart + (inspected.blankIndex ?? 0);
+          const abs = absoluteOffset(inspected.blankIndex ?? 0);
           const ev = makeLineAnchor(structure, clauses, abs);
           fillFindings.push({
             quote: ev.quote,
@@ -631,8 +669,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     gen001,
     cpFillable.id,
     fillFindings.length > 0 ? 'fail' : 'pass',
-    fillFindings[0]?.quote ?? signatureTailAnchor(structure, clauses).quote,
-    fillFindings[0]?.anchor ?? signatureTailAnchor(structure, clauses).anchor,
+    fillFindings[0]?.quote ?? tailEvidence().quote,
+    fillFindings[0]?.anchor ?? tailEvidence().anchor,
     { ...fillableStats },
   );
   const fillItems = buildTemplateFindingItems(gen001, cpFillable.id, fillFindings);
@@ -657,8 +695,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
   }
 
   let mismatchStatus: EngineCheck['status'] = 'pass';
-  let mismatchQuote = signatureTailAnchor(structure, clauses).quote;
-  let mismatchAnchor = signatureTailAnchor(structure, clauses).anchor;
+  let mismatchQuote = tailEvidence().quote;
+  let mismatchAnchor = tailEvidence().anchor;
   const mismatchFindings: Array<{ quote: string; anchor: Anchor; rationale: string; details: Record<string, unknown> }> = [];
   if (declaredMismatch) {
     const quote = declaration.quote ?? mismatchQuote;
@@ -703,7 +741,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
       ...(declaredVersion ? { declaredVersion } : {}),
     };
   } else if (coverage < threshold) {
-    const tail = signatureTailAnchor(structure, clauses);
+    const tail = tailEvidence();
     mismatchStatus = 'fail';
     mismatchQuote = tail.quote;
     mismatchAnchor = tail.anchor;
