@@ -39,6 +39,7 @@ import type {
   ReviewListItem,
 } from '../state/types.js';
 import { contractSessionTitle } from '../title.js';
+import { ContractTag } from './ContractTag.js';
 import { preflightErrorMessage } from '../../../../shared/contract-review/document-errors.js';
 
 export interface ActiveProgressInfo {
@@ -619,7 +620,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
           </p>
         </div>
         <div className="cr-head-right">
-          <span className={`cr-sync-chip ${sourceIsBuiltin || configState.phase === 'stale' || configState.lastError ? 'warn' : ''}`} data-testid="config-sync-chip">
+          <span className={`cr-sync-chip ${sourceIsBuiltin || configState.phase === 'stale' || configState.lastError ? 'cr-sync-chip--warn' : ''}`} data-testid="config-sync-chip">
             <span className="cr-dot" />
             {syncChipText(configState)}
           </span>
@@ -731,7 +732,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                       <div className="cr-confirm-grid">
                         <div className="cr-cfield">
                           <div className="cr-cfield-k">
-                            合同类型 <span className="cr-tag cr-tag--accent">{draftChanged ? '已调整' : preflight.contractTypeSource === 'detected' ? '自动识别' : '回退通用'}</span>
+                            合同类型 <ContractTag tone="accent">{draftChanged ? '已调整' : preflight.contractTypeSource === 'detected' ? '自动识别' : '回退通用'}</ContractTag>
                           </div>
                           <div className="cr-cfield-v" data-testid="confirm-contract-type">
                             {contractTypeLabel(draft.contractType)}
@@ -740,7 +741,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                         </div>
                         <div className="cr-cfield">
                           <div className="cr-cfield-k">
-                            我方身份 <span className="cr-tag cr-tag--accent">{draftChanged ? '已调整' : '自动识别'}</span>
+                            我方身份 <ContractTag tone="accent">{draftChanged ? '已调整' : '自动识别'}</ContractTag>
                           </div>
                           <div className="cr-cfield-v" data-testid="confirm-my-role">
                             {ourRoleLabel(draft.myRole)}
@@ -1063,9 +1064,9 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                           </>
                         ) : counts ? (
                           <>
-                            {typeof counts.mustFix === 'number' && counts.mustFix > 0 ? <span className="cr-tag cr-tag--risk">必改 {counts.mustFix}</span> : null}
-                            {typeof counts.negotiate === 'number' && counts.negotiate > 0 ? <span className="cr-tag cr-tag--warn">建议 {counts.negotiate}</span> : null}
-                            {typeof counts.lowConfirm === 'number' && counts.lowConfirm > 0 ? <span className="cr-tag cr-tag--accent">需确认 {counts.lowConfirm}</span> : null}
+                            {typeof counts.mustFix === 'number' && counts.mustFix > 0 ? <ContractTag tone="risk">必改 {counts.mustFix}</ContractTag> : null}
+                            {typeof counts.negotiate === 'number' && counts.negotiate > 0 ? <ContractTag tone="warn">建议 {counts.negotiate}</ContractTag> : null}
+                            {typeof counts.lowConfirm === 'number' && counts.lowConfirm > 0 ? <ContractTag tone="accent">需确认 {counts.lowConfirm}</ContractTag> : null}
                           </>
                         ) : null}
                       </div>
@@ -1091,7 +1092,7 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                       <span>{formatShortTime(item.updatedAt ?? item.createdAt) || '—'} · 旧版本地记录</span>
                     </div>
                     <div className="cr-r-tags">
-                      <span className="cr-tag" data-testid="legacy-badge">旧版本地会话</span>
+                      <ContractTag data-testid="legacy-badge">旧版本地会话</ContractTag>
                     </div>
                     <div className="cr-r-right">
                       <button

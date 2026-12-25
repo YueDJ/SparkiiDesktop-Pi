@@ -8,6 +8,7 @@ import {
   usableConcedeFallback,
 } from '../state/contract-view-state.js';
 import { findingTitle } from '../state/types.js';
+import { ContractTag, SeverityTag } from './ContractTag.js';
 
 export interface FindingDetailProps {
   item: ReviewItem;
@@ -45,14 +46,12 @@ export function FindingDetail(props: FindingDetailProps) {
     <section className="cr-pane cr-detail-pane" data-testid="finding-detail" aria-label="发现详情">
       <div className="cr-dhead">
         <div className="cr-dhead-tags">
-          <span className={`cr-tag ${item.severity === 'high' ? 'cr-tag--risk' : item.severity === 'medium' ? 'cr-tag--warn' : 'cr-tag--accent'}`}>
-            {item.severity === 'high' ? '必改' : item.severity === 'medium' ? '建议争取' : '需确认'}
-          </span>
-          <span className="cr-tag">{formatTier(decision.chosenTier ?? item.negotiationTier)}</span>
-          {accepted ? <span className="cr-tag cr-tag--ok">已采纳</span> : null}
-          {ignored ? <span className="cr-tag">已忽略</span> : null}
-          {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent">原文未定位</span> : null}
-          {item.needsConfirm ? <span className="cr-tag cr-tag--accent">需人工确认</span> : null}
+          <SeverityTag severity={item.severity} data-testid="severity-tag" />
+          <ContractTag>{formatTier(decision.chosenTier ?? item.negotiationTier)}</ContractTag>
+          {accepted ? <ContractTag tone="ok">已采纳</ContractTag> : null}
+          {ignored ? <ContractTag>已忽略</ContractTag> : null}
+          {item.unlocated || !item.quote.trim() ? <ContractTag tone="accent">原文未定位</ContractTag> : null}
+          {item.needsConfirm ? <ContractTag tone="accent">需人工确认</ContractTag> : null}
           <span className="cr-dhead-meta">
             {item.anchor?.clauseNo ? `${item.anchor.clauseNo} · ` : ''}
             {item.ruleId ?? item.reviewPointId}

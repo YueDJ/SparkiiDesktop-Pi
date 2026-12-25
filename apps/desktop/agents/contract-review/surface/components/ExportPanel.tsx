@@ -8,6 +8,7 @@ import {
   validateExportFileName,
 } from '../state/contract-view-state.js';
 import type { ContractReviewWindowApi } from '../state/types.js';
+import { ContractTag } from './ContractTag.js';
 
 export interface ExportPanelProps {
   api: ContractReviewWindowApi;
@@ -296,7 +297,7 @@ export function ExportPanel(props: ExportPanelProps) {
                         <span className="cr-opt-body">
                           <b>
                             {item.title}
-                            {item.badge ? <span className={`cr-tag ${item.badge === '默认' ? 'cr-tag--accent' : ''}`}>{item.badge}</span> : null}
+                            {item.badge ? <ContractTag tone={item.badge === '默认' ? 'accent' : 'neutral'}>{item.badge}</ContractTag> : null}
                           </b>
                           <span>{desc}</span>
                         </span>

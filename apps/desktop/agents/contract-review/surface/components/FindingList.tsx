@@ -7,6 +7,7 @@ import {
   type FindingFilter,
 } from '../state/contract-view-state.js';
 import { findingTitle } from '../state/types.js';
+import { ContractTag, SeverityTag } from './ContractTag.js';
 
 export interface FindingListProps {
   items: readonly ReviewItem[];
@@ -18,12 +19,12 @@ export interface FindingListProps {
   onSelect: (item: ReviewItem) => void;
 }
 
-const FILTERS: Array<{ id: FindingFilter; label: string; testId: string }> = [
-  { id: 'all', label: '全部', testId: 'filter-all' },
-  { id: 'mustFix', label: '必改', testId: 'filter-mustFix' },
-  { id: 'negotiate', label: '建议争取', testId: 'filter-negotiate' },
-  { id: 'lowConfirm', label: '需确认', testId: 'filter-lowConfirm' },
-  { id: 'needsLegal', label: '需法务', testId: 'filter-needsLegal' },
+const FILTERS: Array<{ id: FindingFilter; label: string; testId: string; tone: 'risk' | 'warn' | 'accent' | null }> = [
+  { id: 'all', label: '全部', testId: 'filter-all', tone: null },
+  { id: 'mustFix', label: '必改', testId: 'filter-mustFix', tone: 'risk' },
+  { id: 'negotiate', label: '建议争取', testId: 'filter-negotiate', tone: 'warn' },
+  { id: 'lowConfirm', label: '需确认', testId: 'filter-lowConfirm', tone: 'accent' },
+  { id: 'needsLegal', label: '需法务', testId: 'filter-needsLegal', tone: 'accent' },
 ];
 
 export function FindingList(props: FindingListProps) {
@@ -49,7 +50,7 @@ export function FindingList(props: FindingListProps) {
             aria-selected={filter === f.id}
             aria-label={f.label}
             data-testid={f.testId}
-            className={`cr-ftab ${filter === f.id ? 'on' : ''} ${f.id === 'mustFix' ? 'risk' : ''} ${f.id === 'lowConfirm' || f.id === 'needsLegal' ? 'accent' : ''}`}
+            className={`cr-ftab ${filter === f.id ? 'on' : ''} ${f.tone ? `cr-ftab--${f.tone}` : ''}`}
             onClick={() => onFilterChange(f.id)}
           >
             {f.label} <span className="cr-ftab-count">{countFor(f.id)}</span>
@@ -83,23 +84,21 @@ export function FindingList(props: FindingListProps) {
                     onClick={() => onSelect(item)}
                   >
                     <div className="cr-fitem-top">
-                      <span className={`cr-tag ${item.severity === 'high' ? 'cr-tag--risk' : item.severity === 'medium' ? 'cr-tag--warn' : 'cr-tag--accent'}`}>
-                        {item.severity === 'high' ? '必改' : item.severity === 'medium' ? '建议争取' : '需确认'}
-                      </span>
+                      <SeverityTag severity={item.severity} data-testid="severity-tag" />
                       <b className="cr-fitem-title">{findingTitle(item)}</b>
                       <span className="cr-fitem-right">
-                        {decision.status === 'accepted' ? <span className="cr-tag cr-tag--ok">已采纳</span> : null}
-                        {decision.status === 'ignored' ? <span className="cr-tag">已忽略</span> : null}
-                        {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent" data-testid="unlocated-badge">原文未定位</span> : null}
-                        {decision.needsLegal ? <span className="cr-tag cr-tag--accent">需法务确认</span> : null}
+                        {decision.status === 'accepted' ? <ContractTag tone="ok">已采纳</ContractTag> : null}
+                        {decision.status === 'ignored' ? <ContractTag>已忽略</ContractTag> : null}
+                        {item.unlocated || !item.quote.trim() ? <ContractTag tone="accent" data-testid="unlocated-badge">原文未定位</ContractTag> : null}
+                        {decision.needsLegal ? <ContractTag tone="accent">需法务确认</ContractTag> : null}
                       </span>
                     </div>
                     <div className="cr-fitem-quote">{item.quote || '原文未定位（缺少可引用原文，请人工核对）'}</div>
                     <div className="cr-fitem-meta">
                       {item.anchor?.clauseNo ? `${item.anchor.clauseNo} · ` : ''}
                       {handled && decision.edited ? '改法已编辑' : ''}
-                      {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent" data-testid="unlocated-list-badge">未定位</span> : null}
-                      {item.needsConfirm ? <span className="cr-tag cr-tag--accent" data-testid="needs-confirm-badge">需确认</span> : null}
+                      {item.unlocated || !item.quote.trim() ? <ContractTag tone="accent" data-testid="unlocated-list-badge">未定位</ContractTag> : null}
+                      {item.needsConfirm ? <ContractTag tone="accent" data-testid="needs-confirm-badge">需确认</ContractTag> : null}
                     </div>
                   </button>
                 );
