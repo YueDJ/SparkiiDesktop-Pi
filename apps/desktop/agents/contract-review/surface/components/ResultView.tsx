@@ -126,15 +126,25 @@ export function ResultView(props: ResultViewProps) {
     setSelectedId(next?.reviewPointId ?? null);
   }, [filtered, selectedId]);
 
+  // 草稿同步键：只在切换发现或该发现保存后的 finalText 变化时重置草稿。
+  // 首次渲染的草稿已由 useState 初始化，挂载后的首个 effect 不得再无条件覆盖输入，
+  // 否则与用户输入（或测试里的 fireEvent.change）竞态时会把刚改的文本冲回建议改法，
+  // 导致“保存改法”按钮重新变回 disabled。
+  const draftSyncKey = selectedItem
+    ? `${selectedItem.reviewPointId}\u0000${selectedItem.proposedText ?? ''}\u0000${decisionFor(selectedItem, decisions).decision.finalText ?? ''}`
+    : '';
+  const lastDraftSyncKeyRef = useRef(draftSyncKey);
+
   useEffect(() => {
+    if (lastDraftSyncKeyRef.current === draftSyncKey) return;
+    lastDraftSyncKeyRef.current = draftSyncKey;
     if (!selectedItem) {
       setDraftText('');
       return;
     }
     const { decision } = decisionFor(selectedItem, decisions);
     setDraftText(decision.finalText || selectedItem.proposedText || '');
-    // 只在切换发现或该发现保存后的 finalText 变化时重置草稿
-  }, [selectedItem?.reviewPointId, selectedItem ? decisionFor(selectedItem, decisions).decision.finalText : null]);
+  }, [draftSyncKey, selectedItem, decisions]);
 
   const selectedDecisionView = selectedItem ? decisionFor(selectedItem, decisions) : null;
   const selectedDecisionStatus = selectedDecisionView?.decision.status ?? 'pending';
