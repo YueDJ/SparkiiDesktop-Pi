@@ -1,9 +1,9 @@
 import type { AccountListItem, AccountMatch, Analysis, Contact, DocumentPage, NewsDetailItem, NewsItem, OpportunityArchiveReason, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Stage, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
 import { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT } from '@sparkii/connectors/src/tender-radar/index.js';
 export { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT };
-import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
+import { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
-export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
+export { containsContactData, redactContactData };
 
 export const AGENT_ID = 'tender-radar';
 export type Scope = 'all' | 'team' | 'private';
@@ -2116,6 +2116,21 @@ export const OPENABLE_ATTACHMENT_EXTENSIONS: readonly string[] = [
 export function openableInPlace(name: string): boolean {
   const ext = /.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase();
   return Boolean(ext && OPENABLE_ATTACHMENT_EXTENSIONS.includes(ext));
+}
+/**
+ * 本地手动附件的最终文件名：原文件名命中联系方式脱敏时换成稳定回退名。
+ * 回退 token 只保留字母与连字符（数字映射成字母），因此不会再命中电话/座机脱敏正则；
+ * 保留原扩展名，让预览/本机打开/下载仍按原类型处理。
+ */
+function attachmentFallbackToken(attachmentId: string): string {
+  const mapped = attachmentId.replace(/[0-9]/g, (digit) => 'ghijklmnop'[Number(digit)]!);
+  const token = mapped.replace(/[^A-Za-z-]/g, '').replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  return token || 'file';
+}
+export function attachmentName(name: string, attachmentId: string): string {
+  if (!containsContactData(name) && !/(?:\+?86[-\s]?)?1[3-9]\d{9}/.test(name)) return name;
+  const ext = /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[0] ?? '';
+  return `附件-${attachmentFallbackToken(attachmentId)}${ext}`;
 }
 export function safeFilename(name: string, fallback = '下载'): string {
   const base = name

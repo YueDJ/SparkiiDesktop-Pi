@@ -102,7 +102,7 @@ export function ReadonlySettings(props: ReadonlySettingsProps) {
           <p>这里只读展示平台下发的企业配置；修改请由管理员在 SparkiiRAG 平台管理台完成。</p>
         </div>
         <div className="cr-head-right">
-          <span className={`cr-sync-chip ${!cached || configState.phase === 'stale' || configState.lastError ? 'warn' : ''}`} data-testid="settings-sync-chip">
+          <span className={`cr-sync-chip ${!cached || configState.phase === 'stale' || configState.lastError ? 'cr-sync-chip--warn' : ''}`} data-testid="settings-sync-chip">
             <span className="cr-dot" />
             {syncChipText(configState)}
           </span>
@@ -209,7 +209,7 @@ export function ReadonlySettings(props: ReadonlySettingsProps) {
                           <span className="cr-kb-glyph" aria-hidden="true">▤</span>
                           <span className="cr-kb-name">{ds.name}</span>
                           <span className="cr-kb-count">{ds.docCount} 文档</span>
-                          <span className="cr-kb-status ok">可用</span>
+                          <span className="cr-kb-status cr-kb-status--ok">可用</span>
                         </div>
                       ))}
                     </div>
