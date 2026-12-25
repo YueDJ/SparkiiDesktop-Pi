@@ -313,6 +313,29 @@ function normalizeStructure(raw: unknown, label: string): DocumentStructure {
       throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
     }
   }
+  if (Array.isArray(raw.tables)) {
+    for (const table of raw.tables) {
+      if (!isRecord(table) || !Array.isArray(table.rows)) {
+        throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+      }
+      for (const row of table.rows) {
+        if (!isRecord(row) || !Array.isArray(row.cells)) {
+          throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+        }
+        for (const cell of row.cells) {
+          if (
+            !isRecord(cell)
+            || typeof cell.colIndex !== 'number'
+            || typeof cell.text !== 'string'
+            || typeof cell.charStart !== 'number'
+            || typeof cell.charEnd !== 'number'
+          ) {
+            throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+          }
+        }
+      }
+    }
+  }
   const parserVersion = typeof raw.parserVersion === 'string' && raw.parserVersion.trim()
     ? raw.parserVersion
     : 'unknown';
@@ -330,9 +353,11 @@ function assertStructureMatchesMeta(
     throw new ExportFailure('STRUCTURE_INVALID', '合同结构记录校验失败，请重新审核后再导出', false);
   }
   const metaSha = typeof meta?.document?.sha256 === 'string' ? meta.document.sha256.trim() : '';
-  const expected = metaSha || (typeof fallbackSha === 'string' ? fallbackSha.trim() : '');
-  if (expected && expected !== actual) {
-    throw new ExportFailure('STRUCTURE_MISMATCH', '合同结构记录与审核时的原文不一致，请重新审核后再导出', false);
+  const resultSha = typeof fallbackSha === 'string' ? fallbackSha.trim() : '';
+  for (const expected of [metaSha, resultSha]) {
+    if (expected && expected !== actual) {
+      throw new ExportFailure('STRUCTURE_MISMATCH', '合同结构记录与审核时的原文不一致，请重新审核后再导出', false);
+    }
   }
 }
 

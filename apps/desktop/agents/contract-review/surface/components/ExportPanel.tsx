@@ -38,13 +38,13 @@ const KINDS: Array<{
     id: 'revised',
     title: '修订版',
     badge: 'Word 修订',
-    description: '始终包含完整原合同正文：已采纳项以修订模式标出增删改，需法务项保留批注，无法定位或重叠项列入文末附录。',
+    description: '始终包含完整原合同正文：已采纳项以修订模式标出增删改，需法务项保留批注，已采纳/需法务的无法定位或重叠项列入文末附录。',
     testId: 'export-kind-revised',
   },
   {
     id: 'clean',
     title: '清洁版',
-    description: '始终包含完整原合同正文并接受全部已采纳改法，输出可直接签署的干净文本；无法定位或重叠项列入文末附录。',
+    description: '始终包含完整原合同正文并接受全部已采纳改法，输出可直接签署的干净文本；已采纳/需法务的无法定位或重叠项列入文末附录。',
     testId: 'export-kind-clean',
   },
 ];

@@ -871,11 +871,14 @@ async function buildEditableDocx(
   const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
   const unappliedLegal = plan.unapplied.filter((entry) => entry.decision.status !== 'accepted' && entry.decision.needsLegal);
   const warnings: string[] = [];
+  const legalLocatedCount = Math.max(0, pendingLegalCount - unappliedLegal.length);
   if (acceptedCount === 0) {
     if (pendingLegalCount > 0) {
       warnings.push(mode === 'clean'
         ? '当前没有已采纳的修改，清洁版保留原合同正文（需法务确认项保留原文）。'
-        : '当前没有已采纳的修改，修订版保留原合同正文，需法务确认项以批注标出。');
+        : legalLocatedCount > 0
+          ? '当前没有已采纳的修改，修订版保留原合同正文，已定位的需法务确认项以批注标出。'
+          : '当前没有已采纳的修改，修订版保留原合同正文；需法务确认项未能定位或重叠，已列入文末附录。');
     } else {
       warnings.push(mode === 'clean'
         ? '当前没有已采纳的修改，清洁版仅包含原合同正文。'
@@ -883,15 +886,20 @@ async function buildEditableDocx(
     }
   }
   if (pendingLegalCount > 0) {
-    warnings.push(mode === 'clean'
-      ? `有 ${pendingLegalCount} 项需法务确认事项尚未采纳，清洁版保留原合同原文。`
-      : `有 ${pendingLegalCount} 项需法务确认事项，修订版已以批注标出，请法务确认后再定稿。`);
+    if (mode === 'clean') {
+      warnings.push(unappliedLegal.length > 0
+        ? `有 ${pendingLegalCount} 项需法务确认事项尚未采纳，清洁版保留原合同原文；其中 ${unappliedLegal.length} 项未能定位或与其他批注重叠，请查看文末「未自动应用的建议」。`
+        : `有 ${pendingLegalCount} 项需法务确认事项尚未采纳，清洁版保留原合同原文。`);
+    } else if (legalLocatedCount === 0) {
+      warnings.push(`有 ${pendingLegalCount} 项需法务确认事项未能定位或与其他批注重叠，请查看文末「未自动应用的建议」`);
+    } else if (unappliedLegal.length > 0) {
+      warnings.push(`有 ${pendingLegalCount} 项需法务确认事项：${legalLocatedCount} 项已以批注标出，${unappliedLegal.length} 项未能定位或与其他批注重叠，请查看文末「未自动应用的建议」并请法务确认后再定稿。`);
+    } else {
+      warnings.push(`有 ${pendingLegalCount} 项需法务确认事项，修订版已以批注标出，请法务确认后再定稿。`);
+    }
   }
   if (unappliedAccepted.length > 0) {
     warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用（原文无法定位或与其他修改重叠），请查看文末「未自动应用的建议」`);
-  }
-  if (unappliedLegal.length > 0) {
-    warnings.push(`有 ${unappliedLegal.length} 项需法务确认事项未能定位或与其他批注重叠，请查看文末「未自动应用的建议」`);
   }
   if (pendingNonLegalUnlocated > 0) {
     warnings.push(`另有 ${pendingNonLegalUnlocated} 项待复核建议未能定位到原文，未自动应用（仅保留原合同正文）。`);

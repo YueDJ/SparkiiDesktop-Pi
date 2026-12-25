@@ -213,19 +213,35 @@ export function ruleLabelOf(item: ReviewItem): string {
   return '合同审查规则';
 }
 
+const INTERNAL_DATE_KEY_LABELS: Record<string, string> = {
+  sign_date: '签订日期',
+  effective_date: '生效日期',
+  start_date: '开始日期',
+  delivery_date: '交付日期',
+  acceptance_date: '验收日期',
+  warranty_end: '质保期截止',
+};
+
 /**
- * 导出边界统一清洗 rationale：旧结果里 clause.presence 等 checker 可能写入内部 snake_case
- * 主题 key（如 party_basic_info）或「topic」；输出只保留人类可读规则标题。
+ * 导出边界清洗 rationale（仅限已知内部标识，绝不无差别替换 snake_case）：
+ * - 旧结果 clause.presence 的 `缺失条款主题「<topic>」` 内部 key → 规则标题；
+ * - 旧结果 date-order 的内部日期键（sign_date/effective_date/...）→ 中文日期名；
+ * - 其余合法正文术语/主体名（如 acme_corp / service_level_agreement）原样保留。
  */
 export function sanitizeUserFacingRationale(item: ReviewItem): string {
   const raw = typeof item.rationale === 'string' ? item.rationale : '';
   if (!raw) return '';
   const label = ruleLabelOf(item);
-  return raw
-    .replace(/「[a-z][a-z0-9_]*」/g, `「${label}」`)
-    .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, label)
-    .replace(/\s+/g, ' ')
-    .trim();
+  let out = raw;
+  // clause.presence 旧结果："缺失条款主题「<internal_topic>」…"；只清洗该模式捕获到的 topic key（含同句重复引用）
+  const topicMatch = /缺失条款主题「([a-z][a-z0-9]*(?:_[a-z0-9]+)+)」/.exec(out);
+  if (topicMatch?.[1]) {
+    const key = topicMatch[1];
+    out = out.replaceAll(`「${key}」`, `「${label}」`);
+  }
+  // date-order 已知内部日期键 → 中文标签（其余未知 snake_case 不动）
+  out = out.replace(/\b(sign_date|effective_date|start_date|delivery_date|acceptance_date|warranty_end)\b/g, (key) => INTERNAL_DATE_KEY_LABELS[key] ?? key);
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /** 面向用户的人类可读依据：法规名 + 条号 + 版本 + 片段；不输出 entryId/checksum 等内部标识。 */

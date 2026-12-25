@@ -238,8 +238,9 @@ describe('deterministic checks & findings', () => {
       (item) => item.ruleId === 'delivery-001' && item.checkPointId === 'delivery-001-cp2',
     );
     expect(dateFindings.length).toBeGreaterThanOrEqual(2);
-    expect(dateFindings.some((item) => item.rationale.includes('sign_date') && item.rationale.includes('effective_date'))).toBe(true);
-    expect(dateFindings.some((item) => item.rationale.includes('delivery_date') && item.rationale.includes('acceptance_date'))).toBe(true);
+    expect(dateFindings.some((item) => item.rationale.includes('签订日期') && item.rationale.includes('生效日期'))).toBe(true);
+    expect(dateFindings.some((item) => item.rationale.includes('交付日期') && item.rationale.includes('验收日期'))).toBe(true);
+    expect(dateFindings.some((item) => /sign_date|effective_date|delivery_date|acceptance_date/.test(item.rationale))).toBe(false);
     for (const finding of dateFindings) {
       expect(finding.severity).toBe('high');
       expect(finding.anchor.verified).toBe(true);

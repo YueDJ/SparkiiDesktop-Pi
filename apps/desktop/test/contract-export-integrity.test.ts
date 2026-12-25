@@ -563,7 +563,7 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
     const structure = bodyStructure();
     const { pay, legal } = makeItems(structure);
     pay.rationale = '缺失条款主题「party_basic_info」：缺少必要要素关键词：统一社会信用代码。';
-    legal.rationale = '缺失条款主题「confidentiality_scope_and_term」：未找到相关条款。';
+    legal.rationale = '缺失条款主题「confidentiality_scope_and_term」：未找到「confidentiality_scope_and_term」相关条款。';
     const result = makeResult({
       items: [pay, legal],
       templateCheck: makeTemplateCheck({
@@ -623,6 +623,57 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
         expect(xmlVisibleText(commentsXml)).toContain('付款账期上限');
         expect(xmlVisibleText(commentsXml)).toContain('赔偿责任上限');
       }
+    }
+  });
+
+  it('sanitizes date-order internal keys to Chinese labels while preserving legitimate snake_case terms/names', async () => {
+    const { dataDir, workspace } = await baseDirs();
+    const structure = bodyStructure();
+    const { pay, legal } = makeItems(structure);
+    pay.rationale = '日期先后矛盾：sign_date（2027-03-15）晚于 effective_date（2027-03-01）。';
+    pay.evidence = [{ kind: 'rule', ruleId: 'date-order', title: '工期与里程碑明确且日期先后不矛盾' }];
+    legal.rationale = '甲方 acme_corp 与乙方 service_level_agreement 术语保留，主体名 acme_corp 不替换。';
+    legal.evidence = [{ kind: 'rule', ruleId: 'legal-cap', title: '赔偿责任上限' }];
+    const result = makeResult({ items: [pay, legal] });
+    const decisions = makeDecisionsFile({
+      'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'accepted', chosenTier: 'must_hold', finalText: '验收后 30 日内付款', needsLegal: false }),
+      'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'accepted', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: true }),
+    });
+    await writeReviewFiles({
+      dataDir,
+      result,
+      decisions,
+      structure,
+      meta: {
+        document: {
+          fileName: '合同.docx',
+          path: join(workspace, 'input', '合同.docx'),
+          kind: 'docx',
+          parserVersion: structure.parserVersion,
+          sha256: sha256Hex(structure.text),
+        },
+      },
+    });
+    const h = await makeService({ dataDir, workspace });
+    for (const kind of ['opinion', 'revised'] as const) {
+      const res = await h.service.export({
+        sessionId: TEST_SESSION_ID,
+        reviewId: TEST_REVIEW_ID,
+        kind,
+        fileName: `date_snake_${kind}.docx`,
+      });
+      expect(res.ok).toBe(true);
+      const bytes = await readFile(res.targetPath!);
+      const docXml = zipText(bytes, 'word/document.xml');
+      const commentsXml = zipNames(bytes).includes('word/comments.xml') ? zipText(bytes, 'word/comments.xml') : '';
+      const visible = [xmlVisibleText(docXml), xmlVisibleText(commentsXml)].join('\n');
+      expect(visible).toContain('日期先后矛盾：签订日期（2027-03-15）晚于 生效日期（2027-03-01）');
+      expect(visible).not.toContain('sign_date');
+      expect(visible).not.toContain('effective_date');
+      // 不应被洗成规则标题（日期顺序说明必须保留日期字段语义）
+      expect(visible).not.toContain('日期先后矛盾：工期与里程碑明确且日期先后不矛盾（2027');
+      // 合法英文 snake_case 主体名/术语原样保留
+      expect(visible).toContain('甲方 acme_corp 与乙方 service_level_agreement 术语保留，主体名 acme_corp 不替换');
     }
   });
 
