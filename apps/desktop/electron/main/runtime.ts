@@ -29,6 +29,8 @@ import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
 import { PlatformSession } from "./platform-session.js";
+import { PlatformLlmController, PLATFORM_PROVIDER_ID } from "./platform-llm.js";
+import { writePiModelsConfig } from "./pi-model-config.js";
 import { RadarLifecycleService } from "./radar-lifecycle-service.js";
 import { RadarCapabilityProbe, probeRadarCapabilitiesForAccount } from "./radar-capability-probe.js";
 import { RadarSyncCoordinator } from "./radar-sync-coordinator.js";
@@ -89,6 +91,10 @@ export interface Runtime {
   profiles: Map<string, ProfileRuntime>;
   /** 平台登录会话（票的唯一出口；renderer 只拿派生视图）。 */
   platform: PlatformSession;
+  /** 平台模型状态机 A/B/C/D + 平台模型 Key（只进 keyring `platform.llmKey`）。 */
+  platformLlm?: PlatformLlmController;
+  /** 按当前平台模型状态重写 Pi models.json（含本地自定义 provider，不删本地配置）。 */
+  syncPiModelConfig?: () => Promise<void>;
   /** 合同审核平台配置消费（W1；启动/登录/登出经 platform 回调接线）。 */
   contractConfig?: ContractConfigService;
   /** 合同审核法规库运行时（N4：复用 LawLibraryClient/ETag；连接 config pin 与审核链路）。 */
@@ -379,6 +385,34 @@ export async function assemble(opts: {
       : radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
+  let platformLlmRef: PlatformLlmController | undefined;
+  let modelConfigTail: Promise<void> = Promise.resolve();
+  const syncPiModelConfig = (): Promise<void> => {
+    modelConfigTail = modelConfigTail.then(async () => {
+      const settings = await loadSettings(opts.dataDir);
+      const platformProvider = await platformLlmRef?.proxyProvider() ?? null;
+      await writePiModelsConfig(
+        piAgentDir,
+        settings.providers ?? [],
+        platformProvider
+          ? {
+              id: platformProvider.id,
+              baseUrl: platformProvider.baseUrl,
+              model: platformProvider.model,
+              contextWindow: platformProvider.contextWindow,
+              capabilities: platformProvider.capabilities,
+            }
+          : null,
+      );
+    }).catch((error: unknown) => {
+      opts.logger?.log?.({
+        level: 'warn',
+        msg: 'pi_model_config_sync_failed',
+        ctx: { error: error instanceof Error ? error.message : String(error) },
+      });
+    });
+    return modelConfigTail;
+  };
   const platform = new PlatformSession({
     dataDir: opts.dataDir,
     secrets: keyring,
@@ -428,6 +462,8 @@ export async function assemble(opts: {
     onAccountChanged: async (change) => {
       const current = runtimeRef.current;
       if (!current) return;
+      // 平台模型 Key 按账号代际绑定：换号/登出/失效必须先清旧 Key 与模型缓存。
+      await current.platformLlm?.onAccountChanged(change.previousAccountKey, change.nextAccountKey).catch(() => undefined);
       // Abort in-flight external requests/ETag reuse immediately on account switch/logout/auth failure.
       current.externalServices?.abortAllOperations();
       current.externalServices?.clearRadarEtagCache();
@@ -456,6 +492,16 @@ export async function assemble(opts: {
     },
   });
   platformRef.current = platform;
+  platformLlmRef = new PlatformLlmController({
+    platform,
+    secrets: keyring,
+    clientVersion: opts.version ?? '0.0.0',
+    ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
+    onChange: (view) => {
+      platform.setPlatformLlm(view);
+      void syncPiModelConfig();
+    },
+  });
   const radarSyncCoordinator = new RadarSyncCoordinator({
     lifecycle: radarLifecycle,
     capabilities: radarCapabilities,
@@ -655,11 +701,20 @@ export async function assemble(opts: {
       if (!agent) throw new Error(`unknown agent ${id}`);
       return agent;
     },
-    keyFor: keyStore.keyFor,
-    setKey: keyStore.setKey,
+    keyFor: async (providerId: string) => {
+      // 平台网关只给 Pi 子进程 loopback 一次性 token，平台 Key 永不出 Main。
+      if (providerId === PLATFORM_PROVIDER_ID) return platformLlmRef?.proxyToken() ?? null;
+      return keyStore.keyFor(providerId);
+    },
+    setKey: async (providerId: string, key: string) => {
+      if (providerId === PLATFORM_PROVIDER_ID) return;
+      await keyStore.setKey(providerId, key);
+    },
     knowledgeToken: knowledgeSecrets.knowledgeToken,
     setKnowledgeToken: knowledgeSecrets.setKnowledgeToken,
     platform,
+    platformLlm: platformLlmRef,
+    syncPiModelConfig,
     contractConfig,
     contractLaw,
     radarLifecycle,
@@ -670,6 +725,7 @@ export async function assemble(opts: {
     security,
   };
   runtimeRef.current = runtime;
+  platformLlmRef.start();
   // Startup background idle attachment quota cleanup (design §7.2 trigger).
   radarAttachments.scheduleIdleCleanup(() => agentDataSessions.currentDesktop(runtime.subject.userId));
   runtime.externalServices = assembleExternalServices(runtime, safeStorage);

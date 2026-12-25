@@ -14,6 +14,8 @@
 import { constants, createPublicKey, publicEncrypt, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import type {
+  PlatformLlmView,
+  PlatformLocalFallback,
   PlatformLoginResult,
   PlatformStatusView,
 } from '../preload/api-types.js';
@@ -68,6 +70,8 @@ interface BootstrapModel {
   policy: Record<string, unknown>;
   /** `policy.gateway_base_url`：契约已下发。空/缺省 = 平台不提供模型路由，客户端回落本地手配。 */
   gatewayBaseUrl?: string;
+  /** `policy.local_fallback`：仅策略位，缺失按 `on`；只约束已登录态 B/D，C 不受约束。 */
+  localFallback: PlatformLocalFallback;
 }
 
 type ProbeKind = 'ok' | 'unsupported' | 'network';
@@ -240,6 +244,8 @@ export class PlatformSession {
   private readonly running = new Set<AbortController>();
   private cleanupFailure: string | undefined;
   private lastRequestId: string | undefined;
+  /** 平台模型状态机只读视图（由平台模型控制器写入；不含 Key/票）。 */
+  private platformLlm: PlatformLlmView | undefined;
   /** 旧连接迁移的串行尾：每个触发点各尝试一次，但不并排跑两个迁移。 */
   private supersedeTail: Promise<void> = Promise.resolve();
   /** 最近一次 bootstrap 是否成功：触发点③只看「非 ok → ok」的转换。 */
@@ -352,6 +358,8 @@ export class PlatformSession {
       features: { tenderRadar: this.model?.tenant.features.tenderRadar === true },
       // 模型路由：契约已下发 `gateway_base_url`；空串表示本期不提供，界面据此回落本机配置。
       ...(this.model?.gatewayBaseUrl ? { gatewayBaseUrl: this.model.gatewayBaseUrl } : {}),
+      localFallback: this.model?.localFallback ?? 'on',
+      ...(this.platformLlm ? { platformLlm: this.platformLlm } : {}),
       datasets: this.model?.tenant.datasets.map((item) => ({ ...item })) ?? [],
       knowledgePartial: this.model?.tenant.partial === true,
       firstRun: this.firstRun,
@@ -369,6 +377,23 @@ export class PlatformSession {
       // 只读角色列表（bootstrap user.roles）；供界面判断管理员入口可见性，Main 仍独立校验。
       roles: this.model ? [...this.model.user.roles] : [],
     };
+  }
+
+  /** 平台模型控制器写入派生视图；状态事件仍走同一 emit，不暴露票/Key。 */
+  setPlatformLlm(view: PlatformLlmView | undefined): void {
+    this.platformLlm = view;
+    this.emit();
+  }
+
+  /**
+   * 平台密钥代际绑定的账号标识（非秘密）：origin + 已确认账号（或票指纹）。
+   * 多账号切换时用于拒绝跨账号复用旧 `platform.llmKey`。
+   */
+  secretAccountKey(): string | undefined {
+    if (!this.stored?.token) return undefined;
+    const origin = platformOrigin(this.stored.baseUrl) ?? platformOrigin(this.persistedBaseUrl) ?? '';
+    const confirmed = this.currentConfirmedAccountKey();
+    return `${origin}|${confirmed ?? ticketFingerprint(this.stored.token)}`;
   }
 
   /** 供设置 → 诊断使用：清理失败的可见载体（不静默）。 */
@@ -1502,6 +1527,7 @@ function parseBootstrap(data: Record<string, unknown>, headers: Headers): Bootst
     },
     policy: { ...policy },
     ...(str(policy.gateway_base_url, 2048) ? { gatewayBaseUrl: str(policy.gateway_base_url, 2048) } : {}),
+    localFallback: policy.local_fallback === 'off' ? 'off' : 'on',
   };
 }
 

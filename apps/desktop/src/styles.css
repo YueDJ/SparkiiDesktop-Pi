@@ -660,3 +660,38 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
   display: block;
   padding: 0;
 }
+
+/* 平台模型状态条（本地模式常驻 / D 态关闭弹窗后的手动入口） */
+.platform-llm-status-strip {
+  position: fixed;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border, #d0d7de);
+  background: var(--color-surface, #fff);
+  color: var(--color-text, #24292f);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+}
+.platform-llm-status-strip--risk {
+  border-color: var(--color-riskBorder, #f0b8b8);
+  color: var(--color-risk, #b42318);
+  background: var(--color-riskBg, #fff5f5);
+}
+.platform-llm-status-button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.platform-disconnect-dialog .bw-modal-body p {
+  margin: 0 0 8px;
+}

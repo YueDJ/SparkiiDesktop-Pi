@@ -4,6 +4,7 @@ import { UpdateDialog } from './shell/UpdateDialog.js';
 import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSummary, type DocumentParseSnapshot } from '@sparkii/ui';
 import type { SparkiiApi, UpdateProgress, UpdateState } from './types/sparkii-api.js';
 import { SettingsView, type SettingsPaneRequest } from './shell/SettingsView.js';
+import { PlatformDisconnectDialog, PlatformLlmRecoveryToast, PlatformLlmStatusStrip } from './shell/PlatformLlmFeedback.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
@@ -235,6 +236,23 @@ function AppShell() {
   const [platformGateDismissed, setPlatformGateDismissed] = useState(false);
   const [platformChecked, setPlatformChecked] = useState(false);
   const [appVersion, setAppVersion] = useState('');
+  // 平台模型 D 态：同一断连事件只弹一次，关闭后只留状态条 + 手动入口。
+  const [dismissedDisconnectId, setDismissedDisconnectId] = useState<number | null>(null);
+  const [platformLlmBusy, setPlatformLlmBusy] = useState(false);
+  const [recoveryToast, setRecoveryToast] = useState(false);
+  const recoveryBaseline = useRef<{ seen: boolean; seq: number | undefined }>({ seen: false, seq: undefined });
+  useEffect(() => {
+    if (!platformStatus) return;
+    const seq = platformStatus.platformLlm?.recoverySeq;
+    if (!recoveryBaseline.current.seen) {
+      recoveryBaseline.current = { seen: true, seq };
+      return;
+    }
+    if (seq !== undefined && seq !== recoveryBaseline.current.seq) {
+      recoveryBaseline.current = { seen: true, seq };
+      setRecoveryToast(true);
+    }
+  }, [platformStatus]);
   useEffect(() => {
     let cancelled = false;
     // 单测 / 旧 preload 没有平台通道时按「未登录但不出门」渲染，不上登录门。
@@ -819,6 +837,26 @@ function AppShell() {
     commitCurrent(openPage('settings'));
   };
 
+  const platformLlmView = platformStatus?.platformLlm;
+  const platformLocalFallback = platformStatus?.localFallback ?? 'on';
+  const disconnectId = platformLlmView?.state === 'D' ? platformLlmView.disconnectId : undefined;
+  const disconnectDialogOpen = disconnectId !== undefined && dismissedDisconnectId !== disconnectId;
+  const retryPlatformLlm = async () => {
+    const retry = (api as { platformLlmRetry?: () => Promise<{ ok: boolean }> }).platformLlmRetry;
+    if (typeof retry !== 'function') return;
+    setPlatformLlmBusy(true);
+    try { await retry.call(api); } catch { /* 状态由 platform-status 事件驱动 */ }
+    finally { setPlatformLlmBusy(false); }
+  };
+  const useLocalModel = async () => {
+    if (disconnectId !== undefined) setDismissedDisconnectId(disconnectId);
+    const useLocal = (api as { platformLlmUseLocal?: () => Promise<{ ok: boolean }> }).platformLlmUseLocal;
+    if (typeof useLocal === 'function') {
+      try { await useLocal.call(api); } catch { /* ignore */ }
+    }
+    openSettings('llm');
+  };
+
   /**
    * surface 里的「打开某条会话」有两种语义，壳层必须分开：
    * - `openSession`：绑定刚建出来的会话（只跟随草稿）。首条 prompt、工作流结果
@@ -1037,6 +1075,22 @@ function AppShell() {
         onClose={() => setDrawerDismissed(true)}
       />
       <HighRiskApprovalDialog />
+      <PlatformLlmStatusStrip
+        view={platformLlmView}
+        localFallback={platformLocalFallback}
+        onOpenSettings={() => openSettings('llm')}
+        onRetry={() => void retryPlatformLlm()}
+        onUseLocal={() => void useLocalModel()}
+      />
+      <PlatformDisconnectDialog
+        open={disconnectDialogOpen}
+        localFallback={platformLocalFallback}
+        busy={platformLlmBusy}
+        onRetry={() => void retryPlatformLlm()}
+        onUseLocal={() => void useLocalModel()}
+        onClose={() => { if (disconnectId !== undefined) setDismissedDisconnectId(disconnectId); }}
+      />
+      <PlatformLlmRecoveryToast show={recoveryToast} onDismiss={() => setRecoveryToast(false)} />
     </>
   );
 }

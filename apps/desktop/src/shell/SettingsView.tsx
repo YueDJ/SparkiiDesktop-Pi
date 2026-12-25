@@ -65,6 +65,8 @@ export interface SettingsApi {
   getSettings?(): Promise<unknown>;
   platformStatus?(): Promise<PlatformStatusView>;
   platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
+  platformLlmRetry?(): Promise<{ ok: boolean }>;
+  platformLlmUseLocal?(): Promise<{ ok: boolean }>;
   platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
   saveSettings?(settings: unknown): Promise<unknown>;
@@ -297,6 +299,24 @@ export function SettingsView(props: SettingsViewProps) {
     });
     return () => { cancelled = true; off?.(); };
   }, [api]);
+  const retryPlatformLlm = async () => {
+    try { await api?.platformLlmRetry?.(); }
+    finally {
+      try {
+        const next = await api?.platformStatus?.();
+        if (next) setPlatformGateway(next);
+      } catch { /* ignore */ }
+    }
+  };
+  const configureLocalModel = async () => {
+    try { await api?.platformLlmUseLocal?.(); }
+    finally {
+      try {
+        const next = await api?.platformStatus?.();
+        if (next) setPlatformGateway(next);
+      } catch { /* ignore */ }
+    }
+  };
   const [llm, setLlm] = useState<LlmState>(EMPTY_LLM);
   const [llmSaved, setLlmSaved] = useState<LlmState>(EMPTY_LLM);
   const [llmDirty, setLlmDirty] = useState(false);
@@ -322,6 +342,12 @@ export function SettingsView(props: SettingsViewProps) {
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
 
   const active = entries.find((e) => e.id === llm.providerId);
+  const platformLlm = platformGateway?.platformLlm;
+  const platformState = platformLlm?.state;
+  const localFallback = platformGateway?.localFallback ?? 'on';
+  const isPlatformA = platformState === 'A' && platformLlm?.localMode !== true;
+  const localFallbackOff = (platformState === 'B' || platformState === 'D') && localFallback === 'off';
+  const showLocalControls = !isPlatformA && !localFallbackOff;
 
   useEffect(() => {
     if (!api?.getSettings || !api?.listProviders) return;
@@ -641,6 +667,70 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'llm' && (
         <>
           <SettingsPageHeader title="大模型连接" />
+          {isPlatformA && (
+            <SettingsSection title="平台模型">
+              <SettingsRow label="平台模型">
+                <span className="ui-kv" data-testid="platform-model-name">{platformLlm?.model}</span>
+              </SettingsRow>
+              {platformLlm?.http && (
+                <SettingsRow label="传输提示">
+                  <span className="ui-muted" data-testid="platform-http-warning">平台模型路由未加密（http）</span>
+                </SettingsRow>
+              )}
+            </SettingsSection>
+          )}
+          {!isPlatformA && platformLlm && (platformState === 'B' || platformState === 'D' || platformState === 'unavailable') && (
+            <SettingsSection title="平台模型路由">
+              {platformState === 'B' && (
+                <SettingsRow label="平台模型路由">
+                  <span data-testid="platform-llm-b-message">平台未提供模型路由</span>
+                </SettingsRow>
+              )}
+              {platformState === 'D' && (
+                <SettingsRow label="平台模型路由">
+                  <span data-testid="platform-llm-d-message">平台连接已断开</span>
+                </SettingsRow>
+              )}
+              {platformState === 'unavailable' && (
+                <SettingsRow label="平台模型路由">
+                  <span data-testid="platform-llm-unavailable-message">
+                    {platformLlm.error?.code === 'desktop_key_revoked' || platformLlm.error?.code === 'client_api_key_decrypt_failed'
+                      ? (platformLlm.error.message ?? '配置暂不可用，重试')
+                      : '配置暂不可用，重试'}
+                  </span>
+                </SettingsRow>
+              )}
+              {platformLlm.http && (
+                <SettingsRow label="传输提示">
+                  <span className="ui-muted" data-testid="platform-http-warning">平台模型路由未加密（http）</span>
+                </SettingsRow>
+              )}
+              {localFallbackOff ? (
+                <SettingsRow label="本地模型后备">
+                  <span className="ui-muted" data-testid="platform-llm-fallback-off">
+                    管理员已关闭本地模型后备，请稍后重试或联系管理员
+                  </span>
+                </SettingsRow>
+              ) : (
+                <SettingsRow label="本地模型后备">
+                  <div className="settings-actions">
+                    {platformState !== 'B' && (
+                      <Button size="sm" onClick={() => void retryPlatformLlm()} data-testid="platform-llm-retry">重试</Button>
+                    )}
+                    {(platformState === 'B' || platformState === 'D') && (
+                      <Button size="sm" onClick={() => void configureLocalModel()} data-testid="platform-configure-local">配置本地模型</Button>
+                    )}
+                  </div>
+                </SettingsRow>
+              )}
+              {localFallbackOff && (
+                <SettingsRow label="重试">
+                  <Button size="sm" onClick={() => void retryPlatformLlm()} data-testid="platform-llm-retry">重试</Button>
+                </SettingsRow>
+              )}
+            </SettingsSection>
+          )}
+          {showLocalControls && (
           <SettingsSection title="连接">
             <SettingsRow label="服务商">
               <SelectMenu
@@ -679,9 +769,10 @@ export function SettingsView(props: SettingsViewProps) {
               />
             </SettingsRow>
           </SettingsSection>
+          )}
 
           <SettingsSection title="模型与路由">
-            {platformGateway?.managed && (
+            {platformGateway?.managed && !platformLlm && (
               <SettingsRow label="平台模型路由">
                 <span className="ui-muted" data-testid="platform-model-routing">
                   {platformGateway.gatewayBaseUrl
@@ -690,6 +781,7 @@ export function SettingsView(props: SettingsViewProps) {
                 </span>
               </SettingsRow>
             )}
+            {showLocalControls && (
             <SettingsRow label="默认模型">
               <SelectMenu
                 data-testid="default-model-select"
@@ -703,6 +795,7 @@ export function SettingsView(props: SettingsViewProps) {
                 onChange={(next) => patchLlm({ defaultModel: next })}
               />
             </SettingsRow>
+            )}
             <SettingsRow label="默认思考强度">
               <SelectMenu
                 data-testid="default-thinking-select"
@@ -737,6 +830,8 @@ export function SettingsView(props: SettingsViewProps) {
             </SettingsRow>
           </SettingsSection>
 
+          {showLocalControls && (
+          <>
           <SettingsSection title="连接状态">
             <div className="settings-diagnostic-row">
               <div className="settings-actions">
@@ -763,6 +858,8 @@ export function SettingsView(props: SettingsViewProps) {
               {models.map((m) => <div key={m} className="settings-model">{m}</div>)}
             </div>
           </SettingsSection>
+          </>
+          )}
 
           <SettingsSaveBar
             dirty={llmDirty}

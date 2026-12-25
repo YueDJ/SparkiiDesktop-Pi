@@ -1093,3 +1093,56 @@ describe('platform bootstrap contract slice (W1)', () => {
     expect(bootstrapEvents.at(-1)?.slice.roles).toEqual(['sales']);
   });
 });
+
+describe('platform llm policy fields', () => {
+  it('parses policy.local_fallback: off respected, missing defaults to on', async () => {
+    const secrets = new MemorySecrets();
+    const withPolicy = (policy: Record<string, unknown>) => {
+      return { code: 0, data: { ...BOOTSTRAP.data, policy } };
+    };
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(withPolicy({ gateway_base_url: 'http://host/api/v1/llm/v1', local_fallback: 'off' }))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    expect(await session.bootstrap()).toBe('ok');
+    expect(session.status().localFallback).toBe('off');
+    expect(session.status().gatewayBaseUrl).toBe('http://host/api/v1/llm/v1');
+    expect(session.secretAccountKey()).toContain('https://rag.corp.com|');
+
+    const secrets2 = new MemorySecrets();
+    const second = await setup({
+      secrets: secrets2,
+      fetchImpl: (url) => url.endsWith('/bootstrap')
+        ? json(withPolicy({ gateway_base_url: 'http://host/api/v1/llm/v1' }))
+        : json({ code: 404 }),
+    });
+    await primeReturning(secrets2);
+    await second.session.init();
+    expect(await second.session.bootstrap()).toBe('ok');
+    expect(second.session.status().localFallback).toBe('on');
+  });
+
+  it('streams platformLlm view through status() without exposing secrets', async () => {
+    const secrets = new MemorySecrets();
+    const { session } = await setup({
+      secrets,
+      fetchImpl: (url) => url.endsWith('/bootstrap') ? json(BOOTSTRAP) : json({ code: 404 }),
+    });
+    await primeReturning(secrets);
+    await session.init();
+    await session.bootstrap();
+    session.setPlatformLlm({
+      state: 'A', localMode: false, model: 'm-1', baseUrl: 'http://host/api/v1/llm/v1',
+      contextWindow: 0, capabilities: ['chat'], capabilitiesDeclared: false,
+      tokenSource: 'api_key', http: true,
+    });
+    const status = session.status();
+    expect(status.platformLlm).toMatchObject({ state: 'A', model: 'm-1', http: true });
+    expect(JSON.stringify(status)).not.toContain('sk-spk-');
+    expect(JSON.stringify(status)).not.toContain('spk_secret');
+  });
+});

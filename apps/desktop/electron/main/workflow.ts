@@ -14,6 +14,7 @@ import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
+import { PLATFORM_PROVIDER_ID } from './platform-llm.js';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -205,7 +206,11 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
 export function resolveModelTarget(
   settings: AppSettings,
   task: ModelTask,
+  platformTarget?: { provider: string; modelId: string } | null,
+  platformBlocksLocal?: boolean,
 ): { provider: string; modelId: string } | null {
+  if (platformTarget) return platformTarget;
+  if (platformBlocksLocal) return null;
   const provider = settings.activeProviderId ?? 'deepseek';
   const routes = settings.routes ?? {};
   const modelId = routes[task] || routes.default || settings.defaultModel || '';
@@ -216,7 +221,11 @@ export function resolveModelTarget(
 export function resolveSessionModel(
   settings: AppSettings,
   rec: { model: string | null } | null | undefined,
+  platformTarget?: { provider: string; modelId: string } | null,
+  platformBlocksLocal?: boolean,
 ): { provider: string; modelId: string } | null {
+  if (platformTarget) return platformTarget;
+  if (platformBlocksLocal) return null;
   const provider = settings.activeProviderId ?? 'deepseek';
   if (rec?.model) {
     const slash = rec.model.indexOf('/');
@@ -268,10 +277,15 @@ export async function selectModel(
   if (!client) throw new Error(`unknown session ${sessionId}`);
   const settings = await loadSettings(rt.dataDir);
   assertBinding?.();
+  const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
+  if (!platformTarget && rt.platformLlm?.blocksLocalFallback?.()) return null;
   const chosen = override ?? rt.chatSessions?.get?.(sessionId)?.model ?? null;
   let provider: string;
   let modelId: string;
-  if (chosen) {
+  if (platformTarget) {
+    provider = platformTarget.provider;
+    modelId = platformTarget.modelId;
+  } else if (chosen) {
     const slash = chosen.indexOf('/');
     if (slash >= 0) {
       provider = chosen.slice(0, slash);
@@ -285,6 +299,10 @@ export async function selectModel(
     if (!target) return null;
     provider = target.provider;
     modelId = target.modelId;
+  }
+  if (provider === PLATFORM_PROVIDER_ID) {
+    await rt.syncPiModelConfig?.();
+    assertBinding?.();
   }
   const apiKey = await rt.keyFor(provider);
   assertBinding?.();
@@ -595,7 +613,9 @@ export async function runWorkflow(
     ? input.thinkingLevel
     : null;
   const settings = await loadSettings(rt.dataDir);
-  const target = resolveSessionModel(settings, sessionModel ? { model: sessionModel } : null);
+  const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
+  const target = resolveSessionModel(settings, sessionModel ? { model: sessionModel } : null, platformTarget, rt.platformLlm?.blocksLocalFallback?.() ?? false);
+  if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
   const thinkingLevel = sessionThinking ?? resolveThinkingLevel(settings, { thinkingLevel: sessionThinking }, target);
   const tempKey = `new:${randomUUID()}`;
   const slot = await rt.pool.acquire(tempKey, {

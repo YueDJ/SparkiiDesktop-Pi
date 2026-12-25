@@ -662,6 +662,40 @@ export interface PlatformDatasetView {
   docCount: number;
 }
 
+export type PlatformLocalFallback = 'on' | 'off';
+export type PlatformLlmCapability = 'chat' | 'toolCall' | 'reasoning' | 'thinking' | 'vision' | 'longContext';
+export type PlatformLlmTokenSource = 'api_key' | 'session';
+export type PlatformLlmState = 'A' | 'B' | 'C' | 'D' | 'unavailable';
+export interface PlatformLlmErrorView {
+  code: string;
+  message?: string;
+}
+/**
+ * 平台模型状态机 A/B/C/D 的只读派生视图（契约 §5 / §9 / §13）。
+ * 绝不含平台 Key、会话票或任何可直接重放的凭据。
+ */
+export interface PlatformLlmView {
+  state: PlatformLlmState;
+  /** 用户在 D 态手动选择本地模型后为 true；界面据此常驻显示本地模式状态条。 */
+  localMode: boolean;
+  /** 断连事件序号：同一序号只弹一次 D 弹窗。 */
+  disconnectId?: number;
+  /** 自动恢复切回平台的序号：变化时界面弹一次「已恢复平台连接，切回平台模型」toast。 */
+  recoverySeq?: number;
+  baseUrl?: string;
+  model?: string;
+  contextWindow?: number;
+  capabilities?: PlatformLlmCapability[];
+  /** capabilities 是否由平台显式声明（缺失/空 = false，界面不弹兼容性警告）。 */
+  capabilitiesDeclared?: boolean;
+  wire?: 'openai-completions';
+  tokenSource?: PlatformLlmTokenSource;
+  /** base_url 为明文 http:// 时为 true（设置页显示一行提示）。 */
+  http?: boolean;
+  error?: PlatformLlmErrorView;
+  refreshing?: boolean;
+}
+
 /**
  * `platform:status` 的只读模型（设计 v1.2 §3.3 第 2 条）。
  * 这里**永远不出现**票面值、密码或任何可直接重放的凭据：只有派生视图。
@@ -676,6 +710,10 @@ export interface PlatformStatusView {
   features: { tenderRadar: boolean };
   /** 平台下发的模型路由地址（`policy.gateway_base_url`）。空/缺省 = 平台未提供，客户端回落本机配置。 */
   gatewayBaseUrl?: string;
+  /** `policy.local_fallback`：缺失按 `on`；只约束已登录态 B/D，C 不受约束。 */
+  localFallback?: PlatformLocalFallback;
+  /** 平台模型状态机 A/B/C/D 与平台下发的模型配置（不含 Key/票）。 */
+  platformLlm?: PlatformLlmView;
   datasets: PlatformDatasetView[];
   /** 本次 bootstrap 的知识库部分是降级结果（如平台 DB/ACL 抖动）：不清登录、保留本地默认绑定，界面灰显列表。 */
   knowledgePartial?: boolean;
@@ -1024,6 +1062,10 @@ export interface SparkiiApi {
   platformLogout(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   /** 用户点「重试」：重新拉一次 bootstrap（不清票）。 */
   platformRetry(): Promise<{ ok: boolean }>;
+  /** 平台模型重试：重拉 bootstrap + `/api/v1/client/llm`（不清票）。 */
+  platformLlmRetry(): Promise<{ ok: boolean }>;
+  /** D 态用户手动选择本地模型：进入本地模式并开始恢复探活（不自动切换）。 */
+  platformLlmUseLocal(): Promise<{ ok: boolean }>;
   /** 「先不登录，只用本地 Agent」：只在首启写入标记，后续启动不再出门。 */
   platformDismiss(): Promise<{ ok: boolean }>;
   /** 用户主动点「登录」前强制重探 public_key。 */

@@ -85,6 +85,7 @@ import {
   type GroundingTurn,
 } from './rag-grounding.js';
 import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId, type ProviderApi } from './provider-catalog.js';
+import { PLATFORM_PROVIDER_ID } from './platform-llm.js';
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';
@@ -416,6 +417,12 @@ function rejectLegacyProposalEnvelope(toolName: string): {
 
 export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, logger: Logger) {
   const broker = createBroker(rt, getWindow);
+  const platformModelTarget = () => rt.platformLlm?.activeModelTarget?.() ?? null;
+  const platformBlocksLocal = () => rt.platformLlm?.blocksLocalFallback?.() ?? false;
+  const platformContextHidden = (): boolean => {
+    if (!rt.platformLlm?.activeModelTarget?.()) return false;
+    return (rt.platformLlm.view?.()?.contextWindow ?? 0) <= 0;
+  };
   // 测试桩可能没有 app.getVersion；版本只用于请求头，缺省不应阻断知识链路。
   const clientVersion = (): string => rt.appVersion
     ?? (typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0');
@@ -618,7 +625,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
    */
   const memoryTarget = async () => {
     const settings = await loadSettings(rt.dataDir);
-    return resolveModelTarget(settings, 'memory') ?? resolveModelTarget(settings, 'default');
+    const platformTarget = platformModelTarget();
+    return resolveModelTarget(settings, 'memory', platformTarget, platformBlocksLocal()) ?? resolveModelTarget(settings, 'default', platformTarget, platformBlocksLocal());
   };
   const acquireMemorySlot = async (
     target: { provider: string; modelId: string },
@@ -3249,9 +3257,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       }
       const settings = await loadSettings(rt.dataDir);
       assertOpenBinding(sessionId, open);
+      const platformTarget = platformModelTarget();
       const target = rec?.model
-        ? resolveSessionModel(settings, rec)
-        : resolveSessionModel(settings, null);
+        ? resolveSessionModel(settings, rec, platformTarget)
+        : resolveSessionModel(settings, null, platformTarget);
       if (target) {
         const applied = appliedModelBySession.get(sessionId);
         if (!applied || applied.provider !== target.provider || applied.modelId !== target.modelId) {
@@ -3285,9 +3294,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       throw new Error(`已达到最大并发会话数 ${maxAgents}，请先释放一个线程`);
     }
 
+    const platformTarget = platformModelTarget();
     const target = context.model
-      ? resolveSessionModel(settings, { model: context.model })
-      : resolveSessionModel(settings, null);
+      ? resolveSessionModel(settings, { model: context.model }, platformTarget)
+      : resolveSessionModel(settings, null, platformTarget);
+    if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
     const thinkingLevel = context.thinkingLevel ?? resolveThinkingLevel(settings, null, target);
     const tempKey = `new:${randomUUID()}`;
     const slot = await rt.pool.acquire(tempKey, {
@@ -4801,7 +4812,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       steering: data.steering ?? [],
       followUp: data.followUp ?? [],
       isCompacting: data.isCompacting ?? false,
-      contextUsage: data.contextUsage ?? null,
+      // 平台下发 context_window 缺失/0：不显示占比、不判超限（超限由网关 400 invalid_max_tokens 兜）。
+      contextUsage: platformContextHidden() ? null : data.contextUsage ?? null,
     };
   });
 
@@ -4904,8 +4916,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding();
     const settings = await loadSettings(rt.dataDir);
     assertBinding();
-    const target = resolveModelTarget(settings, 'title') ?? resolveModelTarget(settings, 'default');
+    const platformTarget = platformModelTarget();
+    const target = resolveModelTarget(settings, 'title', platformTarget, platformBlocksLocal()) ?? resolveModelTarget(settings, 'default', platformTarget, platformBlocksLocal());
     if (!target) return { ok: false };
+    if (target.provider === PLATFORM_PROVIDER_ID) {
+      const key = await rt.keyFor(target.provider);
+      if (key) await open.slot.client.send({ type: 'set_api_key', provider: target.provider, apiKey: key });
+    }
     assertBinding();
     const resp = await open.slot.client.send({
       type: 'complete',
@@ -4926,7 +4943,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     };
     const settings = await loadSettings(rt.dataDir);
     assertBinding();
-    const target = resolveSessionModel(settings, { model });
+    const target = resolveSessionModel(settings, { model }, platformModelTarget(), platformBlocksLocal());
     if (open) {
       assertBinding();
       ensureProcessPipe(open.slot);
@@ -4971,7 +4988,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (level) {
       const settings = await loadSettings(rt.dataDir);
       assertBinding();
-      const target = resolveSessionModel(settings, rec);
+      const target = resolveSessionModel(settings, rec, platformModelTarget(), platformBlocksLocal());
       if (target) {
         assertBinding();
         await updateSettings(rt.dataDir, (latest) => ({
@@ -5341,6 +5358,37 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
   ipcMain.handle('sparkii:getModelOptions', async (_e, agentId?: string) => {
     const settings = await loadSettings(rt.dataDir);
+    const platformTarget = platformModelTarget();
+    const platformConfig = platformTarget ? rt.platformLlm?.modelConfig?.() : null;
+    if (platformTarget && platformConfig) {
+      const requirements = agentId
+        ? (rt.agentOf(agentId).manifest.modelRequirements ?? { requires: ['chat'] })
+        : { requires: ['chat'] };
+      const capabilities = (platformConfig.capabilities ?? ['chat']) as ModelCapability[];
+      const declared = platformConfig.capabilitiesDeclared;
+      const descriptor = {
+        provider: PLATFORM_PROVIDER_ID,
+        modelId: platformConfig.model,
+        capabilities,
+        capabilitiesRegistered: declared,
+      };
+      const compatibility = declared
+        ? explainModelCompatibility([descriptor], requirements)
+        : [{ provider: PLATFORM_PROVIDER_ID, modelId: platformConfig.model, compatible: true, missing: [] as ModelCapability[], missingPreferred: [] as ModelCapability[], registered: false }];
+      const compatible = compatibility.filter((item) => item.compatible).map((item) => item.modelId);
+      return {
+        defaultModel: platformConfig.model,
+        models: [platformConfig.model],
+        provider: PLATFORM_PROVIDER_ID,
+        supportsImages: capabilities.includes('vision'),
+        modelRequirements: requirements,
+        compatibleModels: compatible,
+        incompatibleModels: [platformConfig.model].filter((modelId) => !compatible.includes(modelId)),
+        modelCompatibility: compatibility.map(({ modelId, compatible: ok, missing, missingPreferred, registered }) => ({
+          modelId, compatible: ok, missing, missingPreferred, registered,
+        })),
+      };
+    }
     const providerId = settings.activeProviderId ?? 'deepseek';
     const modelEntries = await withProbeSlot(async (client) => {
       await injectProbeKey(client, providerId);
@@ -6031,6 +6079,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   });
   ipcMain.handle('sparkii:getApiKey', (_e, providerId: string) => {
     if (isReservedKnowledgeProviderId(providerId)) return null;
+    if (providerId === PLATFORM_PROVIDER_ID) return null;
     return rt.keyFor(providerId);
   });
   ipcMain.handle('sparkii:listProviders', async () => {
@@ -6075,7 +6124,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           : { type: 'remove_api_key', provider: s.activeProviderId },
       );
     }
-    await writePiModelsConfig(rt.piAgentDir, s.providers ?? []);
+    if (rt.syncPiModelConfig) await rt.syncPiModelConfig();
+    else await writePiModelsConfig(rt.piAgentDir, s.providers ?? []);
     return { ok: true };
   });
   ipcMain.handle('sparkii:saveKnowledgeSettings', async (_e, backend: string, partial: KnowledgeSettingsPartial = {}) => {
@@ -6414,6 +6464,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:platformLogout', (_e, input?: { clearManaged?: unknown }) =>
     rt.platform.logout({ clearManaged: input?.clearManaged === true }));
   ipcMain.handle('sparkii:platformRetry', () => rt.platform.retry());
+  ipcMain.handle('sparkii:platformLlmRetry', async () => rt.platformLlm?.retry() ?? { ok: false });
+  ipcMain.handle('sparkii:platformLlmUseLocal', async () => rt.platformLlm?.useLocalModel() ?? { ok: false });
   ipcMain.handle('sparkii:platformDismiss', () => rt.platform.dismissGate());
   ipcMain.handle('sparkii:platformProbe', async (_e, input?: { baseUrl?: unknown }) => {
     const baseUrl = typeof input?.baseUrl === 'string' && input.baseUrl.length <= 2048 ? input.baseUrl : undefined;

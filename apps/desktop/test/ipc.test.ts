@@ -12272,3 +12272,48 @@ describe('P0b-A11 production IPC Win32 security memory router', () => {
     audit.close();
   });
 });
+
+describe('platform llm getModelOptions in A state', () => {
+  it('uses platform model/capabilities; missing/empty capabilities never emits compatibility warning', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-platform-llm-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const rt = await makeRuntime({ dataDir, piAgentDir, client: new FakeHandle() });
+    (rt as any).platformLlm = {
+      activeModelTarget: () => ({ provider: 'sparkii-gateway', modelId: 'qwen3:4b' }),
+      modelConfig: () => ({
+        baseUrl: 'http://1.94.55.61/api/v1/llm/v1',
+        model: 'qwen3:4b',
+        contextWindow: 0,
+        capabilities: ['chat'],
+        capabilitiesDeclared: false,
+        tokenSource: 'api_key',
+      }),
+      view: () => ({
+        state: 'A', localMode: false, model: 'qwen3:4b', contextWindow: 0,
+        capabilities: ['chat'], capabilitiesDeclared: false, http: true,
+      }),
+    };
+    const handlers = await registeredHandlers();
+    const res = await handlers.get('sparkii:getModelOptions')!(null, 'contract-review') as any;
+    expect(res.provider).toBe('sparkii-gateway');
+    expect(res.defaultModel).toBe('qwen3:4b');
+    expect(res.models).toEqual(['qwen3:4b']);
+    expect(res.supportsImages).toBe(false);
+    expect(res.modelCompatibility).toEqual([
+      { modelId: 'qwen3:4b', compatible: true, missing: [], missingPreferred: [], registered: false },
+    ]);
+    // 平台路径不触发本地 /models 探测
+    expect((rt.pool.acquire as any)).not.toHaveBeenCalled();
+
+    // capabilities 缺失/空 -> ['chat'] 且不弹警告；显式声明则按声明判定
+    (rt as any).platformLlm.modelConfig = () => ({
+      baseUrl: 'http://1.94.55.61/api/v1/llm/v1', model: 'qwen3:4b', contextWindow: 0,
+      capabilities: ['chat', 'vision'], capabilitiesDeclared: true, tokenSource: 'api_key',
+    });
+    const declared = await handlers.get('sparkii:getModelOptions')!(null, 'contract-review') as any;
+    expect(declared.supportsImages).toBe(true);
+    expect(declared.modelCompatibility[0]).toMatchObject({ modelId: 'qwen3:4b', registered: true });
+  });
+});

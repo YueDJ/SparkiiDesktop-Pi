@@ -1,0 +1,960 @@
+/**
+ * 平台大模型路由：领取 Key + 状态机 A/B/C/D（契约 §5 / §9 / §13）。
+ *
+ * 约束（硬性）：
+ *  - `key` 只进 keyring 独立命名空间 `platform.llmKey`（DPAPI），绝不写 settings.json，
+ *    绝不覆盖用户本地 `apiKey.<provider>` / providers；
+ *  - 支持 `token_source: api_key | session`（缺失按 session）；
+ *  - `base_url` 以 `/api/v1/client/llm` 下发为准，bootstrap 的 `gateway_base_url` 只用于 A/B 判定；
+ *  - `/client/llm` 网络失败/5xx 是「配置暂不可用，重试」（state=unavailable），不是 B；
+ *  - 只有 ping 连续两次失败才进 D；网关 4xx/5xx/402/429/502 一律不判 D；
+ *  - 登出/撤销/换号清 `platform.llmKey` 与平台模型缓存，旧账号 Key 绝不跨账号复用；
+ *  - 本模块不 import electron，fetch / keyring / 定时器全部可注入，单测可跑完整状态机。
+ */
+
+import { randomUUID } from 'node:crypto';
+import { LocalPlatformGatewayProxy } from './platform-gateway-proxy.js';
+import type {
+  PlatformLlmCapability,
+  PlatformLlmErrorView,
+  PlatformLlmState,
+  PlatformLlmTokenSource,
+  PlatformLlmView,
+  PlatformStatusView,
+} from '../preload/api-types.js';
+
+export const PLATFORM_LLM_KEY = 'platform.llmKey';
+export const PLATFORM_LLM_KEY_OWNER = 'platform.llmKeyOwner';
+export const PLATFORM_PROVIDER_ID = 'sparkii-gateway';
+
+const CAPABILITY_SET = new Set<PlatformLlmCapability>([
+  'chat', 'toolCall', 'reasoning', 'thinking', 'vision', 'longContext',
+]);
+
+export interface PlatformLlmSecretStore {
+  get(name: string): Promise<string | null>;
+  set(name: string, value: string): Promise<void>;
+  delete(name: string): Promise<boolean>;
+  isEncryptionAvailable?(): boolean;
+}
+
+export interface PlatformLlmSessionLike {
+  platformSessionExists(): boolean;
+  ticket(): string | null;
+  status(): PlatformStatusView;
+  subscribe(listener: (status: PlatformStatusView) => void): () => void;
+  bootstrap(): Promise<'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session'>;
+  handleAuthFailure(reason: 'expired' | 'revoked'): Promise<void>;
+  platformUserId?(): string | undefined;
+  secretAccountKey?(): string | undefined;
+  knowledgeConnection?(): { baseUrl: string; credential: string } | null;
+}
+
+export interface PlatformLlmScheduler {
+  setTimeout(fn: () => void, ms: number): { cancel(): void };
+}
+
+const defaultScheduler: PlatformLlmScheduler = {
+  setTimeout(fn, ms) {
+    const handle = setTimeout(fn, ms);
+    (handle as unknown as { unref?: () => void }).unref?.();
+    return { cancel: () => clearTimeout(handle) };
+  },
+};
+
+export interface PlatformLlmOptions {
+  platform: PlatformLlmSessionLike;
+  secrets: PlatformLlmSecretStore;
+  clientVersion?: string;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  scheduler?: PlatformLlmScheduler;
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
+  onChange?: (view: PlatformLlmView) => void;
+  requestTimeoutMs?: number;
+  pingTimeoutMs?: number;
+  /** A 态例行探活间隔（默认 30s）。 */
+  healthIntervalMs?: number;
+  /** 连续失败两次之间的间隔（契约 2s）。 */
+  pingFailGapMs?: number;
+  /** D 态恢复探活间隔（契约 30s）。 */
+  recoveryIntervalMs?: number;
+  /** 定时重拉 bootstrap + /client/llm 的间隔（契约 5 分钟）。 */
+  refreshIntervalMs?: number;
+}
+
+export interface ParsedClientLlm {
+  mode?: string;
+  wire: string;
+  baseUrl: string;
+  model: string;
+  contextWindow: number;
+  capabilities: PlatformLlmCapability[];
+  capabilitiesDeclared: boolean;
+  tokenSource: PlatformLlmTokenSource;
+  key?: string;
+}
+
+export function normalizePlatformCapabilities(raw: unknown): {
+  capabilities: PlatformLlmCapability[];
+  declared: boolean;
+} {
+  if (!Array.isArray(raw)) return { capabilities: ['chat'], declared: false };
+  const filtered: PlatformLlmCapability[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const value = item as PlatformLlmCapability;
+    if (!CAPABILITY_SET.has(value) || filtered.includes(value)) continue;
+    filtered.push(value);
+  }
+  const declared = filtered.length > 0;
+  if (!filtered.includes('chat')) filtered.unshift('chat');
+  return { capabilities: filtered, declared };
+}
+
+export function isHttpBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  try { return new URL(baseUrl).protocol === 'http:'; } catch { return false; }
+}
+
+function str(value: unknown, max = 4096): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= max ? value.trim() : undefined;
+}
+
+function obj(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+export function parseClientLlmPayload(raw: unknown): ParsedClientLlm | null {
+  const data = obj(raw);
+  if (!data) return null;
+  const { capabilities, declared } = normalizePlatformCapabilities(data.capabilities);
+  const rawContext = Number(data.context_window);
+  const contextWindow = Number.isFinite(rawContext) && rawContext > 0 ? Math.floor(rawContext) : 0;
+  return {
+    ...(str(data.mode, 64) ? { mode: str(data.mode, 64) } : {}),
+    wire: str(data.wire, 64) ?? 'openai-completions',
+    baseUrl: str(data.base_url, 2048) ?? '',
+    model: str(data.model, 1024) ?? '',
+    contextWindow,
+    capabilities,
+    capabilitiesDeclared: declared,
+    tokenSource: data.token_source === 'api_key' ? 'api_key' : 'session',
+    ...(str(data.key, 4096) ? { key: str(data.key, 4096) } : {}),
+  };
+}
+
+interface ModelConfig {
+  mode?: string;
+  baseUrl: string;
+  model: string;
+  contextWindow: number;
+  capabilities: PlatformLlmCapability[];
+  capabilitiesDeclared: boolean;
+  wire: 'openai-completions';
+  tokenSource: PlatformLlmTokenSource;
+}
+
+interface GatewayCredential {
+  baseUrl: string;
+  tokenSource: PlatformLlmTokenSource;
+  bearer: string;
+}
+
+type HttpOutcome = {
+  kind: 'ok';
+  status: number;
+  headers: Headers;
+  json: unknown;
+  text: string;
+} | {
+  kind: 'network' | 'server';
+};
+
+function normalizeOrigin(raw: string | undefined): string {
+  if (!raw) return '';
+  try { return new URL(raw).origin; } catch { return ''; }
+}
+
+export class PlatformLlmController {
+  private state: PlatformLlmState = 'C';
+  private config: ModelConfig | null = null;
+  private key: string | null = null;
+  /** 当前 config/key 所属的账号代际标识（非秘密）。 */
+  private owner: string | undefined;
+  private localMode = false;
+  private disconnectId = 0;
+  private recoverySeq = 0;
+  private error: PlatformLlmErrorView | undefined;
+  private unsubscribe?: () => void;
+  private started = false;
+  private disposed = false;
+  private opGeneration = 0;
+  private refreshPromise: Promise<PlatformLlmView> | null = null;
+  private reloadPromise: Promise<GatewayCredential | null> | null = null;
+  private maintenancePromise: Promise<void> | null = null;
+  private probePromise: Promise<boolean> | null = null;
+  private probeTimer: { cancel(): void } | null = null;
+  private refreshTimer: { cancel(): void } | null = null;
+  private pingFailures = 0;
+  private pingSuccesses = 0;
+  private lastPlatformSnapshot = '';
+  private proxy: LocalPlatformGatewayProxy | null = null;
+  private readonly proxyTokenValue = randomUUID();
+
+  private readonly fetchImpl: typeof fetch;
+  private readonly scheduler: PlatformLlmScheduler;
+  private readonly requestTimeoutMs: number;
+  private readonly pingTimeoutMs: number;
+  private readonly healthIntervalMs: number;
+  private readonly pingFailGapMs: number;
+  private readonly recoveryIntervalMs: number;
+  private readonly refreshIntervalMs: number;
+
+  constructor(private readonly options: PlatformLlmOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.scheduler = options.scheduler ?? defaultScheduler;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000;
+    this.pingTimeoutMs = options.pingTimeoutMs ?? 2_000;
+    this.healthIntervalMs = options.healthIntervalMs ?? 30_000;
+    this.pingFailGapMs = options.pingFailGapMs ?? 2_000;
+    this.recoveryIntervalMs = options.recoveryIntervalMs ?? 30_000;
+    this.refreshIntervalMs = options.refreshIntervalMs ?? 5 * 60_000;
+  }
+
+  // ── 生命周期 ────────────────────────────────────────────────────────────
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    this.lastPlatformSnapshot = this.platformSnapshot(this.options.platform.status());
+    this.unsubscribe = this.options.platform.subscribe((status) => {
+      if (this.disposed) return;
+      void this.onPlatformStatus(status);
+    });
+  }
+
+  close(): void {
+    this.disposed = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.cancelProbeTimer();
+    this.cancelRefreshTimer();
+    const proxy = this.proxy;
+    this.proxy = null;
+    void proxy?.close();
+  }
+
+  /** 账号切换/登出/失效时由 runtime 显式调用（也由 platform-status 订阅兜底）。 */
+  async onAccountChanged(previousAccountKey?: string, nextAccountKey?: string): Promise<void> {
+    if (previousAccountKey && previousAccountKey !== nextAccountKey) {
+      await this.clearForLogout();
+    }
+  }
+
+  async clearForLogout(): Promise<void> {
+    this.opGeneration += 1;
+    this.cancelProbeTimer();
+    this.cancelRefreshTimer();
+    this.refreshPromise = null;
+    this.reloadPromise = null;
+    const proxy = this.proxy;
+    this.proxy = null;
+    void proxy?.close().catch(() => undefined);
+    await this.deleteStoredKey();
+    this.key = null;
+    this.config = null;
+    this.owner = undefined;
+    this.localMode = false;
+    this.pingFailures = 0;
+    this.pingSuccesses = 0;
+    this.error = undefined;
+    const changed = this.state !== 'C' || Boolean(this.config);
+    this.state = 'C';
+    if (changed || this.started) this.emit();
+  }
+
+  // ── 只读派生视图 ────────────────────────────────────────────────────────
+
+  view(): PlatformLlmView {
+    return {
+      state: this.state,
+      localMode: this.localMode,
+      ...(this.disconnectId > 0 ? { disconnectId: this.disconnectId } : {}),
+      ...(this.recoverySeq > 0 ? { recoverySeq: this.recoverySeq } : {}),
+      ...(this.config ? {
+        baseUrl: this.config.baseUrl,
+        model: this.config.model,
+        contextWindow: this.config.contextWindow,
+        capabilities: [...this.config.capabilities],
+        capabilitiesDeclared: this.config.capabilitiesDeclared,
+        wire: this.config.wire,
+        ...(this.config.mode ? { mode: this.config.mode } : {}),
+        tokenSource: this.config.tokenSource,
+        http: isHttpBaseUrl(this.config.baseUrl),
+      } : {}),
+      ...(this.error ? { error: { ...this.error } } : {}),
+      refreshing: Boolean(this.refreshPromise),
+    };
+  }
+
+  status(): PlatformLlmView {
+    return this.view();
+  }
+
+  localFallback(): 'on' | 'off' {
+    return this.options.platform.status().localFallback === 'off' ? 'off' : 'on';
+  }
+
+  /**
+   * 模型调用目标：A 态走平台网关；D/unavailable 且已有平台模型配置时仍指向平台代理
+   * （请求会如实失败，绝不自动切到本地）；用户手动选本地（localMode）或 C 态才走本地。
+   */
+  activeModelTarget(): { provider: string; modelId: string } | null {
+    if (this.localMode) return null;
+    const model = this.config?.model;
+    if (!model) return null;
+    if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
+    if (this.owner && this.currentOwnerKey() && this.owner !== this.currentOwnerKey()) return null;
+    return { provider: PLATFORM_PROVIDER_ID, modelId: model };
+  }
+
+  /** 已登录平台态（含 B/D/unavailable）不允许模型解析自动回落到本地；只有 C 或用户手动 selection 才可本地。 */
+  blocksLocalFallback(): boolean {
+    if (this.localMode) return false;
+    return this.state === 'A' || this.state === 'B' || this.state === 'D' || this.state === 'unavailable';
+  }
+
+  modelConfig(): {
+    baseUrl: string; model: string; contextWindow: number;
+    capabilities: PlatformLlmCapability[]; capabilitiesDeclared: boolean;
+    tokenSource: PlatformLlmTokenSource;
+  } | null {
+    if (this.localMode || !this.config) return null;
+    if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
+    return {
+      baseUrl: this.config.baseUrl,
+      model: this.config.model,
+      contextWindow: this.config.contextWindow,
+      capabilities: [...this.config.capabilities],
+      capabilitiesDeclared: this.config.capabilitiesDeclared,
+      tokenSource: this.config.tokenSource,
+    };
+  }
+
+  currentModelTarget(): { provider: string; modelId: string } | null {
+    return this.activeModelTarget();
+  }
+
+  private emit(): void {
+    if (this.disposed) return;
+    try { this.options.onChange?.(this.view()); } catch (error) {
+      this.options.log?.('warn', 'platform_llm_change_callback_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  // ── 状态切换 ────────────────────────────────────────────────────────────
+
+  private setUnavailable(code: string, message: string): void {
+    this.state = 'unavailable';
+    this.error = { code, message };
+    this.localMode = false;
+    this.cancelProbeTimer();
+    this.emit();
+  }
+
+  private setB(): void {
+    this.state = 'B';
+    this.config = null;
+    this.error = undefined;
+    this.localMode = false;
+    this.pingFailures = 0;
+    this.pingSuccesses = 0;
+    this.cancelProbeTimer();
+    this.emit();
+  }
+
+  private enterDisconnected(): void {
+    if (this.state === 'D') return;
+    this.state = 'D';
+    this.error = undefined;
+    this.localMode = false;
+    this.disconnectId += 1;
+    this.pingFailures = 0;
+    this.pingSuccesses = 0;
+    this.armProbe(this.recoveryIntervalMs);
+    this.options.log?.('warn', 'platform_llm_disconnected', { disconnectId: this.disconnectId });
+    this.emit();
+  }
+
+  private recoverFromDisconnect(manual = false): void {
+    if (this.state !== 'D' && !this.localMode) return;
+    const hasConfig = Boolean(this.config);
+    this.localMode = false;
+    this.pingFailures = 0;
+    this.pingSuccesses = 0;
+    this.error = undefined;
+    if (hasConfig) {
+      this.state = 'A';
+    } else {
+      this.state = 'B';
+    }
+    this.recoverySeq += 1;
+    if (this.state === 'A') this.armProbe(this.healthIntervalMs);
+    else this.cancelProbeTimer();
+    this.options.log?.('info', 'platform_llm_recovered', { manual, state: this.state });
+    this.emit();
+  }
+
+  // ── 登出 / 账号代际 ─────────────────────────────────────────────────────
+
+  private currentOwnerKey(): string | undefined {
+    const platform = this.options.platform;
+    if (!platform.platformSessionExists()) return undefined;
+    const direct = platform.secretAccountKey?.();
+    if (direct) return direct;
+    const status = platform.status();
+    const origin = normalizeOrigin(status.baseUrl);
+    const uid = platform.platformUserId?.() ?? status.email ?? platform.ticket() ?? '';
+    return `${origin}|${uid}`;
+  }
+
+  private async deleteStoredKey(): Promise<void> {
+    try { await this.options.secrets.delete(PLATFORM_LLM_KEY); } catch { /* best effort */ }
+    try { await this.options.secrets.delete(PLATFORM_LLM_KEY_OWNER); } catch { /* best effort */ }
+  }
+
+  private async storeKey(key: string, owner: string): Promise<void> {
+    this.key = key;
+    this.owner = owner;
+    try {
+      await this.options.secrets.set(PLATFORM_LLM_KEY, key);
+      await this.options.secrets.set(PLATFORM_LLM_KEY_OWNER, owner);
+    } catch (error) {
+      // DPAPI 不可用时只留进程内存，绝不退化为明文落盘。
+      this.options.log?.('warn', 'platform_llm_key_persist_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** 读取已存 Key 并校验账号代际：旧账号的 Key 一律删除，不跨账号复用。 */
+  private async readStoredKey(owner: string): Promise<string | null> {
+    try {
+      const storedOwner = await this.options.secrets.get(PLATFORM_LLM_KEY_OWNER);
+      const storedKey = await this.options.secrets.get(PLATFORM_LLM_KEY);
+      if (!storedKey) return null;
+      if (storedOwner !== owner) {
+        await this.deleteStoredKey();
+        return null;
+      }
+      return storedKey;
+    } catch {
+      return null;
+    }
+  }
+
+  // ── 平台状态订阅 ────────────────────────────────────────────────────────
+
+  private platformSnapshot(status: PlatformStatusView): string {
+    return [
+      status.state, status.managed ? '1' : '0',
+      this.options.platform.platformSessionExists() ? '1' : '0',
+      status.baseUrl ?? '', status.email ?? '', status.gatewayBaseUrl ?? '',
+      status.localFallback ?? 'on',
+      this.options.platform.ticket() ? 't' : '-',
+    ].join('|');
+  }
+
+  private async onPlatformStatus(status: PlatformStatusView): Promise<void> {
+    if (this.disposed) return;
+    const snapshot = this.platformSnapshot(status);
+    if (snapshot === this.lastPlatformSnapshot) return;
+    this.lastPlatformSnapshot = snapshot;
+    if (!this.options.platform.platformSessionExists()
+      || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked') {
+      if (this.state !== 'C' || this.config || this.key) await this.clearForLogout();
+      return;
+    }
+    if (status.state === 'live' && status.managed) {
+      this.armRefreshTimer();
+      const owner = this.currentOwnerKey();
+      if (this.owner && owner && this.owner !== owner) {
+        await this.clearForLogout();
+      }
+      await this.refreshFromPlatform('session');
+    }
+  }
+
+  // ── 定时刷新（5 分钟 bootstrap + /client/llm）──────────────────────────
+
+  private armRefreshTimer(): void {
+    if (this.disposed || this.refreshTimer) return;
+    if (!this.options.platform.platformSessionExists()) return;
+    this.refreshTimer = this.scheduler.setTimeout(() => {
+      this.refreshTimer = null;
+      void this.maintenanceTick();
+    }, this.refreshIntervalMs);
+  }
+
+  private cancelRefreshTimer(): void {
+    this.refreshTimer?.cancel();
+    this.refreshTimer = null;
+  }
+
+  /** 每 5 分钟：重拉 bootstrap + `/client/llm`（失败不清票、不阻塞）。 */
+  async maintenanceTick(): Promise<void> {
+    if (this.disposed) return;
+    if (!this.options.platform.platformSessionExists()) {
+      await this.clearForLogout();
+      return;
+    }
+    if (this.maintenancePromise) return this.maintenancePromise;
+    this.maintenancePromise = (async () => {
+      try {
+        const result = await this.options.platform.bootstrap();
+        if (result === 'auth' || result === 'no-session') {
+          await this.clearForLogout();
+          return;
+        }
+        await this.refreshFromPlatform('periodic');
+      } catch (error) {
+        this.options.log?.('warn', 'platform_llm_maintenance_failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (this.options.platform.platformSessionExists()) this.armRefreshTimer();
+      } finally {
+        this.maintenancePromise = null;
+        if (this.options.platform.platformSessionExists() && this.state !== 'C') this.armRefreshTimer();
+      }
+    })();
+    await this.maintenancePromise;
+  }
+
+  // ── `/api/v1/client/llm` ────────────────────────────────────────────────
+
+  private async sendPlatform(
+    url: string,
+    opts: { method?: string; authToken?: string; timeoutMs: number; headers?: Record<string, string> },
+  ): Promise<HttpOutcome> {
+    const controller = new AbortController();
+    const timer = this.scheduler.setTimeout(() => controller.abort(), opts.timeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        accept: 'application/json',
+        'x-client-version': this.options.clientVersion ?? '0.0.0',
+        'x-request-id': randomUUID(),
+        ...(opts.headers ?? {}),
+      };
+      if (opts.authToken) headers.authorization = `Bearer ${opts.authToken}`;
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: opts.method ?? 'GET',
+          headers,
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+      } catch {
+        return { kind: 'network' };
+      }
+      if (response.status >= 500) return { kind: 'server' };
+      const type = response.headers.get('content-type') ?? '';
+      if (!type.includes('application/json')) return { kind: 'server' };
+      const text = await response.text().catch(() => '');
+      let json: unknown = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      if (json === null) return { kind: 'server' };
+      return { kind: 'ok', status: response.status, headers: response.headers, json, text };
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  async refreshFromPlatform(source: 'session' | 'manual' | 'periodic' | 'reload' = 'manual'): Promise<PlatformLlmView> {
+    if (this.disposed) return this.view();
+    if (!this.options.platform.platformSessionExists()) {
+      await this.clearForLogout();
+      return this.view();
+    }
+    if (this.refreshPromise && source !== 'reload') return this.refreshPromise;
+    const generation = this.opGeneration;
+    const task = (async () => {
+      const platform = this.options.platform;
+      const status = platform.status();
+      const gatewayBaseUrl = status.gatewayBaseUrl?.trim() ?? '';
+      if (!gatewayBaseUrl) {
+        // policy.gateway_base_url 空 → B（不发请求也能判定）。
+        if (generation === this.opGeneration) this.setB();
+        return this.view();
+      }
+      const base = status.baseUrl?.trim().replace(/\/+$/, '');
+      const ticket = platform.ticket();
+      if (!base || !ticket) {
+        if (generation === this.opGeneration) this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        return this.view();
+      }
+      const outcome = await this.sendPlatform(`${base}/api/v1/client/llm`, {
+        method: 'GET',
+        authToken: ticket,
+        timeoutMs: this.requestTimeoutMs,
+      });
+      if (generation !== this.opGeneration) return this.view();
+      if (outcome.kind !== 'ok') {
+        this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        return this.view();
+      }
+      const envelope = obj(outcome.json);
+      const code = Number(envelope?.code);
+      const message = typeof envelope?.message === 'string' ? envelope.message : '';
+      if (outcome.status === 401 || code === 112) {
+        const reason = obj(envelope?.data)?.reason === 'revoked' ? 'revoked' : 'expired';
+        await platform.handleAuthFailure(reason);
+        await this.clearForLogout();
+        return this.view();
+      }
+      if (code === 108 || (outcome.status === 403 && message.includes('desktop_key_revoked'))) {
+        await this.deleteStoredKey();
+        this.key = null;
+        this.config = null;
+        this.owner = undefined;
+        this.setUnavailable('desktop_key_revoked', '平台模型 Key 已失效，请联系管理员重新签发或轮换');
+        return this.view();
+      }
+      if (code === 103 && message.includes('client_api_key_decrypt_failed')) {
+        await this.deleteStoredKey();
+        this.key = null;
+        this.config = null;
+        this.owner = undefined;
+        this.setUnavailable('client_api_key_decrypt_failed', '平台模型 Key 解密失败，请重新登录或联系管理员');
+        return this.view();
+      }
+      if (code === 113) {
+        this.setB();
+        return this.view();
+      }
+      if (code !== 0) {
+        this.setUnavailable(
+          Number.isFinite(code) && code !== 0 ? `platform_code_${code}` : 'config_unavailable',
+          '配置暂不可用，重试',
+        );
+        return this.view();
+      }
+      const parsed = parseClientLlmPayload(envelope?.data);
+      if (!parsed || !parsed.baseUrl || !parsed.model) {
+        this.setB();
+        return this.view();
+      }
+      if (parsed.wire !== 'openai-completions') {
+        this.setUnavailable('unsupported_wire', '配置暂不可用，重试');
+        return this.view();
+      }
+      if (parsed.tokenSource === 'api_key' && !parsed.key) {
+        this.setUnavailable('invalid_llm_config', '配置暂不可用，重试');
+        return this.view();
+      }
+      const owner = this.currentOwnerKey();
+      if (!owner) {
+        this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        return this.view();
+      }
+      if (parsed.tokenSource === 'api_key' && parsed.key) {
+        await this.storeKey(parsed.key, owner);
+      } else {
+        await this.deleteStoredKey();
+        this.key = null;
+        this.owner = owner;
+      }
+      const hadConfig = this.config !== null;
+      const wasDisconnected = this.state === 'D' || this.localMode;
+      this.config = {
+        ...(parsed.mode ? { mode: parsed.mode } : {}),
+        baseUrl: parsed.baseUrl,
+        model: parsed.model,
+        contextWindow: parsed.contextWindow,
+        capabilities: parsed.capabilities,
+        capabilitiesDeclared: parsed.capabilitiesDeclared,
+        wire: 'openai-completions',
+        tokenSource: parsed.tokenSource,
+      };
+      this.owner = owner;
+      this.state = 'A';
+      this.error = undefined;
+      this.localMode = false;
+      this.pingFailures = 0;
+      this.pingSuccesses = 0;
+      if (wasDisconnected) {
+        this.recoverySeq += 1;
+        this.emit();
+      } else {
+        this.emit();
+      }
+      this.armProbe(this.healthIntervalMs);
+      this.armRefreshTimer();
+      this.options.log?.('info', 'platform_llm_config_loaded', {
+        source,
+        tokenSource: parsed.tokenSource,
+        hasModel: Boolean(parsed.model),
+        http: isHttpBaseUrl(parsed.baseUrl),
+        hadConfig,
+      });
+      return this.view();
+    })();
+    this.refreshPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.refreshPromise === task) this.refreshPromise = null;
+    }
+  }
+
+  // ── 网关调用支持（本地 proxy / Pi runtime）───────────────────────────────
+
+  /** Pi 子进程拿到的 loopback 一次性 token（不是平台 Key）。 */
+  proxyToken(): string {
+    return this.proxyTokenValue;
+  }
+
+  /**
+   * A 态平台 provider 配置（给 Pi models.json 用）：baseUrl 指向本地 loopback proxy，
+   * 平台 Key 只留在 Main 进程，绝不写进 models.json 或交给子进程。
+   */
+  async proxyProvider(): Promise<{
+    id: string;
+    baseUrl: string;
+    token: string;
+    model: string;
+    contextWindow: number;
+    capabilities: PlatformLlmCapability[];
+    capabilitiesDeclared: boolean;
+    tokenSource: PlatformLlmTokenSource;
+  } | null> {
+    if (!this.isActive() || !this.config) return null;
+    if (!this.proxy) {
+      this.proxy = new LocalPlatformGatewayProxy({
+        authToken: this.proxyTokenValue,
+        credential: async () => {
+          const cred = await this.gatewayCredential();
+          return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+        },
+        onInvalidApiKey: async () => {
+          const cred = await this.reloadAfterInvalidApiKey();
+          return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+        },
+        onSessionInvalid: (code) => this.onGatewaySessionInvalid(code),
+        onModelNotConfigured: () => this.onGatewayModelNotConfigured(),
+        fetchImpl: this.fetchImpl,
+        ...(this.options.log ? { log: this.options.log } : {}),
+      });
+    }
+    const origin = await this.proxy.ensureStarted();
+    return {
+      id: PLATFORM_PROVIDER_ID,
+      baseUrl: `${origin}/api/v1/llm/v1`,
+      token: this.proxyTokenValue,
+      model: this.config.model,
+      contextWindow: this.config.contextWindow,
+      capabilities: [...this.config.capabilities],
+      capabilitiesDeclared: this.config.capabilitiesDeclared,
+      tokenSource: this.config.tokenSource,
+    };
+  }
+
+  async gatewayCredential(): Promise<GatewayCredential | null> {
+    if (this.state !== 'A' || this.localMode || !this.config) return null;
+    const owner = this.currentOwnerKey();
+    if (!owner || (this.owner && owner !== this.owner)) {
+      await this.deleteStoredKey();
+      this.key = null;
+      return null;
+    }
+    if (this.config.tokenSource === 'api_key') {
+      if (!this.key || this.owner !== owner) {
+        const stored = await this.readStoredKey(owner);
+        if (!stored) return null;
+        this.key = stored;
+        this.owner = owner;
+      }
+      if (!this.key) return null;
+      return { baseUrl: this.config.baseUrl, tokenSource: 'api_key', bearer: this.key };
+    }
+    const ticket = this.options.platform.ticket();
+    if (!ticket) return null;
+    return { baseUrl: this.config.baseUrl, tokenSource: 'session', bearer: ticket };
+  }
+
+  /**
+   * 网关 401 invalid_api_key：用会话重拉 `/client/llm` **一次** → 返回新凭据。
+   * 不改 D、不切本地、不登出；刷新失败或已回 C 时返回 null，由调用方如实报错。
+   */
+  async reloadAfterInvalidApiKey(): Promise<GatewayCredential | null> {
+    if (this.reloadPromise) return this.reloadPromise;
+    const task = (async () => {
+      const generation = this.opGeneration;
+      const before = this.key;
+      await this.refreshFromPlatform('reload');
+      if (generation !== this.opGeneration) return null;
+      if (this.state !== 'A' || !this.config) return null;
+      const cred = await this.gatewayCredential();
+      if (!cred) return null;
+      // 契约语义是「换 Key 重试原请求一次」：哪怕服务端返回同一把 active Key 也重试一次。
+      void before;
+      return cred;
+    })();
+    this.reloadPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.reloadPromise === task) this.reloadPromise = null;
+    }
+  }
+
+  async onGatewaySessionInvalid(code: string): Promise<void> {
+    await this.options.platform.handleAuthFailure(code === 'session_revoked' ? 'revoked' : 'expired');
+    await this.clearForLogout();
+  }
+
+  onGatewayModelNotConfigured(): void {
+    if (this.state === 'C') return;
+    this.setB();
+  }
+
+  // ── ping 探活（主站 baseUrl，匿名，2s 超时，单飞）───────────────────────
+
+  private armProbe(delayMs: number): void {
+    if (this.disposed) return;
+    this.cancelProbeTimer();
+    if (this.state !== 'A' && this.state !== 'D') return;
+    if (!this.options.platform.platformSessionExists()) return;
+    if (this.state === 'A' && this.localMode) return;
+    this.probeTimer = this.scheduler.setTimeout(() => {
+      this.probeTimer = null;
+      void this.probeNow();
+    }, delayMs);
+  }
+
+  private cancelProbeTimer(): void {
+    this.probeTimer?.cancel();
+    this.probeTimer = null;
+  }
+
+  private canProbe(): boolean {
+    const platform = this.options.platform;
+    if (!platform.platformSessionExists()) return false;
+    if (this.state !== 'A' && this.state !== 'D') return false;
+    const base = platform.status().baseUrl?.trim();
+    return Boolean(base);
+  }
+
+  async probeNow(): Promise<boolean> {
+    if (this.probePromise) return this.probePromise;
+    if (!this.canProbe()) return false;
+    const task = (async () => {
+      const platform = this.options.platform;
+      const base = platform.status().baseUrl.trim().replace(/\/+$/, '');
+      const controller = new AbortController();
+      const timer = this.scheduler.setTimeout(() => controller.abort(), this.pingTimeoutMs);
+      let alive = false;
+      try {
+        const response = await this.fetchImpl(`${base}/api/v1/client/ping`, {
+          method: 'GET',
+          headers: {
+            accept: 'application/json',
+            'x-client-version': this.options.clientVersion ?? '0.0.0',
+          },
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+        alive = response.status === 200 || response.status === 204;
+        // 200/204 都算活，不消费 body。
+        try { await response.body?.cancel(); } catch { /* ignore */ }
+      } catch {
+        alive = false;
+      } finally {
+        timer.cancel();
+      }
+      if (this.disposed) return alive;
+      if (this.state === 'A' && !this.localMode) {
+        if (alive) {
+          this.pingFailures = 0;
+          this.armProbe(this.healthIntervalMs);
+          return true;
+        }
+        this.pingFailures += 1;
+        if (this.pingFailures >= 2) {
+          this.enterDisconnected();
+          return false;
+        }
+        this.armProbe(this.pingFailGapMs);
+        return false;
+      }
+      if (this.state === 'D') {
+        if (alive) {
+          this.pingSuccesses += 1;
+          if (this.pingSuccesses >= 2) {
+            this.recoverFromDisconnect();
+            return true;
+          }
+          this.armProbe(this.recoveryIntervalMs);
+          return true;
+        }
+        this.pingSuccesses = 0;
+        this.armProbe(this.recoveryIntervalMs);
+        return false;
+      }
+      return alive;
+    })();
+    this.probePromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.probePromise === task) this.probePromise = null;
+    }
+  }
+
+  // ── 用户操作 ────────────────────────────────────────────────────────────
+
+  /** 用户点「重试」：D 态直接重探；其他已登录态重拉 bootstrap + `/client/llm`。 */
+  async retry(): Promise<{ ok: boolean }> {
+    if (!this.options.platform.platformSessionExists()) {
+      await this.clearForLogout();
+      return { ok: false };
+    }
+    if (this.state === 'D') {
+      this.pingFailures = 0;
+      this.pingSuccesses = 0;
+      const alive = await this.probeNow();
+      if (alive && this.state === 'D') {
+        this.recoverFromDisconnect(true);
+      }
+      return { ok: alive };
+    }
+    const result = await this.options.platform.bootstrap();
+    if (result === 'auth' || result === 'no-session') {
+      await this.clearForLogout();
+      return { ok: false };
+    }
+    const view = await this.refreshFromPlatform('manual');
+    return { ok: view.state === 'A' || view.state === 'B' };
+  }
+
+  /** D/B 态用户手动选择「配置本地模型」：进入本地模式（不自动切回，靠 30s 恢复探活）。 */
+  async useLocalModel(): Promise<{ ok: boolean }> {
+    if (this.localFallback() === 'off') return { ok: false };
+    if (!this.options.platform.platformSessionExists()) return { ok: false };
+    if (this.state === 'C') return { ok: false };
+    this.localMode = true;
+    this.emit();
+    if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
+    return { ok: true };
+  }
+
+  /** 供设置页/诊断：当前是否处于平台网关 A 态（不含 Key）。 */
+  isActive(): boolean {
+    return this.state === 'A' && !this.localMode;
+  }
+}

@@ -1,0 +1,704 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import {
+  PlatformLlmController,
+  PLATFORM_LLM_KEY,
+  PLATFORM_LLM_KEY_OWNER,
+  normalizePlatformCapabilities,
+  parseClientLlmPayload,
+  type PlatformLlmSessionLike,
+  type PlatformLlmScheduler,
+  type PlatformLlmSecretStore,
+} from '../electron/main/platform-llm.js';
+import { createGatewayProxyHandler } from '../electron/main/platform-gateway-proxy.js';
+import type { PlatformLlmView, PlatformStatusView } from '../electron/preload/api-types.js';
+
+const LLM_DATA = {
+  mode: 'gateway',
+  wire: 'openai-completions',
+  base_url: 'https://rag.corp.com/api/v1/llm/v1',
+  model: 'deepseek-flash@HuaweiDeepSeek@Builtin',
+  context_window: 131072,
+  capabilities: ['chat', 'toolCall'],
+  token_source: 'api_key',
+  key: 'sk-spk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+};
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+class MemorySecrets implements PlatformLlmSecretStore {
+  readonly data = new Map<string, string>();
+  available = true;
+  isEncryptionAvailable(): boolean { return this.available; }
+  async get(name: string): Promise<string | null> { return this.data.get(name) ?? null; }
+  async set(name: string, value: string): Promise<void> {
+    if (!this.available) throw new Error('DPAPI unavailable');
+    this.data.set(name, value);
+  }
+  async delete(name: string): Promise<boolean> { return this.data.delete(name); }
+}
+
+class FakeScheduler implements PlatformLlmScheduler {
+  entries: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  setTimeout(fn: () => void, ms: number) {
+    const entry = { fn, ms, cancelled: false };
+    this.entries.push(entry);
+    return { cancel: () => { entry.cancelled = true; } };
+  }
+  delays(): number[] {
+    return this.entries.filter((entry) => !entry.cancelled).map((entry) => entry.ms);
+  }
+  async fireByDelay(ms: number): Promise<void> {
+    const entry = this.entries.find((candidate) => !candidate.cancelled && candidate.ms === ms);
+    if (!entry) throw new Error(`no scheduled task at ${ms}ms; have ${this.delays().join(',')}`);
+    entry.cancelled = true;
+    entry.fn();
+    await flush();
+  }
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function makePlatform(initial: Partial<PlatformStatusView> = {}) {
+  const status: PlatformStatusView = {
+    state: 'probing',
+    baseUrl: 'https://rag.corp.com',
+    managed: true,
+    source: 'platform',
+    features: { tenderRadar: false },
+    datasets: [],
+    firstRun: false,
+    remembered: true,
+    gatewayBaseUrl: 'https://rag.corp.com/api/v1/llm/v1',
+    localFallback: 'on',
+    ...initial,
+  };
+  let ticket: string | null = 'spk_test_ticket';
+  let owner = 'https://rag.corp.com|u-1';
+  let bootstrapResult: 'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session' = 'ok';
+  const listeners = new Set<(s: PlatformStatusView) => void>();
+  const calls = { bootstrap: 0, authFailures: [] as string[] };
+  const platform: PlatformLlmSessionLike & {
+    setStatus(patch: Partial<PlatformStatusView>): void;
+    setOwner(value: string): void;
+    setTicket(value: string | null): void;
+    logout(): void;
+    bootstrapResult: typeof bootstrapResult;
+  } = {
+    platformSessionExists: () => Boolean(ticket),
+    ticket: () => ticket,
+    status: () => status,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    bootstrap: async () => {
+      calls.bootstrap += 1;
+      return platform.bootstrapResult;
+    },
+    handleAuthFailure: async (reason) => {
+      calls.authFailures.push(reason);
+      ticket = null;
+      status.state = reason === 'revoked' ? 'revoked' : 'expired';
+      for (const listener of [...listeners]) listener(status);
+    },
+    platformUserId: () => 'u-1',
+    secretAccountKey: () => ticket ? owner : undefined,
+    setStatus(patch) {
+      Object.assign(status, patch);
+      for (const listener of [...listeners]) listener(status);
+    },
+    setOwner(value) { owner = value; },
+    setTicket(value) { ticket = value; },
+    logout() {
+      ticket = null;
+      status.state = 'loggedOut';
+      for (const listener of [...listeners]) listener(status);
+    },
+    bootstrapResult,
+  };
+  return { platform, status, calls, listeners, getTicket: () => ticket };
+}
+
+function makeLlmFetch(opts: {
+  llm?: (call: number) => Response | Promise<Response>;
+  ping?: () => Response | Promise<Response>;
+  gateway?: (input: string, init: RequestInit) => Response | Promise<Response>;
+  llmData?: Record<string, unknown>;
+} = {}) {
+  let llmCalls = 0;
+  const requests: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries((init?.headers ?? {}) as Record<string, string>)) headers[key.toLowerCase()] = value;
+    requests.push({ url, method: init?.method ?? 'GET', headers, ...(typeof init?.body === 'string' ? { body: init.body } : {}) });
+    if (url.endsWith('/api/v1/client/llm')) {
+      llmCalls += 1;
+      if (opts.llm) return opts.llm(llmCalls);
+      return json({ code: 0, data: { ...LLM_DATA, ...(opts.llmData ?? {}) } }, 200, { 'cache-control': 'no-store' });
+    }
+    if (url.endsWith('/api/v1/client/ping')) {
+      return opts.ping ? opts.ping() : new Response(null, { status: 200 });
+    }
+    if (url.endsWith('/chat/completions')) {
+      if (opts.gateway) return opts.gateway(url, init ?? {});
+      return json({ id: 'chatcmpl-1', object: 'chat.completion', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    }
+    return json({ code: 404, message: 'not found' }, 404);
+  }) as unknown as typeof fetch;
+  return { fetchImpl: fetchImpl as unknown as typeof fetch & { mock: any }, requests, get llmCalls() { return llmCalls; } };
+}
+
+function makeHarness(opts: {
+  platformStatus?: Partial<PlatformStatusView>;
+  llm?: (call: number) => Response | Promise<Response>;
+  ping?: () => Response | Promise<Response>;
+  gateway?: (input: string, init: RequestInit) => Response | Promise<Response>;
+  llmData?: Record<string, unknown>;
+  secrets?: MemorySecrets;
+} = {}) {
+  const fakePlatform = makePlatform(opts.platformStatus);
+  const secrets = opts.secrets ?? new MemorySecrets();
+  const scheduler = new FakeScheduler();
+  const views: PlatformLlmView[] = [];
+  const fakeFetch = makeLlmFetch({ llm: opts.llm, ping: opts.ping, gateway: opts.gateway, llmData: opts.llmData });
+  const controller = new PlatformLlmController({
+    platform: fakePlatform.platform,
+    secrets,
+    clientVersion: '1.2.3',
+    fetchImpl: fakeFetch.fetchImpl,
+    scheduler,
+    onChange: (view) => views.push(view),
+    requestTimeoutMs: 100,
+    pingTimeoutMs: 50,
+  });
+  controller.start();
+  return { ...fakePlatform, secrets, scheduler, controller, views, fetch: fakeFetch };
+}
+
+async function activate(h: ReturnType<typeof makeHarness>): Promise<PlatformLlmView> {
+  h.platform.setStatus({ state: 'live' });
+  return await h.controller.refreshFromPlatform('manual');
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('platform llm parsing helpers', () => {
+  it('normalizes capabilities closed set: unknown ignored, missing/empty -> [chat]', () => {
+    expect(normalizePlatformCapabilities(undefined)).toEqual({ capabilities: ['chat'], declared: false });
+    expect(normalizePlatformCapabilities([])).toEqual({ capabilities: ['chat'], declared: false });
+    expect(normalizePlatformCapabilities(['fast', 'mystery'])).toEqual({ capabilities: ['chat'], declared: false });
+    expect(normalizePlatformCapabilities(['vision', 'unknown', 'vision'])).toEqual({ capabilities: ['chat', 'vision'], declared: true });
+    expect(normalizePlatformCapabilities(['toolCall', 'longContext', 'thinking', 'reasoning'])).toEqual({
+      capabilities: ['chat', 'toolCall', 'longContext', 'thinking', 'reasoning'],
+      declared: true,
+    });
+  });
+
+  it('context_window missing/0 -> 0; token_source missing -> session; key optional', () => {
+    const zero = parseClientLlmPayload({ ...LLM_DATA, context_window: 0 });
+    expect(zero?.contextWindow).toBe(0);
+    const missing = parseClientLlmPayload({ base_url: LLM_DATA.base_url, model: LLM_DATA.model });
+    expect(missing?.contextWindow).toBe(0);
+    expect(missing?.tokenSource).toBe('session');
+    expect(missing?.key).toBeUndefined();
+    expect(missing?.capabilities).toEqual(['chat']);
+    expect(missing?.capabilitiesDeclared).toBe(false);
+  });
+});
+
+describe('platform llm state machine A/B/C/D', () => {
+  it('login success acquires key, stores it only in platform.llmKey, keeps local keys untouched', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set('apiKey.deepseek', 'sk-local-deepseek');
+    const h = makeHarness({ secrets });
+    const view = await activate(h);
+    expect(view.state).toBe('A');
+    expect(view.model).toBe(LLM_DATA.model);
+    expect(view.baseUrl).toBe(LLM_DATA.base_url);
+    expect(view.contextWindow).toBe(131072);
+    expect(view.capabilities).toEqual(['chat', 'toolCall']);
+    expect(view.tokenSource).toBe('api_key');
+    expect(view.wire).toBe('openai-completions');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBe(LLM_DATA.key);
+    expect(await secrets.get(PLATFORM_LLM_KEY_OWNER)).toBe('https://rag.corp.com|u-1');
+    // 否定式：平台 Key 绝不覆盖本地 provider 的 apiKey
+    expect(await secrets.get('apiKey.deepseek')).toBe('sk-local-deepseek');
+    expect(await secrets.get('apiKey.sparkii-gateway')).toBeNull();
+    expect(JSON.stringify(h.views)).not.toContain('sk-spk-');
+    expect(h.fetch.requests.every((req) => !req.url.includes('sk-spk-'))).toBe(true);
+    const llmReq = h.fetch.requests.find((req) => req.url.endsWith('/api/v1/client/llm'));
+    expect(llmReq?.headers.authorization).toBe('Bearer spk_test_ticket');
+    expect(llmReq?.headers['x-client-version']).toBe('1.2.3');
+  });
+
+  it('policy.gateway_base_url empty -> B without calling /client/llm', async () => {
+    const h = makeHarness({ platformStatus: { gatewayBaseUrl: '' } });
+    const view = await activate(h);
+    expect(view.state).toBe('B');
+    expect(h.fetch.requests).toHaveLength(0);
+  });
+
+  it('/client/llm code=113 -> B, keeps ticket and does not error', async () => {
+    const h = makeHarness({ llm: () => json({ code: 113, message: 'llm not configured' }) });
+    const view = await activate(h);
+    expect(view.state).toBe('B');
+    expect(view.error).toBeUndefined();
+    expect(h.getTicket()).toBe('spk_test_ticket');
+    expect(h.calls.authFailures).toEqual([]);
+  });
+
+  it('/client/llm network failure or 5xx -> unavailable "配置暂不可用，重试", NOT B, ticket kept', async () => {
+    for (const outcome of ['network', 'server'] as const) {
+      const h = makeHarness({
+        llm: () => {
+          if (outcome === 'server') return json({ code: 500, message: 'boom' }, 500);
+          throw new Error('ECONNREFUSED');
+        },
+      });
+      const view = await activate(h);
+      expect(view.state).toBe('unavailable');
+      expect(view.state).not.toBe('B');
+      expect(view.error).toEqual({ code: 'config_unavailable', message: '配置暂不可用，重试' });
+      expect(h.getTicket()).toBe('spk_test_ticket');
+      expect(h.calls.authFailures).toEqual([]);
+      expect(h.controller.localFallback()).toBe('on');
+    }
+  });
+
+  it('/client/llm code=112 -> C and clears platform key + model cache', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set(PLATFORM_LLM_KEY, LLM_DATA.key);
+    await secrets.set('apiKey.deepseek', 'sk-local');
+    const h = makeHarness({
+      secrets,
+      llm: (call) => call === 1
+        ? json({ code: 0, data: LLM_DATA })
+        : json({ code: 112, data: { reason: 'revoked' }, message: 'session revoked' }),
+    });
+    expect((await activate(h)).state).toBe('A');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBe(LLM_DATA.key);
+    const next = await h.controller.refreshFromPlatform('reload');
+    expect(next.state).toBe('C');
+    expect(h.calls.authFailures).toEqual(['revoked']);
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+    expect(await secrets.get('apiKey.deepseek')).toBe('sk-local');
+  });
+
+  it('/client/llm 403/108 desktop_key_revoked is a business error (no logout, no D, no local switch)', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set(PLATFORM_LLM_KEY, 'sk-spk-old');
+    const h = makeHarness({
+      secrets,
+      llm: () => json({ code: 108, message: 'desktop_key_revoked' }, 403),
+    });
+    const view = await h.controller.refreshFromPlatform('manual');
+    expect(view.state).toBe('unavailable');
+    expect(view.localMode).toBe(false);
+    expect(view.error?.code).toBe('desktop_key_revoked');
+    expect(h.calls.authFailures).toEqual([]);
+    expect(h.getTicket()).toBe('spk_test_ticket');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+  });
+
+  it('/client/llm 103 decrypt_failed clears platform key and reports business error', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set(PLATFORM_LLM_KEY, 'sk-spk-old');
+    const h = makeHarness({
+      secrets,
+      llm: () => json({ code: 103, message: 'client_api_key_decrypt_failed' }),
+    });
+    const view = await h.controller.refreshFromPlatform('manual');
+    expect(view.state).toBe('unavailable');
+    expect(view.error?.code).toBe('client_api_key_decrypt_failed');
+    expect(view.error?.message).toContain('重新登录或联系管理员');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(h.getTicket()).toBe('spk_test_ticket');
+  });
+
+  it('token_source missing -> session; no key is stored', async () => {
+    const h = makeHarness({ llmData: { token_source: undefined, key: undefined } });
+    const view = await activate(h);
+    expect(view.state).toBe('A');
+    expect(view.tokenSource).toBe('session');
+    expect(h.secrets.data.has(PLATFORM_LLM_KEY)).toBe(false);
+  });
+
+  it('capabilities dropped by gateway -> ["chat"] and no compatibility warning data', async () => {
+    const h = makeHarness({ llmData: { capabilities: undefined } });
+    const view = await activate(h);
+    expect(view.capabilities).toEqual(['chat']);
+    expect(view.capabilitiesDeclared).toBe(false);
+  });
+
+  it('gateway 403/429/402/502 do not trigger D or switch local; only 503 model_not_configured -> B', async () => {
+    let mode: '403' | '429' | '402' | '502' | '503' = '403';
+    const h = makeHarness({
+      gateway: () => {
+        if (mode === '403') return json({ error: { message: 'disabled', type: 'permission_error', code: 'client_access_disabled' } }, 403);
+        if (mode === '429') return json({ error: { message: 'rate', type: 'rate_limit_error', code: 'rate_limited' } }, 429);
+        if (mode === '402') return json({ error: { message: 'quota', type: 'insufficient_quota', code: 'quota_exceeded' } }, 402);
+        if (mode === '502') return json({ error: { message: 'upstream', type: 'server_error', code: 'upstream_error' } }, 502);
+        return json({ error: { message: 'no model', type: 'server_error', code: 'model_not_configured' } }, 503);
+      },
+    });
+    expect((await activate(h)).state).toBe('A');
+    for (const next of ['403', '429', '402', '502'] as const) {
+      mode = next;
+      const handler = createGatewayProxyHandler({
+        authToken: 'local-token',
+        credential: async () => {
+          const cred = await h.controller.gatewayCredential();
+          return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+        },
+        onInvalidApiKey: async () => null,
+        onSessionInvalid: async (code) => h.controller.onGatewaySessionInvalid(code),
+        onModelNotConfigured: () => h.controller.onGatewayModelNotConfigured(),
+        fetchImpl: h.fetch.fetchImpl,
+      });
+      const response = await handler({
+        method: 'POST',
+        url: '/api/v1/llm/v1/chat/completions',
+        headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      expect(response.status).toBe(Number(next));
+      expect(h.controller.view().state).toBe('A');
+      expect(h.controller.view().localMode).toBe(false);
+    }
+    mode = '503';
+    const handler = createGatewayProxyHandler({
+      authToken: 'local-token',
+      credential: async () => {
+        const cred = await h.controller.gatewayCredential();
+        return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+      },
+      onInvalidApiKey: async () => null,
+      onSessionInvalid: async (code) => h.controller.onGatewaySessionInvalid(code),
+      onModelNotConfigured: () => h.controller.onGatewayModelNotConfigured(),
+      fetchImpl: h.fetch.fetchImpl,
+    });
+    const response = await handler({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(503);
+    expect(h.controller.view().state).toBe('B');
+  });
+
+  it('probe: consecutive 1 failure does NOT trigger D; consecutive 2 (2s apart) triggers D', async () => {
+    let alive = false;
+    const h = makeHarness({ ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 503 }) });
+    await activate(h);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.scheduler.delays()).toContain(30_000);
+    h.scheduler.entries = h.scheduler.entries.filter((entry) => entry.cancelled || entry.ms !== 30_000);
+    expect(await h.controller.probeNow()).toBe(false);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.scheduler.delays()).toContain(2_000);
+    // 第二次失败（间隔 2s 的任务触发）
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().disconnectId).toBe(1);
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.scheduler.delays()).toContain(30_000);
+    // 204 也算活
+    alive = true;
+    // D 态单次成功不恢复
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().recoverySeq).toBeUndefined();
+  });
+
+  it('probe treats 204 as alive; 1 successful ping resets failures', async () => {
+    let pingStatus = 204;
+    const h = makeHarness({ ping: () => new Response(null, { status: pingStatus }) });
+    await activate(h);
+    pingStatus = 500;
+    expect(await h.controller.probeNow()).toBe(false);
+    pingStatus = 204;
+    expect(await h.controller.probeNow()).toBe(true);
+    pingStatus = 500;
+    expect(await h.controller.probeNow()).toBe(false);
+    expect(h.controller.view().state).toBe('A');
+  });
+
+  it('D recovery: 30s two consecutive successful pings auto switch back + recoverySeq for toast', async () => {
+    let alive = false;
+    const h = makeHarness({ ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }) });
+    await activate(h);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    // 不自动切本地：D 态未选择本地前仍指向平台模型（新请求会失败而不是悄悄走本地）
+    expect(h.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
+    expect(h.controller.blocksLocalFallback()).toBe(true);
+    const ok = await h.controller.useLocalModel();
+    expect(ok.ok).toBe(true);
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    expect(h.controller.blocksLocalFallback()).toBe(false);
+    // 恢复探活间隔 30s
+    expect(h.scheduler.delays()).toContain(30_000);
+    alive = true;
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.controller.view().recoverySeq).toBeUndefined();
+    expect(h.scheduler.delays()).toContain(30_000);
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.controller.view().recoverySeq).toBe(1);
+  });
+
+  it('local_fallback=off: B/D do not allow manual local entry; missing defaults to on', async () => {
+    const off = makeHarness({ platformStatus: { localFallback: 'off' } });
+    expect(off.controller.localFallback()).toBe('off');
+    expect((await activate(off)).state).toBe('A');
+    await off.controller.onGatewayModelNotConfigured();
+    expect(off.controller.view().state).toBe('B');
+    expect((await off.controller.useLocalModel()).ok).toBe(false);
+    expect(off.controller.view().localMode).toBe(false);
+    const missing = makeHarness({ platformStatus: { localFallback: undefined } });
+    expect(missing.controller.localFallback()).toBe('on');
+  });
+
+  it('multi-account: switch owner clears key; B account cannot use A key', async () => {
+    const secrets = new MemorySecrets();
+    const h = makeHarness({ secrets });
+    expect((await activate(h)).state).toBe('A');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBe(LLM_DATA.key);
+    // 同一 session 换账号（尚未重拉）：旧 Key 不得再用
+    h.platform.setOwner('https://rag.corp.com|u-2');
+    expect(await h.controller.gatewayCredential()).toBeNull();
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    // 重拉后得到 B 账号的新 Key
+    const keyB = 'sk-spk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const hB = makeHarness({
+      secrets: await (async () => {
+        const s = new MemorySecrets();
+        await s.set(PLATFORM_LLM_KEY, LLM_DATA.key);
+        await s.set(PLATFORM_LLM_KEY_OWNER, 'https://rag.corp.com|u-1');
+        await s.set('apiKey.deepseek', 'sk-local');
+        return s;
+      })(),
+      llmData: { key: keyB },
+    });
+    hB.platform.setOwner('https://rag.corp.com|u-2');
+    const viewB = await activate(hB);
+    expect(viewB.state).toBe('A');
+    expect(await hB.secrets.get(PLATFORM_LLM_KEY)).toBe(keyB);
+    expect(await hB.secrets.get(PLATFORM_LLM_KEY_OWNER)).toBe('https://rag.corp.com|u-2');
+    expect(await hB.secrets.get('apiKey.deepseek')).toBe('sk-local');
+  });
+
+  it('logout clears platform.llmKey and cache; local apiKey survives', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set('apiKey.deepseek', 'sk-local');
+    const h = makeHarness({ secrets });
+    await activate(h);
+    h.platform.logout();
+    await h.controller.clearForLogout();
+    expect(h.controller.view().state).toBe('C');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+    expect(await secrets.get('apiKey.deepseek')).toBe('sk-local');
+  });
+
+  it('periodic refresh every 5 minutes re-pulls bootstrap + /client/llm', async () => {
+    const h = makeHarness();
+    await activate(h);
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+    const before = h.fetch.requests.length;
+    await h.controller.maintenanceTick();
+    expect(h.calls.bootstrap).toBe(1);
+    expect(h.fetch.requests.slice(before).some((req) => req.url.endsWith('/api/v1/client/llm'))).toBe(true);
+    expect(h.controller.view().state).toBe('A');
+  });
+
+  it('http base_url sets http flag; https does not', async () => {
+    const httpHarness = makeHarness({ llmData: { base_url: 'http://1.94.55.61/api/v1/llm/v1' } });
+    expect((await activate(httpHarness)).http).toBe(true);
+    const httpsHarness = makeHarness({ llmData: { base_url: 'https://rag.corp.com/api/v1/llm/v1' } });
+    expect((await activate(httpsHarness)).http).toBe(false);
+  });
+});
+
+describe('gateway proxy and 401 reload-once semantics', () => {
+  function makeProxy(controller: PlatformLlmController, fetchImpl: typeof fetch) {
+    return createGatewayProxyHandler({
+      authToken: 'local-token',
+      credential: async () => {
+        const cred = await controller.gatewayCredential();
+        return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+      },
+      onInvalidApiKey: async () => {
+        const cred = await controller.reloadAfterInvalidApiKey();
+        return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
+      },
+      onSessionInvalid: async (code) => controller.onGatewaySessionInvalid(code),
+      onModelNotConfigured: () => controller.onGatewayModelNotConfigured(),
+      fetchImpl,
+    });
+  }
+
+  it('omits model and injects Bearer sk-spk; streams SSE through', async () => {
+    const sse = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"你"}}]}\n\n'));
+        stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        stream.close();
+      },
+    });
+    let seenBody = '';
+    let seenAuth = '';
+    const h = makeHarness({
+      gateway: (_url, init) => {
+        seenBody = String(init.body ?? '');
+        seenAuth = String((init.headers as Record<string, string>).authorization ?? '');
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'should-be-omitted', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toBe('text/event-stream');
+    expect(seenAuth).toBe(`Bearer ${LLM_DATA.key}`);
+    expect(JSON.parse(seenBody)).toEqual({ stream: true, messages: [{ role: 'user', content: 'hi' }] });
+    expect('model' in JSON.parse(seenBody)).toBe(false);
+    const text = await new Response(response.body as ReadableStream).text();
+    expect(text).toContain('data: [DONE]');
+  });
+
+  it('401 invalid_api_key: reload /client/llm once -> swap key -> retry original request once (success)', async () => {
+    const newKey = 'sk-spk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const authHeaders: string[] = [];
+    let chatCalls = 0;
+    const h = makeHarness({
+      llm: (call) => json({ code: 0, data: { ...LLM_DATA, key: call === 1 ? LLM_DATA.key : newKey } }),
+      gateway: (_url, init) => {
+        chatCalls += 1;
+        authHeaders.push(String((init.headers as Record<string, string>).authorization ?? ''));
+        if (chatCalls === 1) return json({ error: { message: 'bad key', type: 'authentication_error', code: 'invalid_api_key' } }, 401);
+        return json({ id: 'ok', object: 'chat.completion', model: LLM_DATA.model, choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+      },
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(200);
+    expect(chatCalls).toBe(2);
+    expect(authHeaders).toEqual([`Bearer ${LLM_DATA.key}`, `Bearer ${newKey}`]);
+    expect(h.fetch.llmCalls).toBe(2);
+    expect(await h.secrets.get(PLATFORM_LLM_KEY)).toBe(newKey);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+  });
+
+  it('401 invalid_api_key persists: reload called once total, error surfaced, no D/logout/local', async () => {
+    const h = makeHarness({
+      gateway: () => json({ error: { message: 'bad key', type: 'authentication_error', code: 'invalid_api_key' } }, 401),
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(401);
+    expect(String(response.body)).toContain('invalid_api_key');
+    expect(h.fetch.llmCalls).toBe(2); // initial acquire + exactly one reload
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.getTicket()).toBe('spk_test_ticket');
+    expect(h.calls.authFailures).toEqual([]);
+  });
+
+  it('gateway 401 session_revoked/session_expired returns C (no D)', async () => {
+    const h = makeHarness({
+      llmData: { token_source: 'session', key: undefined },
+      gateway: () => json({ error: { message: 'revoked', type: 'authentication_error', code: 'session_revoked' } }, 401),
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(401);
+    expect(h.calls.authFailures).toEqual(['revoked']);
+    expect(h.controller.view().state).toBe('C');
+    expect(h.controller.view().localMode).toBe(false);
+  });
+
+  it('in-flight stream is not interrupted by a D transition', async () => {
+    let closeStream: (() => void) | undefined;
+    const sse = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"first"}}]}\n\n'));
+        closeStream = () => {
+          stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+          stream.close();
+        };
+      },
+    });
+    let alive = false;
+    const h = makeHarness({
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+      gateway: () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('first');
+    // 流进行中：连续两次 ping 失败进入 D
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().localMode).toBe(false);
+    // 已开始的流仍然读完
+    closeStream?.();
+    let rest = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      rest += new TextDecoder().decode(value);
+    }
+    expect(rest).toContain('[DONE]');
+  });
+});

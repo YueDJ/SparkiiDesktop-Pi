@@ -26,7 +26,7 @@ describe('sparkii api shape', () => {
       'connectorGetConfig', 'connectorSaveConfig', 'connectorDeleteCredential', 'connectorRequest', 'connectorCancel', 'connectorSubscribe', 'connectorUnsubscribe', 'connectorValidateTarget', 'connectorLocalAction', 'openAgentWithContext', 'openAgentSession', 'bidImportLookup', 'bidImportLookupBatch', 'bidImportTender', 'projectAccount', 'projectOwnership', 'projectImportFromHandoff', 'projectClaimPrecheck', 'projectClaim',
       'getRuntimePool', 'getDocumentParse', 'stopDocumentParse', 'releaseDocumentParse', 'cancelDocumentParseLoad', 'saveDocumentParseSettings', 'listDocumentParseModules', 'retryDocumentParse', 'importDocumentParseModule', 'downloadDocumentParseModule', 'cancelQueuedSession', 'releaseSessionSlot',
       'getPathForFile',
-      'platformStatus', 'platformLogin', 'platformLogout', 'platformRetry', 'platformDismiss', 'platformProbe', 'platformRefreshKnowledge',
+      'platformStatus', 'platformLogin', 'platformLogout', 'platformRetry', 'platformLlmRetry', 'platformLlmUseLocal', 'platformDismiss', 'platformProbe', 'platformRefreshKnowledge',
       'contractConfigState', 'contractConfigRefresh', 'contractConfigUpdateNow', 'openPlatformContractSettings',
       'contractPreflight', 'contractStartReview', 'contractCancelReview', 'contractGetReview', 'contractListReviews', 'contractSaveDecision', 'contractExport',
       'windowMinimize', 'windowToggleMaximize', 'windowClose', 'windowIsMaximized',
