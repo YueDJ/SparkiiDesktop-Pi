@@ -42,9 +42,14 @@ export {
   DEFAULT_OCR_WATERMARK_BLACKLIST,
   DEFAULT_OCR_WATERMARK_PATTERNS,
   detectRepeatedEdgeNoise,
+  isOcrDocumentStructure,
+  isOcrHeaderFooterLine,
   isOcrNoiseLine,
   isOcrNoiseQuote,
   isOcrPageHeadingLine,
+  isOcrWatermarkLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  parseOcrPageHeadingLine,
 } from './ocr-noise.js';
 export type { OcrNoiseFilterOptions, RepeatedEdgeNoise } from './ocr-noise.js';
 

@@ -43,9 +43,20 @@ export function alignTemplateClauses(
   clauses: EngineClause[] = splitClauses(structure),
 ): TemplateClauseAlignment[] {
   const byNumber = new Map<number, EngineClause>();
+  const numberTexts = new Map<number, string[]>();
   for (const clause of clauses) {
     const no = parseClauseNumber(clause.clauseNo);
-    if (no !== null && !byNumber.has(no)) byNumber.set(no, clause);
+    if (no === null) continue;
+    const parts = numberTexts.get(no) ?? [];
+    parts.push(clause.text);
+    numberTexts.set(no, parts);
+    if (!byNumber.has(no)) byNumber.set(no, clause);
+  }
+  // OCR 跨页/噪声 gap 断条后的同号续条：合并文本用于模板比对，锚点保留首条真实范围。
+  for (const [no, parts] of numberTexts) {
+    if (parts.length <= 1) continue;
+    const first = byNumber.get(no)!;
+    byNumber.set(no, { ...first, text: parts.join('\n') });
   }
   const normalizedContract = clauses.map((clause) => ({
     clause,

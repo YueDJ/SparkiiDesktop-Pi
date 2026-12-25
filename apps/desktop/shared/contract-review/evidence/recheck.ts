@@ -558,13 +558,25 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       continue;
     }
     const checkPoint = rule?.checkPoints.find((cp) => cp.id === rawItem.checkPointId);
-    if (isOcrNoiseQuote(rawItem.quote ?? '') || !normalizeForMatch(rawItem.quote ?? '')) {
-      diagnostics.droppedUnverified += 1;
-      continue;
+    const explicitUnlocated = rawItem.unlocated === true && !(rawItem.quote ?? '').trim();
+    if (!explicitUnlocated) {
+      if (isOcrNoiseQuote(rawItem.quote ?? '') || !normalizeForMatch(rawItem.quote ?? '')) {
+        diagnostics.droppedUnverified += 1;
+        continue;
+      }
     }
     // 确定性项优先采信引擎已有 anchor（若其 slice 与 quote 归一化一致），避免同文多处误判。
     let located: LocatedQuote | null = null;
-    if (rawItem.anchor && Number.isFinite(rawItem.anchor.charStart) && Number.isFinite(rawItem.anchor.charEnd)) {
+    if (explicitUnlocated) {
+      // BLOCK 1：未定位的确定性缺失条款 finding 必须保留为明确 unlocated 结果项，不能静默丢弃。
+      located = {
+        quote: '',
+        anchor: { charStart: 0, charEnd: 0, verified: false },
+        degraded: true,
+        fuzzy: false,
+      };
+    }
+    if (!located && rawItem.anchor && Number.isFinite(rawItem.anchor.charStart) && Number.isFinite(rawItem.anchor.charEnd)) {
       const start = Math.max(0, Math.min(structure.text.length, rawItem.anchor.charStart));
       const end = Math.max(start, Math.min(structure.text.length, rawItem.anchor.charEnd));
       const slice = structure.text.slice(start, end);
@@ -618,7 +630,17 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       rawItem.evidence.filter((entry) => entry.kind !== 'contract' && entry.kind !== 'rule' && entry.kind !== 'law'),
     );
     const itemId = allocateId(rawItem.reviewPointId);
-    const needsConfirm = needsConfirmFor(ruleSeverity, located.anchor);
+    const needsConfirm = explicitUnlocated || needsConfirmFor(ruleSeverity, located.anchor);
+    const escalation = explicitUnlocated
+      ? {
+          required: true,
+          reason: rawItem.escalation?.reason || '原文未定位（无可用签署区/正文上下文），需人工核对合同原文',
+          ...(rawItem.escalation?.targets ? { targets: rawItem.escalation.targets } : {}),
+        }
+      : escalationFor(needsConfirm, ruleSeverity, located.anchor, rawItem.escalation);
+    const details = rawItem.details !== undefined
+      ? { ...rawItem.details, ...(explicitUnlocated ? { anchorStatus: 'unlocated' } : {}) }
+      : (explicitUnlocated ? { anchorStatus: 'unlocated' } : undefined);
     const item: ReviewItem = {
       reviewPointId: itemId,
       ...(rawItem.ruleId ? { ruleId: rawItem.ruleId } : {}),
@@ -628,6 +650,8 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       negotiationTier: ruleTier,
       anchor: located.anchor,
       quote: located.quote,
+      ...(explicitUnlocated ? { unlocated: true } : {}),
+      ...(details !== undefined ? { details } : {}),
       rationale: rawItem.rationale ?? '',
       legalBasisStatus: legalBasisRefs.length > 0 ? 'found' : 'not_found',
       legalBasisRefs,
@@ -636,7 +660,7 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       confidence: clampConfidence(rawItem.confidence, 0.95),
       needsConfirm,
       legalConfirmDefault,
-      escalation: escalationFor(needsConfirm, ruleSeverity, located.anchor, rawItem.escalation),
+      escalation,
       evidence,
       source: 'deterministic',
     };

@@ -9,6 +9,7 @@ import {
   buildOcrStructure,
   buildPdfStructure,
   DOC_STRUCTURE_PARSER_VERSION,
+  OCR_STRUCTURE_PARSER_VERSION,
   type DocumentStructure,
   type ParsedDocument,
 } from '@sparkii/connectors';
@@ -44,8 +45,12 @@ async function readFixture(name: string, includeStructure: boolean, deps: Record
   return out.data as ParsedDocument;
 }
 
-function assertStructureInvariants(structure: DocumentStructure, text: string) {
-  expect(structure.parserVersion).toBe(DOC_STRUCTURE_PARSER_VERSION);
+function assertStructureInvariants(
+  structure: DocumentStructure,
+  text: string,
+  expectedParserVersion = DOC_STRUCTURE_PARSER_VERSION,
+) {
+  expect(structure.parserVersion).toBe(expectedParserVersion);
   expect(structure.text).toBe(text);
   expect(Array.isArray(structure.blocks)).toBe(true);
   let prevEnd = 0;
@@ -201,7 +206,7 @@ describe('document structure builder (W2)', () => {
     expect(degraded.structure.text).toBe('无可识别页标题的文本');
     expect(degraded.structure.pages).toEqual([{ page: 1, charStart: 0, charEnd: '无可识别页标题的文本'.length }]);
     expect(degraded.warnings.length).toBeGreaterThan(0);
-    assertStructureInvariants(degraded.structure, degraded.structure.text);
+    assertStructureInvariants(degraded.structure, degraded.structure.text, OCR_STRUCTURE_PARSER_VERSION);
   });
 
   it('filters CamScanner watermarks and page headings from real OCR markdown while preserving text sha and page anchors', async () => {
@@ -362,3 +367,27 @@ describe('document structure builder (W2)', () => {
 });
 
 afterEach(cleanup);
+
+describe('OCR noise options wiring through document.read (review non-blocking #3)', () => {
+  it('passes deps.ocrNoiseFilter blacklist to buildOcrStructure', async () => {
+    const dir = await tempDir();
+    const path = join(dir, 'custom-watermark.jpg');
+    await writeFile(path, Buffer.from([0xff, 0xd8, 0xff]));
+    const markdown = '# 第 1 页\n第一条 合同标的\n正文第一页。\n某某专属水印ABC';
+    const out = await executeDocumentRead(
+      { documents: [path], includeStructure: true },
+      ctx,
+      {
+        enqueueParse: vi.fn(async () => ({ markdown, pages: [{ page: 1, score: 0.9 }] })),
+        needsDocumentParse: () => false,
+        ensureDocumentParse: async () => {},
+        diskFreeBytes: async () => 10 * 1024 ** 3,
+        ocrNoiseFilter: { watermarkBlacklist: ['某某专属水印ABC'] },
+      },
+    );
+    expect(out.ok).toBe(true);
+    const data = out.data as ParsedDocument;
+    expect(data.structure?.blocks.map((block) => block.text)).toEqual(['第一条 合同标的', '正文第一页。']);
+    expect(data.structure?.text).toBe(markdown);
+  });
+});

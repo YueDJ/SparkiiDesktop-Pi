@@ -1,5 +1,9 @@
 import type { CheckerContext, CheckerOutcome } from '../types.js';
-import { isOcrNoiseQuote } from '../../../../../../packages/connectors/src/document/ocr-noise.js';
+import {
+  isOcrDocumentStructure,
+  isOcrNoiseLine,
+  isOcrNoiseQuote,
+} from '../../../../../../packages/connectors/src/document/ocr-noise.js';
 import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome } from './helpers.js';
 
@@ -43,6 +47,7 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
   const params = ctx.checkPoint.checker?.params ?? {};
   const threshold = typeof params.threshold === 'number' ? params.threshold : null;
   const mode = typeof params.mode === 'string' ? params.mode : 'flag_excessive_or_missing';
+  const ocr = isOcrDocumentStructure(ctx.structure);
   const lines = ctx.structure.text.split('\n');
   const rates: number[] = [];
   let breachLine: { text: string; start: number } | null = null;
@@ -52,6 +57,7 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
   for (const raw of lines) {
     const start = offset;
     offset += raw.length + 1;
+    if (ocr && isOcrNoiseLine(raw)) continue;
     if (/违约金|逾期|违约责任|赔偿/.test(raw)) {
       if (!breachLine) breachLine = { text: raw, start };
       if (/违约金|逾期付款|逾期交付|逾期交货|逾期支付/.test(raw) && !penaltyLine) {

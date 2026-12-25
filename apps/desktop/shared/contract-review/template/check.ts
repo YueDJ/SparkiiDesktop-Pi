@@ -342,7 +342,11 @@ function buildTemplateFindingItems(
 export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutcome {
   const { structure, template } = args;
   const clauses = args.clauses ?? splitClauses(structure);
-  const tailEvidence = () => signatureTailAnchor(structure, clauses) ?? unlocatedEvidence();
+  let tailCache: ReturnType<typeof signatureTailAnchor> | undefined;
+  const tailEvidence = () => {
+    if (tailCache === undefined) tailCache = signatureTailAnchor(structure, clauses);
+    return tailCache ?? unlocatedEvidence();
+  };
   const rules = rulesFromInput(args.effectiveRules);
   const gen001 = rules.find((rule) => rule.id === 'gen-001' && rule.enabled);
   const cpLock = gen001?.checkPoints.find((cp) => cp.checker?.key === 'template.lock-changed');
@@ -425,7 +429,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const alignment = alignments.find((entry) => entry.templateClause === templateClause);
     if (!alignment || alignment.status === 'missing' || !alignment.contractClause) {
       lockedStats.missing++;
-      const tail = tailEvidence();
+      const located = signatureTailAnchor(structure, clauses);
+      const tail = located ?? unlocatedEvidence();
       lockFindings.push({
         quote: tail.quote,
         anchor: tail.anchor,
@@ -434,6 +439,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           kind: 'missing',
           clauseNo: templateClause.clauseNo,
           templateText: templateClause.text,
+          anchorStatus: located ? 'located' : 'unlocated',
         },
       });
       continue;
@@ -513,18 +519,28 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const isOptional = !required;
 
     if (entry.clauseNo > 0) {
-      const contractClause = clauses.find((clause) => parseClauseNumber(clause.clauseNo) === entry.clauseNo);
+      const matchingClauses = clauses.filter((clause) => parseClauseNumber(clause.clauseNo) === entry.clauseNo);
+      const contractClause = matchingClauses.length > 1
+        ? { ...matchingClauses[0]!, text: matchingClauses.map((clause) => clause.text).join('\n') }
+        : matchingClauses[0];
       if (!contractClause) {
         if (isOptional) {
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const tail = tailEvidence();
+          const located = signatureTailAnchor(structure, clauses);
+          const tail = located ?? unlocatedEvidence();
           fillFindings.push({
             quote: tail.quote,
             anchor: tail.anchor,
             rationale: `可填字段「${entry.label}」（${entry.key}）位于第${entry.clauseNo}条，但合同缺少对应条款。`,
-            details: { kind: 'clause_missing', key: entry.key, label: entry.label, clauseNo: entry.clauseNo },
+            details: {
+              kind: 'clause_missing',
+              key: entry.key,
+              label: entry.label,
+              clauseNo: entry.clauseNo,
+              anchorStatus: located ? 'located' : 'unlocated',
+            },
           });
         }
         continue;

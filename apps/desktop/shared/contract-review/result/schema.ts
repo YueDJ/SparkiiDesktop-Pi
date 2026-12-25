@@ -224,13 +224,31 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
   }
   const confidence = requireNumber(rec.confidence, `${path}.confidence`);
   if (confidence < 0 || confidence > 1) fail(`${path}.confidence`, '必须在 0..1 之间');
+  const unlocated = rec.unlocated === undefined
+    ? undefined
+    : requireBoolean(rec.unlocated, `${path}.unlocated`);
+  const quote = requireString(rec.quote, `${path}.quote`, { allowEmpty: unlocated === true });
+  if (unlocated === true && quote.trim().length > 0) {
+    fail(`${path}.quote`, 'unlocated 项不得携带原文引用');
+  }
+  let details: Record<string, unknown> | undefined;
+  if (rec.details !== undefined) {
+    const rawDetails = requireRecord(rec.details, `${path}.details`);
+    try {
+      details = JSON.parse(JSON.stringify(rawDetails)) as Record<string, unknown>;
+    } catch {
+      fail(`${path}.details`, '必须是可 JSON 序列化对象');
+    }
+  }
   const out: ReviewItem = {
     reviewPointId: requireString(rec.reviewPointId, `${path}.reviewPointId`),
     category: requireEnum<ReviewCategory>(rec.category, `${path}.category`, CATEGORIES),
     severity: requireEnum<Severity>(rec.severity, `${path}.severity`, SEVERITIES),
     negotiationTier: requireEnum<NegotiationTier>(rec.negotiationTier, `${path}.negotiationTier`, TIERS),
     anchor: validateAnchor(rec.anchor, `${path}.anchor`),
-    quote: requireString(rec.quote, `${path}.quote`),
+    quote,
+    ...(unlocated === true ? { unlocated: true } : {}),
+    ...(details !== undefined ? { details } : {}),
     rationale: requireString(rec.rationale, `${path}.rationale`, { allowEmpty: true }),
     legalBasisStatus,
     legalBasisRefs,

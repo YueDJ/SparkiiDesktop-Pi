@@ -12,6 +12,7 @@ import {
   enterpriseConfig,
   installSparkii,
   makeActions,
+  makeItems,
   makePreflight,
   makeReviewRecord,
   makeRunningProgress,
@@ -768,5 +769,31 @@ describe('W6 否定断言与硬口径', () => {
     await screen.findByTestId('dropzone');
     expect(screen.queryByTestId('legacy-view')).toBeNull();
     expect(legacyCtx.api.contractConfigState).toBeDefined();
+  });
+});
+
+describe('BLOCK 1: unlocated findings UI visibility', () => {
+  it('shows unlocated banner, list badge and detail notice (not an empty clean result)', async () => {
+    const baseItems = makeItems();
+    const first = baseItems[0]!;
+    const unlocatedAnchor = { charStart: 0, charEnd: 0, verified: false };
+    const unlocatedItem = {
+      ...first,
+      quote: '',
+      unlocated: true,
+      anchor: unlocatedAnchor,
+      needsConfirm: true,
+      escalation: { required: true, reason: '原文未定位（无可用签署区/正文上下文），需人工核对合同原文' },
+      details: { anchorStatus: 'unlocated' },
+      evidence: first.evidence.map((entry) => (
+        entry.kind === 'contract' ? { ...entry, quote: '', anchor: unlocatedAnchor } : entry
+      )),
+    };
+    await openResult({}, {}, { items: [unlocatedItem, ...baseItems.slice(1)] });
+    expect(screen.getByTestId('result-unlocated-notice').textContent).toContain('原文未定位');
+    expect(screen.getByTestId('result-unlocated-notice').textContent).toContain('1 条');
+    expect(screen.getAllByTestId('unlocated-badge').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId('unlocated-notice').textContent).toContain('原文未定位');
+    expect(screen.getByTestId('finding-list').textContent).not.toContain('当前筛选下暂无发现');
   });
 });

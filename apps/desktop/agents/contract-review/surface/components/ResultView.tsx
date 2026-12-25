@@ -369,6 +369,7 @@ export function ResultView(props: ResultViewProps) {
       : `当前结果基于企业配置 v${result.configVersion}；最新企业配置同为 v${latestVersion}，重新审核会新建记录且不覆盖旧结果。`)
     : `当前结果基于${sourceVersion}；重新审核会按最新配置新建记录，旧结果与决策保留。`;
 
+  const unlocatedCount = items.filter((item) => item.unlocated === true || !item.quote.trim()).length;
   const selectedPending = selectedItem ? pending?.pointId === selectedItem.reviewPointId : false;
   const selectedError = selectedItem ? decisionErrors[selectedItem.reviewPointId] ?? null : null;
   const selectedDecision = selectedItem ? decisionFor(selectedItem, decisions).decision : null;
@@ -449,6 +450,11 @@ export function ResultView(props: ResultViewProps) {
             ))}
           </div>
           <TemplateSummary check={result.templateCheck} />
+          {unlocatedCount > 0 ? (
+            <div className="cr-inline-note cr-warn-text" data-testid="result-unlocated-notice">
+              有 {unlocatedCount} 条发现原文未定位（未生成原文引用），审核不视为干净通过，请人工核对合同原文；导出时不会对其应用原文替换。
+            </div>
+          ) : null}
           {knowledgeNotice ? (
             <div className="cr-inline-note cr-warn-text" data-testid="result-knowledge-notice">{knowledgeNotice}</div>
           ) : null}

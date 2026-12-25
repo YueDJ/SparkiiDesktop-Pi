@@ -9,8 +9,11 @@ import {
 import { pdfPagesToMarkdown, type PdfPageText } from './native-markdown.js';
 import {
   detectRepeatedEdgeNoise,
-  isOcrNoiseLine,
+  isOcrHeaderFooterLine,
+  isOcrWatermarkLine,
   isRepeatedEdgeLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  weakHeaderFooterShape,
   type OcrNoiseFilterOptions,
 } from './ocr-noise.js';
 
@@ -19,9 +22,14 @@ export {
   DEFAULT_OCR_WATERMARK_BLACKLIST,
   DEFAULT_OCR_WATERMARK_PATTERNS,
   detectRepeatedEdgeNoise,
+  isOcrDocumentStructure,
+  isOcrHeaderFooterLine,
   isOcrNoiseLine,
   isOcrNoiseQuote,
   isOcrPageHeadingLine,
+  isOcrWatermarkLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  parseOcrPageHeadingLine,
   type OcrNoiseFilterOptions,
 } from './ocr-noise.js';
 
@@ -569,30 +577,71 @@ export function buildPdfStructure(input: BuildPdfStructureInput): StructureBuild
   };
 }
 
-const PAGE_HEADING_RE = /^#\s*第\s*(\d+)\s*页\s*$/gm;
+const PAGE_HEADING_RE = /^#\s*第\s*(\d{1,4})\s*页(?:\s*[（(]?\s*(?:\/\s*)?共\s*\d{1,4}\s*页\s*[）)]?)?\s*$/gm;
+const OCR_EMPTY_BODY_WARNING = 'structure: OCR 正文在过滤水印/页眉页脚后为空，请核对扫描件质量与噪声规则';
 
 interface OcrPageLines {
   page: number;
   lines: LineRange[];
 }
 
-/** 过滤页内的水印/页眉页脚，并计算跨页重复首尾行；保持原始 char offsets。 */
+/**
+ * 过滤页内水印/页眉页脚，并计算跨页重复首尾行/同形弱页码；保持原始 char offsets。
+ * 规则：水印整行近似匹配（全页任意位置）；明确页码与自定义页眉页脚只在页首/页尾 2 行；
+ * `Page N of M`/`- N -`/`N/M` 还需跨页同形重复，避免误删页中表格/正文。
+ */
 function filterOcrPageLines(
   pages: Array<{ page: number; lines: LineRange[] }>,
   options: OcrNoiseFilterOptions,
 ): OcrPageLines[] {
   const staticFiltered = pages.map((page) => ({
     page: page.page,
-    lines: page.lines.filter((line) => !isOcrNoiseLine(line.text, options)),
+    lines: page.lines.filter((line) => !isOcrWatermarkLine(line.text, options)),
   }));
-  const repeated = detectRepeatedEdgeNoise(
-    staticFiltered.map((page) => page.lines.map((line) => line.text)),
-    options,
-  );
-  return staticFiltered.map((page) => {
-    const lines = page.lines.filter((line, index) => (
-      !isRepeatedEdgeLine(line.text, index, page.lines.length, repeated)
-    ));
+  const repeated = pages.length >= 2
+    ? detectRepeatedEdgeNoise(staticFiltered.map((page) => page.lines.map((line) => line.text)), options)
+    : { top: new Set<string>(), bottom: new Set<string>() };
+
+  // 页边窗口：首尾各 2 行（水印已先行剔除，页脚/页眉只作用于页首尾）。
+  const edgeIndexes = (count: number): Set<number> => {
+    const set = new Set<number>();
+    for (let i = 0; i < Math.min(2, count); i += 1) set.add(i);
+    for (let i = Math.max(0, count - 2); i < count; i += 1) set.add(i);
+    return set;
+  };
+
+  const weakShapePages = new Map<string, Set<number>>();
+  const strongEdgeKeys = new Set<string>();
+  const weakEdgeKeys = new Map<string, string>(); // key -> shape
+  staticFiltered.forEach((page, pageIndex) => {
+    const edges = edgeIndexes(page.lines.length);
+    for (const index of edges) {
+      const line = page.lines[index]!;
+      const key = `${pageIndex}:${index}`;
+      if (isOcrHeaderFooterLine(line.text, options, 'strong')) {
+        strongEdgeKeys.add(key);
+      } else if (isOcrHeaderFooterLine(line.text, options, 'weak')) {
+        const shape = weakHeaderFooterShape(line.text);
+        weakEdgeKeys.set(key, shape);
+        const bucket = weakShapePages.get(shape) ?? new Set<number>();
+        bucket.add(pageIndex);
+        weakShapePages.set(shape, bucket);
+      }
+    }
+  });
+  const repeatedWeakShapes = new Set<string>();
+  for (const [shape, pageSet] of weakShapePages) {
+    if (pageSet.size >= 2) repeatedWeakShapes.add(shape);
+  }
+
+  return staticFiltered.map((page, pageIndex) => {
+    const lines = page.lines.filter((line, index) => {
+      const key = `${pageIndex}:${index}`;
+      if (strongEdgeKeys.has(key)) return false;
+      const weakShape = weakEdgeKeys.get(key);
+      if (weakShape && repeatedWeakShapes.has(weakShape)) return false;
+      return !isRepeatedEdgeLine(line.text, index, page.lines.length, repeated);
+    });
     return { page: page.page, lines };
   });
 }
@@ -600,9 +649,10 @@ function filterOcrPageLines(
 /**
  * OCR / structure 引擎 markdown 按 `# 第 N 页` 生成 page anchors 与段落 blocks（无 bbox）。
  *
- * - `# 第 N 页` 只生成 page anchor，不进入 clause 正文（也不生成 heading block）；
- * - 扫描 App 水印、页眉页脚（含跨页重复首尾行）不进入 blocks；
- * - `structure.text` 保持 OCR markdown 原文不变，char offsets / 文本 sha / JSON 结构与既有消费方兼容。
+ * - `# 第 N 页`（含带后缀页标题）只生成 page anchor，不进入 clause 正文（也不生成 heading block）；
+ * - 扫描 App 水印、页眉页脚（含跨页重复首尾行/同形弱页码）不进入 blocks；
+ * - `structure.text` 保持 OCR markdown 原文不变，char offsets / 文本 sha / JSON 结构与既有消费方兼容；
+ * - 正文全被过滤为空时在 warnings 中明确降级提示。
  */
 export function buildOcrStructure(
   text: string,
@@ -620,16 +670,17 @@ export function buildOcrStructure(
       lineEnd: lineEnd === -1 ? text.length : lineEnd,
     });
   }
+  const buildWarnings = (blocks: DocumentBlock[], base: string[] = []): string[] => {
+    const warnings = [...base];
+    if (blocks.length === 0 && text.trim().length > 0) warnings.push(OCR_EMPTY_BODY_WARNING);
+    return warnings;
+  };
   if (headings.length === 0) {
     const rawLines = lineRanges(text);
-    const repeated = detectRepeatedEdgeNoise([rawLines.map((line) => line.text)], options);
+    const filtered = filterOcrPageLines([{ page: 1, lines: rawLines }], options)[0]!;
     const blocks: DocumentBlock[] = [];
     let seq = 0;
-    const kept = rawLines.filter((line, index) => (
-      !isOcrNoiseLine(line.text, options)
-      && !isRepeatedEdgeLine(line.text, index, rawLines.length, repeated)
-    ));
-    for (const line of kept) {
+    for (const line of filtered.lines) {
       const kind = lineKind(line.text);
       const paragraphIndex = seq;
       blocks.push({
@@ -646,12 +697,12 @@ export function buildOcrStructure(
     }
     return {
       structure: {
-        parserVersion: DOC_STRUCTURE_PARSER_VERSION,
+        parserVersion: OCR_STRUCTURE_PARSER_VERSION,
         text,
         blocks,
         pages: singlePage(text),
       },
-      warnings: ['structure: OCR page headings not found; using single page-level fallback'],
+      warnings: buildWarnings(blocks, ['structure: OCR page headings not found; using single page-level fallback']),
     };
   }
 
@@ -696,12 +747,12 @@ export function buildOcrStructure(
   }
   return {
     structure: {
-      parserVersion: DOC_STRUCTURE_PARSER_VERSION,
+      parserVersion: OCR_STRUCTURE_PARSER_VERSION,
       text,
       blocks,
       pages: pageRanges,
     },
-    warnings: [],
+    warnings: buildWarnings(blocks),
   };
 }
 

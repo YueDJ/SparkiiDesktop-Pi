@@ -5,6 +5,7 @@
  * - 无法识别时按段落兜底（clauseNo 可空）；稳定 id 由 offset 决定。
  */
 import type { DocumentBlock, DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
+import { isOcrDocumentStructure } from '../../../../../packages/connectors/src/document/ocr-noise.js';
 import type { EngineClause } from './types.js';
 
 const ARTICLE_RE = /^第[一二三四五六七八九十百千零〇两0-9]+条(?:\s|$|[：:、.．])/;
@@ -84,7 +85,8 @@ function normalizeBlocks(structure: DocumentStructure): DocumentBlock[] {
   // 结构化构建结果（OCR/PDF）显式声明了 pages 且 blocks 为空：
   // 表示正文行已被噪声/页眉页脚过滤掉，不得从 structure.text 重建并带回噪声。
   if (Array.isArray(structure.blocks) && structure.blocks.length === 0
-    && Array.isArray(structure.pages) && structure.pages.length > 0) {
+    && Array.isArray(structure.pages) && structure.pages.length > 0
+    && isOcrDocumentStructure(structure)) {
     return [];
   }
 
@@ -159,12 +161,15 @@ export function splitClauses(structure: DocumentStructure): EngineClause[] {
   let current: DraftClause | null = null;
   let sawStructuredClause = false;
 
+  let carry: DraftClause | null = null;
   for (const block of blocks) {
     // blocks 之间若有被过滤掉的非空白内容（OCR 页眉 `# 第 N 页`、水印/页脚等），
-    // 条款不能在跳过的噪声上连续切片，否则 clause.text 会重新带入噪声；此处断条。
+    // 条款不能在跳过的噪声上连续切片，否则 clause.text 会重新带入噪声；此处断条但保留原条款号，
+    // 让跨页续条仍能被模板按 clauseNo 对齐（alignTemplateClauses 合并同号续条文本）。
     if (current && block.charStart > current.end) {
       const gap = structure.text.slice(current.end, block.charStart);
       if (gap.trim().length > 0) {
+        carry = current;
         drafts.push(current);
         current = null;
       }
@@ -181,15 +186,19 @@ export function splitClauses(structure: DocumentStructure): EngineClause[] {
         end: block.charEnd,
         blocks: [block],
       };
+      carry = null;
       continue;
     }
     if (!current) {
       current = {
-        kind: 'fallback',
+        kind: carry?.kind ?? 'fallback',
+        ...(carry?.clauseNo ? { clauseNo: carry.clauseNo } : {}),
+        ...(carry?.heading ? { heading: carry.heading } : {}),
         start: block.charStart,
         end: block.charEnd,
         blocks: [block],
       };
+      carry = null;
     } else {
       current.end = block.charEnd;
       current.blocks.push(block);
