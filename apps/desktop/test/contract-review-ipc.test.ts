@@ -214,6 +214,7 @@ function setup(opts: SetupOpts = {}) {
     },
     cancelSession: vi.fn(async () => undefined),
     readSessionCustomEntry: async (sessionId, customType) => sessionEntries.get(sessionId)?.[customType] ?? null,
+    authorizeReviewDocument: vi.fn(),
   };
   const registry = createContractRunRegistry();
   const publishSessionTitle = vi.fn(async () => ({ ok: true }));
@@ -286,6 +287,8 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
     const fetched = await handler(CONTRACT_IPC_CHANNELS.getReview)({}, { sessionId: 'sess-1', reviewId }) as any;
     expect(fetched.ok).toBe(true);
+    // owner/meta 校验通过后恢复 review 文档授权（TTL 过期后的历史预览）
+    expect(ctx.runtime.authorizeReviewDocument).toHaveBeenCalledWith('sess-1', 'C:/ws/golden-software-01.txt');
     expect(fetched.resultState).toBe('completed');
     expect(fetched.result.schemaVersion).toBe(2);
     expect(fetched.result.reviewId).toBe(reviewId);
@@ -437,8 +440,10 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     const pinCountBefore = ctx.pinForReview.mock.calls.length;
     const runCountBefore = ctx.runArgs.length;
 
+    (ctx.runtime.authorizeReviewDocument as ReturnType<typeof vi.fn>).mockClear();
     const resumed = await invokeStart({ sessionId: 'sess-1', resume: true, reviewId, input: {} });
     expect(resumed.ok).toBe(true);
+    expect(ctx.runtime.authorizeReviewDocument).toHaveBeenCalledWith('sess-1', 'C:/ws/golden-software-01.txt');
     expect(resumed.reviewId).toBe(reviewId);
     expect(resumed.resumed).toBe(true);
     expect(ctx.ensureFresh.mock.calls.length).toBe(ensureCountBefore);

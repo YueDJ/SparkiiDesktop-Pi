@@ -18,12 +18,12 @@ export type ReadDocumentBytesResult =
   | { kind: DocumentKind; fileName: string; fileSize: number; bytes: ArrayBuffer }
   | DocumentReadFailure;
 
-export type DocumentPathSource = 'chooser' | 'drop';
+export type DocumentPathSource = 'chooser' | 'drop' | 'review';
 
 export const PREVIEW_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.txt', '.md', '.csv', '.jpg', '.jpeg', '.png'] as const;
 export const DEFAULT_CHOOSE_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'txt', 'md'] as const;
 export const MAX_DOCUMENT_BYTES = 40 * 1024 * 1024;
-/** 用户意图授权的有效期与上限：避免一次拖拽后进程整个生命周期永久可读。 */
+/** 仅 drop 授权带 30 分钟 TTL；chooser/review（主进程已在合法 owner 校验后恢复）保持原进程内有效语义。 */
 export const DOCUMENT_GRANT_TTL_MS = 30 * 60 * 1000;
 export const MAX_DOCUMENT_PATH_LENGTH = 4096;
 const MAX_GRANTED_PATHS = 64;
@@ -73,7 +73,7 @@ export function grantDocumentPath(
   const trimmed = typeof path === 'string' ? path.trim() : '';
   if (!trimmed) return;
   const now = Date.now();
-  const expiresAt = now + (opts?.ttlMs ?? DOCUMENT_GRANT_TTL_MS);
+  const expiresAt = source === 'drop' ? now + (opts?.ttlMs ?? DOCUMENT_GRANT_TTL_MS) : Number.POSITIVE_INFINITY;
   const record: GrantRecord = {
     source,
     expiresAt,
@@ -90,7 +90,7 @@ export function grantDocumentPath(
   pruneExpiredGrants(now);
 }
 
-export function getDocumentGrantSource(path: string): DocumentPathSource | null {
+function findGrantRecord(path: string): GrantRecord | null {
   const now = Date.now();
   for (const key of lookupKeys(path)) {
     const record = granted.get(key);
@@ -99,9 +99,13 @@ export function getDocumentGrantSource(path: string): DocumentPathSource | null 
       granted.delete(key);
       continue;
     }
-    return record.source;
+    return record;
   }
   return null;
+}
+
+export function getDocumentGrantSource(path: string): DocumentPathSource | null {
+  return findGrantRecord(path)?.source ?? null;
 }
 
 export function resetGrantedDocumentPaths(): void {
@@ -325,6 +329,8 @@ export const grantDocumentPathFromDrop = createDroppedDocumentGranter();
 export interface ReadGrantedDocumentBytesDeps {
   stat?: (path: string) => Promise<{ isFile(): boolean; size: number }>;
   readFile?: (path: string) => Promise<Buffer>;
+  lstat?: (path: string) => Promise<{ isFile(): boolean; isSymbolicLink(): boolean }>;
+  realpath?: (path: string) => Promise<string>;
   isCloudPath?: (path: string) => boolean;
   sleep?: (ms: number) => Promise<void>;
   retryDelayMs?: number;
@@ -336,6 +342,8 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 export function createReadGrantedDocumentBytes(deps: ReadGrantedDocumentBytesDeps = {}) {
   const stat = deps.stat ?? ((path: string) => fsStat(path) as Promise<{ isFile(): boolean; size: number }>);
   const readFile = deps.readFile ?? ((path: string) => fsReadFile(path) as Promise<Buffer>);
+  const lstat = deps.lstat ?? ((path: string) => fsLstat(path) as Promise<{ isFile(): boolean; isSymbolicLink(): boolean }>);
+  const realpath = deps.realpath ?? ((path: string) => fsRealpath(path));
   const cloudCheck = deps.isCloudPath ?? ((path: string) => isCloudDocumentPath(path));
   const sleep = deps.sleep ?? defaultSleep;
   const retryDelays = deps.retryDelaysMs
@@ -368,6 +376,18 @@ export function createReadGrantedDocumentBytes(deps: ReadGrantedDocumentBytesDep
     if (!isDocumentPathAllowed(path, access)) return { error: 'denied' };
     const maxBytes = opts?.maxBytes ?? MAX_DOCUMENT_BYTES;
     const cloudPath = cloudCheck(path);
+    const grantRecord = findGrantRecord(path);
+    if (grantRecord?.canonicalPath) {
+      // drop 授权绑定 canonical realpath：读取前复核实际路径未变成 symlink/别名（防 symlink+.. 与 TOCTOU）。
+      try {
+        const linkInfo = await lstat(path);
+        if (linkInfo.isSymbolicLink()) return { error: 'denied' };
+        const actual = await realpath(path);
+        if (normalizeDocPath(actual) !== normalizeDocPath(grantRecord.canonicalPath)) return { error: 'denied' };
+      } catch (error) {
+        return classifyDocumentReadError(error, { cloudPath, statSucceeded: false });
+      }
+    }
     let info: { isFile(): boolean; size: number };
     try {
       info = await withCloudRetry(() => stat(path), cloudPath);

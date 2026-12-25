@@ -118,22 +118,51 @@ describe('grantDocumentPathFromDrop', () => {
     expect(read).toMatchObject({ kind: 'pdf', fileName: '合同（中文路径）.pdf' });
   });
 
-  it('expires grants after the TTL and keeps arbitrary paths denied', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
+  it('expires drop grants after the TTL, keeps chooser grants valid, and keeps arbitrary paths denied', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'doc-drop-ttl-'));
     const dropped = join(dir, 'contract.pdf');
+    const chosen = join(dir, 'chosen.pdf');
     const arbitrary = join(dir, 'other.pdf');
     await writeFile(dropped, '%PDF-1.4');
+    await writeFile(chosen, '%PDF-1.4');
     await writeFile(arbitrary, '%PDF-1.4');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
 
     await expect(readGrantedDocumentBytes(arbitrary, {})).resolves.toEqual({ error: 'denied' });
     grantDocumentPath(dropped, 'drop', { ttlMs: 1000 });
+    grantDocumentPath(chosen, 'chooser');
     expect(isDocumentPathAllowed(dropped, {})).toBe(true);
+    expect(isDocumentPathAllowed(chosen, {})).toBe(true);
     vi.advanceTimersByTime(1001);
     expect(isDocumentPathAllowed(dropped, {})).toBe(false);
     await expect(readGrantedDocumentBytes(dropped, {})).resolves.toEqual({ error: 'denied' });
+    expect(isDocumentPathAllowed(chosen, {})).toBe(true);
+    await expect(readGrantedDocumentBytes(chosen, {})).resolves.toMatchObject({ kind: 'pdf', fileName: 'chosen.pdf' });
     expect(isDocumentPathAllowed(arbitrary, {})).toBe(false);
+  });
+
+  it('re-checks canonical target on read so a drop grant cannot be redirected via symlink/.. alias or TOCTOU replacement', async () => {
+    const real = '/tmp/real.pdf';
+    const alias = '/tmp/link/../real.pdf';
+    grantDocumentPath(alias, 'drop', { canonicalPath: real });
+    const readAliasSymlink = createReadGrantedDocumentBytes({
+      stat: async () => ({ isFile: () => true, size: 4 }) as any,
+      readFile: async () => Buffer.from('%PDF'),
+      lstat: async () => ({ isFile: () => true, isSymbolicLink: () => true }) as any,
+      realpath: async () => real,
+      isCloudPath: () => false,
+    });
+    await expect(readAliasSymlink(alias, {})).resolves.toEqual({ error: 'denied' });
+
+    const readRedirected = createReadGrantedDocumentBytes({
+      stat: async () => ({ isFile: () => true, size: 4 }) as any,
+      readFile: async () => Buffer.from('%PDF'),
+      lstat: async () => ({ isFile: () => true, isSymbolicLink: () => false }) as any,
+      realpath: async () => '/tmp/evil.pdf',
+      isCloudPath: () => false,
+    });
+    await expect(readRedirected(alias, {})).resolves.toEqual({ error: 'denied' });
   });
 });
 

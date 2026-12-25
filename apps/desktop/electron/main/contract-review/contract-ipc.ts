@@ -130,6 +130,11 @@ export interface ContractReviewRuntime {
   appendSessionEntry(sessionId: string, customType: string, data: Record<string, unknown>): Promise<void>;
   cancelSession(sessionId: string): Promise<void>;
   readSessionCustomEntry?(sessionId: string, customType: string): Promise<Record<string, unknown> | null>;
+  /**
+   * 主进程已在 review meta/session/user/scope/owner 校验通过后调用：记住并重新授权该 review 的文档路径
+   * （不会接受 renderer 任意路径；用于 TTL 过期后的 resume/历史预览）。
+   */
+  authorizeReviewDocument?(sessionId: string, documentPath: string): void;
 }
 
 export interface ContractIpcContext {
@@ -613,6 +618,10 @@ export function registerContractReviewFlowIpc(
         if (owner && owner.userKey !== userKey) {
           return failure('FORBIDDEN', '无权继续该审核，请使用原会话与原账号');
         }
+        // owner/meta 校验已通过：主进程按 review meta 记录的原文档路径恢复授权（TTL 过期后仍可 resume）。
+        const trustedReviewPath = (typeof meta.document?.path === 'string' && meta.document.path)
+          || meta.documentPath;
+        if (trustedReviewPath) runtime.authorizeReviewDocument?.(sessionId, trustedReviewPath);
         // resume 唯一路径：只读原快照，不 ensureFresh/不 pinForReview/不新建 reviewId。
         const snapshotRead = await readPinnedSnapshot(dataDir, userKey, reviewId);
         if (!snapshotRead.ok) return failure('SNAPSHOT_MISSING', snapshotRead.message);
@@ -725,7 +734,7 @@ export function registerContractReviewFlowIpc(
       }
       const w4 = requireW4Context(ctx);
       if (!w4) return failure('UNAVAILABLE', '合同审核服务尚未就绪');
-      const { dataDir, userKey, scopeKey } = w4;
+      const { dataDir, runtime, userKey, scopeKey } = w4;
       const metaRead = await readReviewMeta(dataDir, userKey, req.reviewId);
       if (!metaRead.ok) return failure(metaRead.code === 'MISSING' ? 'REVIEW_NOT_FOUND' : 'REVIEW_INVALID', metaRead.message);
       const meta = metaRead.meta;
@@ -734,6 +743,9 @@ export function registerContractReviewFlowIpc(
       if (meta.scopeKey && meta.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权访问该审核记录');
       const owner = await resolveSessionOwner(ctx, req.sessionId);
       if (owner && owner.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权访问该审核记录');
+      // owner/meta 校验通过：为历史结果/文档预览恢复该 review 的文档授权（TTL 过期后仍可预览）。
+      const reviewDocPath = (typeof meta.document?.path === 'string' && meta.document.path) || meta.documentPath;
+      if (reviewDocPath) runtime.authorizeReviewDocument?.(meta.sessionId, reviewDocPath);
 
       const progress = await readProgress(dataDir, userKey, req.reviewId);
       const resultRead = await readResultPackage(dataDir, userKey, req.reviewId);

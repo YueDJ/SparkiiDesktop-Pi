@@ -6389,6 +6389,19 @@ describe('ipc provider handlers', () => {
     expect(granted).toMatchObject({ ok: true, path: expect.any(String) });
     expect(await read(null, valid)).toMatchObject({ kind: 'txt', fileName: '合同（中文）.txt' });
     expect(await read(null, other)).toEqual({ error: 'denied' });
+    // dev server URL 必须按 origin 精确匹配，不能用前缀绕过（http://localhost:5173.evil）
+    const previousDevUrl = process.env.VITE_DEV_SERVER_URL;
+    try {
+      process.env.VITE_DEV_SERVER_URL = 'http://localhost:5173';
+      mainFrame.url = 'http://localhost:5173.evil/steal';
+      expect(await grant(trustedEvent, valid)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+      mainFrame.url = 'http://localhost:5173/app';
+      expect(await grant(trustedEvent, valid)).toMatchObject({ ok: true });
+    } finally {
+      mainFrame.url = 'file:///C:/app/dist/index.html';
+      if (previousDevUrl === undefined) delete process.env.VITE_DEV_SERVER_URL;
+      else process.env.VITE_DEV_SERVER_URL = previousDevUrl;
+    }
     const grantLogs = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
     expect(grantLogs).toContain('"source":"drop"');
     expect(grantLogs).toContain('合同（中文）.txt');
