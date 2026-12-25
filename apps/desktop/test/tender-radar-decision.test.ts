@@ -220,7 +220,7 @@ describe('buildChangeFeed', () => {
     expect(feed[2].detail).toBeUndefined();
   });
 
-  it('turns kinds into sentences and drops the rows nobody can explain', () => {
+  it('turns kinds into sentences and degrades unknown kinds to 其他动态', () => {
     const feed = buildChangeFeed(versionTender, timeline);
     const text = feed.map((entry) => `${entry.title} ${entry.detail ?? ''}`).join('\n');
     expect(text).toContain('公告发布');
@@ -228,8 +228,18 @@ describe('buildChangeFeed', () => {
     expect(text).toContain('调整预算');
     expect(text).toContain('李工');
     expect(text).toContain('跟进中');
+    expect(text).toContain('其他动态');
     expect(text).not.toContain('看不懂');
     expect(text).not.toContain('{');
+    expect(feed.some((entry) => entry.title === '其他动态')).toBe(true);
+    for (const entry of feed) {
+      expect(entry.hint).not.toBe('看不懂');
+      expect(entry.detail).not.toBe('看不懂');
+      if (entry.title === '其他动态') {
+        expect(entry.hint === undefined || entry.hint === '其他动态').toBe(true);
+        expect(entry.detail === undefined || entry.detail === '其他动态').toBe(true);
+      }
+    }
   });
 });
 

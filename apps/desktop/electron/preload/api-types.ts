@@ -124,7 +124,7 @@ export interface ConnectorRequest {
 }
 export type ConnectorRequestResult =
   | { ok: true; status: number; headers: Record<string, string>; data: unknown; requestId: string }
-  | { ok: false; error: { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string; current?: unknown } };
+  | { ok: false; error: { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string; current?: unknown; opportunityCurrent?: unknown; accountCurrent?: unknown; contactCurrent?: unknown; allowedNextStages?: string[] } };
 export type ConnectorConfigResult = ConnectorPublicConfig | AgentDataErrorResult;
 export type ConnectorSimpleResult = AgentDataSimpleResult;
 export type ConnectorLocalActionResult = { ok: true; data?: unknown } | AgentDataErrorResult;

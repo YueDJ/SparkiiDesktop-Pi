@@ -7,6 +7,7 @@ import { ExternalServiceHub, type ExternalServiceDefinition } from './external-s
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
 import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
+import { P2_WRITE_ACTIONS } from './radar-opportunity-write.js';
 import { handleTenderRadarAnnotationAction } from './tender-radar-annotations.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
@@ -412,7 +413,9 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
     const capabilityKnown = capSnapshot?.confirmed === true;
     const lifecycleEnabled = capabilityKnown && capSnapshot!.state === 'ready' && capSnapshot!.enabled.lifecycle === true;
     // Legacy / lifecycle=false: old servers must not receive If-Match from this client.
-    const stripIfMatch = capabilityKnown && (capSnapshot!.state === 'legacy' || capSnapshot!.enabled.lifecycle !== true);
+    // B7: P2 write actions are never stripped by the legacy lifecycle gate (capabilities are independent).
+    const isP2Write = P2_WRITE_ACTIONS.has(action);
+    const stripIfMatch = !isP2Write && capabilityKnown && (capSnapshot!.state === 'legacy' || capSnapshot!.enabled.lifecycle !== true);
     let headers: Record<string, string> = { ...(request.headers ?? {}) };
     const originalIfMatch = headerOf(headers, 'if-match');
     if (stripIfMatch && originalIfMatch) delete headers[originalIfMatch.key];

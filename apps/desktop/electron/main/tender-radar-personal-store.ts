@@ -1,14 +1,12 @@
-import { containsContactData, redactContactData, type ToolResult } from '@sparkii/connectors';
+import { NEWS_READ_MAX, containsContactData, isRfc3339Timestamp, isSafeLocalIdValue, redactContactData, type ToolResult } from '@sparkii/connectors';
 import type { AgentDataPrincipal, AgentDataService } from './agent-data-service.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
 
 export const LOCAL_STORE_PATH = 'personal/store.json';
 export const ACCOUNT_STORE_PREFIX = 'personal/accounts';
 export const ACCOUNT_MIGRATION_PATH = 'personal/account-migration.json';
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const LOCAL_STATUSES = new Set(['new', 'viewed', 'ignored', 'following']);
 const SYNC_STATES = new Set(['local', 'imported', 'skipped']);
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_ANNOTATION_CODEPOINTS = 20_000;
 const MAX_ANNOTATION_BYTES = 80_000;
 const MAX_ANNOTATION_DRAFTS = 1000;
@@ -38,22 +36,25 @@ export interface LocalStore {
   privacy?: { privateModelAllowed?: boolean; personalContextAllowed?: boolean };
   privacyRevision?: number;
   privacyState?: 'active' | 'revoking';
+  /** Optional view-only field; parseLocalStore never returns it and it is never written to the old bucket. */
+  newsRead?: Record<string, string>;
 }
 /** Account bucket schema: never contains shared/privacy/isolatedSessions. */
 export interface AccountStoreData {
   manual: LocalItem[];
   overlays: Record<string, LocalNote[]>;
   annotationDrafts: Record<string, AnnotationDraft>;
+  newsRead: Record<string, string>;
 }
 
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
-export const safeLocalId = (value: unknown): value is string => typeof value === 'string' && SAFE_ID.test(value) && !/^[A-Za-z]:/.test(value);
+export const safeLocalId = (value: unknown): value is string => isSafeLocalIdValue(value);
 const emptyStore = (): LocalStore => ({
   manual: [], shared: [], overlays: {}, isolatedSessions: [], annotationDrafts: {},
   privacy: { privateModelAllowed: false, personalContextAllowed: false },
   privacyRevision: 0, privacyState: 'active',
 });
-const emptyAccountStore = (): AccountStoreData => ({ manual: [], overlays: {}, annotationDrafts: {} });
+const emptyAccountStore = (): AccountStoreData => ({ manual: [], overlays: {}, annotationDrafts: {}, newsRead: {} });
 const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const str = (value: unknown, max: number): string | undefined => typeof value === 'string' && value.length <= max ? value : undefined;
 const stringArray = (value: unknown): string[] => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
@@ -62,8 +63,44 @@ const scoreConfidence = new Set(['high', 'medium', 'low']);
 const analysisTypes = new Set(['quick', 'detail', 'team']);
 const analysisStatuses = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
 
-export const isRfc3339 = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 64 && RFC3339.test(value) && Number.isFinite(Date.parse(value));
+export const isRfc3339 = (value: unknown): value is string => isRfc3339Timestamp(value);
+
+/** Clean persisted newsRead: drop invalid entries per-key, then trim to the newest 2000 (deterministic tie-break). */
+export function cleanNewsRead(raw: unknown): Record<string, string> {
+  const source = object(raw);
+  if (!source) return {};
+  const valid = new Map<string, string>();
+  for (const [id, value] of Object.entries(source)) {
+    if (!safeLocalId(id) || !isRfc3339(value)) continue;
+    valid.set(id, value);
+  }
+  if (valid.size > NEWS_READ_MAX) {
+    const sorted = [...valid.entries()].sort(([idA, atA], [idB, atB]) => {
+      const diff = Date.parse(atA) - Date.parse(atB);
+      if (diff !== 0) return diff;
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
+    const drop = new Set(sorted.slice(0, valid.size - NEWS_READ_MAX).map(([id]) => id));
+    for (const id of drop) valid.delete(id);
+  }
+  const output: Record<string, string> = {};
+  for (const [id] of Object.entries(source)) {
+    const value = valid.get(id);
+    if (value !== undefined) output[id] = value;
+  }
+  return output;
+}
+
+/** Write-side serialization: omit newsRead entirely while empty (B1 keeps P1 exact-key assertions). */
+export function serializeAccountStore(data: AccountStoreData): string {
+  const newsRead = cleanNewsRead(data.newsRead);
+  return JSON.stringify({
+    manual: data.manual,
+    overlays: data.overlays,
+    annotationDrafts: data.annotationDrafts,
+    ...(Object.keys(newsRead).length ? { newsRead } : {}),
+  });
+}
 
 export function accountStorePath(accountKey: string): string {
   if (accountKey === 'local') return LOCAL_STORE_PATH;
@@ -295,6 +332,7 @@ export function parseAccountStore(raw: unknown): AccountStoreData {
     manual: parsed.manual === undefined ? [] : parseManual(parsed.manual),
     overlays: parseOverlays(parsed.overlays),
     annotationDrafts: cleanAnnotationDrafts(parsed.annotationDrafts),
+    newsRead: cleanNewsRead(parsed.newsRead),
   };
 }
 
@@ -303,6 +341,7 @@ function mergeAccountStore(account: AccountStoreData, old: LocalStore): LocalSto
     manual: account.manual,
     overlays: account.overlays,
     annotationDrafts: account.annotationDrafts,
+    newsRead: account.newsRead,
     shared: old.shared,
     isolatedSessions: old.isolatedSessions,
     privacy: old.privacy ?? { privateModelAllowed: false, personalContextAllowed: false },
@@ -452,7 +491,10 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
     const account = resolve();
     if (account.state === 'unconfirmed') return identityFailure();
     if (account.accountKey === 'local') {
-      return readOld(principal, true);
+      const local = await readOld(principal, true);
+      if (!local.ok) return local;
+      // Merged view always carries newsRead ({} locally); the old bucket file is never written.
+      return { ok: true, data: { ...local.data, newsRead: {} } };
     }
     const [accountData, oldData] = await Promise.all([
       readAccount(principal, account.accountKey),
@@ -481,6 +523,7 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
         try { data = current === undefined ? emptyStore() : parseLocalStore(JSON.parse(current)); }
         catch { throw Object.assign(new Error('invalid store'), { code: 'LOCAL_STORE_INVALID' }); }
         value = mutator(data);
+        delete data.newsRead;
         return JSON.stringify(data);
       });
       if (!result.ok) return { ok: false, result: failure(result.error.code, 'local private store mutation was denied') };
@@ -501,8 +544,9 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
         manual: working.manual,
         overlays: working.overlays,
         annotationDrafts: working.annotationDrafts,
+        newsRead: cleanNewsRead(working.newsRead),
       };
-      return JSON.stringify(next);
+      return serializeAccountStore(next);
     });
     if (!result.ok) return { ok: false, result: failure(result.error.code, 'account private store mutation was denied') };
     try {
@@ -528,6 +572,7 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
       try { data = current === undefined ? emptyStore() : parseLocalStore(JSON.parse(current)); }
       catch { throw Object.assign(new Error('invalid store'), { code: 'LOCAL_STORE_INVALID' }); }
       value = mutator(data);
+      delete data.newsRead;
       return JSON.stringify(data);
     });
     if (!result.ok) return { ok: false, result: failure(result.error.code, 'local private store mutation was denied') };
@@ -637,8 +682,11 @@ export function createTenderRadarPersonalStore(store: AgentDataService, options:
         if (Object.keys(mergedDrafts).length >= MAX_ANNOTATION_DRAFTS) break;
         mergedDrafts[tenderId] = draft;
       }
-      const next: AccountStoreData = { manual: mergedManual, overlays: mergedOverlays, annotationDrafts: mergedDrafts };
-      return JSON.stringify(next);
+      const next: AccountStoreData = {
+        manual: mergedManual, overlays: mergedOverlays, annotationDrafts: mergedDrafts,
+        newsRead: cleanNewsRead(accountData.newsRead),
+      };
+      return serializeAccountStore(next);
     });
     if (!result.ok) return { ok: false, result: failure(result.error.code, 'local data could not be copied to the account bucket') };
     const decision = await writeMigrationDecision(principal, account.accountKey, 'claim_to_account');

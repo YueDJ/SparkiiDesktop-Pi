@@ -69,6 +69,9 @@ export type TenderRadarErrorCode =
   | 'REVISION_CONFLICT'
   | 'TENDER_ARCHIVED'
   | 'TENDER_DELETED'
+  | 'STAGE_TRANSITION_INVALID'
+  | 'PAUSED_REQUIRES_FOLLOWING'
+  | 'ACCOUNT_CONFLICT'
   | 'PRECONDITION_REQUIRED'
   | 'SYNC_TOKEN_INVALID'
   | 'IDEMPOTENCY_CONFLICT'
@@ -87,7 +90,30 @@ export type TenderRadarErrorCode =
 
 /** Archive lifecycle state of a tender. Older servers omit the field entirely. */
 export type TenderArchiveState = 'active' | 'archived';
+/** Tender mirror layer keeps the P1 two-value archive reason (never widened to three). */
 export type TenderArchiveReason = 'deadline_passed' | 'manual';
+/** Opportunity layer archive reason (contract §5.8); legacy `manual` normalizes to `admin`. */
+export type OpportunityArchiveReason = 'manual_abandoned' | 'admin' | 'deadline_passed';
+/** Six-value opportunity stage machine (order is frozen). */
+export type Stage = 'lead' | 'following' | 'bidding' | 'submitted' | 'won' | 'lost';
+export const STAGES: readonly Stage[] = ['lead', 'following', 'bidding', 'submitted', 'won', 'lost'];
+export type AccountMatch = 'exact_credit' | 'exact_name' | 'created';
+
+export function isStage(value: unknown): value is Stage {
+  return typeof value === 'string' && (STAGES as readonly string[]).includes(value);
+}
+
+export function normalizeStageList(raw: unknown): Stage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<Stage>();
+  const stages: Stage[] = [];
+  for (const item of raw) {
+    if (!isStage(item) || seen.has(item)) continue;
+    seen.add(item);
+    stages.push(item);
+  }
+  return stages;
+}
 
 /**
  * Exact `error.current` shape (contract v1.1 §4). Display-name fields such as
@@ -107,6 +133,10 @@ export interface TenderConflictCurrent {
   title: string;
   updatedAt: string;
   deletedAt: string | null;
+  /** P2 additive fields; only emitted when present on the wire. */
+  stage?: Stage;
+  paused?: boolean;
+  opportunityId?: string | null;
 }
 
 const CONFLICT_CURRENT_KEYS = [
@@ -169,12 +199,150 @@ export function normalizeConflictCurrent(raw: unknown): TenderConflictCurrent | 
     updatedAt,
     deletedAt,
   };
+  if (Object.prototype.hasOwnProperty.call(source, 'stage') && isStage(source.stage)) output.stage = source.stage;
+  if (Object.prototype.hasOwnProperty.call(source, 'paused') && typeof source.paused === 'boolean') output.paused = source.paused;
+  if (Object.prototype.hasOwnProperty.call(source, 'opportunityId')) {
+    if (source.opportunityId === null) output.opportunityId = null;
+    else if (typeof source.opportunityId === 'string' && source.opportunityId) output.opportunityId = source.opportunityId;
+  }
   return output;
+}
+
+/** Opportunity endpoint `error.current` (contract §7.2, fixed 18-key shape). */
+export interface OpportunityConflictCurrent {
+  id: string;
+  opportunityId: string;
+  tenderId: string;
+  revision: number;
+  archiveState: TenderArchiveState;
+  archivedAt: string | null;
+  archiveReason: OpportunityArchiveReason | null;
+  stage: Stage;
+  paused: boolean;
+  status: TenderFollowUpStatus;
+  ownerId: string | null;
+  ownerName: string | null;
+  accountId: string | null;
+  accountMatch: AccountMatch | null;
+  creditCodeMissing: boolean;
+  allowedNextStages: Stage[];
+  adminRollbackStages: Stage[];
+  updatedAt: string;
+}
+
+const OPPORTUNITY_ARCHIVE_REASONS: ReadonlySet<string> = new Set<OpportunityArchiveReason>([
+  'manual_abandoned', 'admin', 'deadline_passed',
+]);
+const ACCOUNT_MATCHES: ReadonlySet<string> = new Set<AccountMatch>(['exact_credit', 'exact_name', 'created']);
+
+export function normalizeOpportunityConflictCurrent(raw: unknown): OpportunityConflictCurrent | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const opportunityId = typeof source.opportunityId === 'string' && source.opportunityId.trim() ? source.opportunityId : undefined;
+  const tenderId = typeof source.tenderId === 'string' && source.tenderId.trim() ? source.tenderId : undefined;
+  const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
+    ? source.revision : undefined;
+  const archiveState = source.archiveState === 'active' || source.archiveState === 'archived' ? source.archiveState : undefined;
+  const stage = isStage(source.stage) ? source.stage : undefined;
+  const paused = typeof source.paused === 'boolean' ? source.paused : undefined;
+  const status = source.status === 'new' || source.status === 'following'
+    || source.status === 'won' || source.status === 'lost' || source.status === 'paused'
+    ? source.status : undefined;
+  const updatedAt = typeof source.updatedAt === 'string' && source.updatedAt.trim() ? source.updatedAt : undefined;
+  const creditCodeMissing = typeof source.creditCodeMissing === 'boolean' ? source.creditCodeMissing : undefined;
+  const allowedNextStages = normalizeStageList(source.allowedNextStages);
+  const adminRollbackStages = normalizeStageList(source.adminRollbackStages);
+  if (!id || !opportunityId || !tenderId || revision === undefined || !archiveState || !stage
+    || paused === undefined || !status || updatedAt === undefined || creditCodeMissing === undefined
+    || allowedNextStages === undefined || adminRollbackStages === undefined) return undefined;
+  const nullableString = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === null) return null;
+    return typeof value === 'string' ? value : undefined;
+  };
+  const archivedAt = nullableString(source.archivedAt);
+  const ownerId = nullableString(source.ownerId);
+  const ownerName = nullableString(source.ownerName);
+  const accountId = nullableString(source.accountId);
+  if (archivedAt === undefined || ownerId === undefined || ownerName === undefined || accountId === undefined) return undefined;
+  const rawReason = source.archiveReason;
+  let archiveReason: OpportunityArchiveReason | null;
+  if (rawReason === undefined || rawReason === null) archiveReason = null;
+  else if (rawReason === 'manual') archiveReason = 'admin';
+  else if (typeof rawReason === 'string' && OPPORTUNITY_ARCHIVE_REASONS.has(rawReason)) archiveReason = rawReason as OpportunityArchiveReason;
+  else return undefined;
+  const rawMatch = source.accountMatch;
+  let accountMatch: AccountMatch | null;
+  if (rawMatch === undefined || rawMatch === null) accountMatch = null;
+  else if (typeof rawMatch === 'string' && ACCOUNT_MATCHES.has(rawMatch)) accountMatch = rawMatch as AccountMatch;
+  else return undefined;
+  return {
+    id, opportunityId, tenderId, revision, archiveState, archivedAt, archiveReason,
+    stage, paused, status, ownerId, ownerName, accountId, accountMatch,
+    creditCodeMissing, allowedNextStages, adminRollbackStages, updatedAt,
+  };
+}
+
+/** Account endpoint `error.current` (contract §7.2; no accountMatch / PII). */
+export interface AccountConflictCurrent {
+  id: string;
+  name: string;
+  creditCode: string | null;
+  revision: number;
+  updatedAt: string;
+  creditCodeMissing?: boolean;
+}
+
+export function normalizeAccountConflictCurrent(raw: unknown): AccountConflictCurrent | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  // Contact current also carries id/name/revision/updatedAt; its accountId discriminates the shapes.
+  if (Object.prototype.hasOwnProperty.call(source, 'accountId')) return undefined;
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const name = typeof source.name === 'string' && source.name.trim() ? source.name : undefined;
+  const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
+    ? source.revision : undefined;
+  const updatedAt = typeof source.updatedAt === 'string' && source.updatedAt.trim() ? source.updatedAt : undefined;
+  if (!id || !name || revision === undefined || updatedAt === undefined) return undefined;
+  let creditCode: string | null;
+  if (source.creditCode === undefined || source.creditCode === null) creditCode = null;
+  else if (typeof source.creditCode === 'string') creditCode = source.creditCode;
+  else return undefined;
+  return {
+    id, name, creditCode, revision, updatedAt,
+    ...(typeof source.creditCodeMissing === 'boolean' ? { creditCodeMissing: source.creditCodeMissing } : {}),
+  };
+}
+
+/** Contact endpoint `error.current` (contract §7.2; never includes phone/email/wechat). */
+export interface ContactConflictCurrent {
+  id: string;
+  accountId: string;
+  name: string;
+  revision: number;
+  updatedAt: string;
+}
+
+export function normalizeContactConflictCurrent(raw: unknown): ContactConflictCurrent | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const id = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
+  const accountId = typeof source.accountId === 'string' && source.accountId.trim() ? source.accountId : undefined;
+  const name = typeof source.name === 'string' && source.name.trim() ? source.name : undefined;
+  const revision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision >= 0
+    ? source.revision : undefined;
+  const updatedAt = typeof source.updatedAt === 'string' && source.updatedAt.trim() ? source.updatedAt : undefined;
+  if (!id || !accountId || !name || revision === undefined || updatedAt === undefined) return undefined;
+  return { id, accountId, name, revision, updatedAt };
 }
 
 export class TenderRadarError extends Error {
   readonly retryable: boolean;
   readonly current?: TenderConflictCurrent;
+  readonly opportunityCurrent?: OpportunityConflictCurrent;
+  readonly accountCurrent?: AccountConflictCurrent;
+  readonly contactCurrent?: ContactConflictCurrent;
+  readonly allowedNextStages?: Stage[];
 
   constructor(
     public readonly code: TenderRadarErrorCode,
@@ -186,6 +354,10 @@ export class TenderRadarError extends Error {
       retryAfterMs?: number;
       cause?: unknown;
       current?: TenderConflictCurrent | unknown;
+      opportunityCurrent?: OpportunityConflictCurrent | unknown;
+      accountCurrent?: AccountConflictCurrent | unknown;
+      contactCurrent?: ContactConflictCurrent | unknown;
+      allowedNextStages?: Stage[] | unknown;
     } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -194,7 +366,16 @@ export class TenderRadarError extends Error {
     this.requestId = options.requestId;
     this.retryAfterMs = options.retryAfterMs;
     this.retryable = options.retryable ?? false;
-    this.current = options.current === undefined ? undefined : normalizeConflictCurrent(options.current);
+    // ACCOUNT_CONFLICT never carries/parses any current shape (C2 v1.2 §7.3).
+    const skipCurrent = this.code === 'ACCOUNT_CONFLICT';
+    this.current = skipCurrent || options.current === undefined ? undefined : normalizeConflictCurrent(options.current);
+    this.opportunityCurrent = skipCurrent || options.opportunityCurrent === undefined ? undefined : normalizeOpportunityConflictCurrent(options.opportunityCurrent);
+    this.accountCurrent = skipCurrent || options.accountCurrent === undefined ? undefined : normalizeAccountConflictCurrent(options.accountCurrent);
+    this.contactCurrent = skipCurrent || options.contactCurrent === undefined ? undefined : normalizeContactConflictCurrent(options.contactCurrent);
+    if (!skipCurrent && options.allowedNextStages !== undefined) {
+      const stages = normalizeStageList(options.allowedNextStages);
+      if (stages !== undefined) this.allowedNextStages = stages;
+    }
   }
 
   readonly status?: number;
@@ -377,6 +558,28 @@ export interface Tender {
   archiveReason?: TenderArchiveReason | null;
   /** Detail-only additive field; never rendered to end users. */
   archiveOverride?: boolean;
+  /** P2 additive fields shared by list/delta/detail. */
+  opportunityId?: string | null;
+  stage?: Stage;
+  paused?: boolean;
+  /** Detail-only P2 additive fields (list/delta must not parse or emit them). */
+  allowedNextStages?: Stage[];
+  adminRollbackStages?: Stage[];
+  accountId?: string | null;
+  accountMatch?: AccountMatch | null;
+  creditCodeMissing?: boolean;
+}
+
+/** Additive P2 fields echoed by legacy tender write responses (present-only). */
+export interface P2TenderWriteAdditive {
+  opportunityId?: string;
+  stage?: Stage;
+  paused?: boolean;
+  allowedNextStages?: Stage[];
+  adminRollbackStages?: Stage[];
+  accountId?: string | null;
+  accountMatch?: AccountMatch | null;
+  creditCodeMissing?: boolean;
 }
 
 /** Common 6-field lifecycle echo on every tender write response (contract §3.0-4). */
@@ -534,14 +737,14 @@ export interface SimilarCasesResult {
   cursor?: string;
 }
 
-export interface TenderClaim extends TenderWriteLifecycle {
+export interface TenderClaim extends TenderWriteLifecycle, P2TenderWriteAdditive {
   userId: string;
   userName: string;
   claimedAt: string;
   expiresAt?: string;
 }
 
-export interface TenderFollowUp extends TenderWriteLifecycle {
+export interface TenderFollowUp extends TenderWriteLifecycle, P2TenderWriteAdditive {
   status: TenderFollowUpStatus;
   ownerUserId?: string;
   /**
@@ -552,6 +755,8 @@ export interface TenderFollowUp extends TenderWriteLifecycle {
   note?: string;
   updatedAt: string;
 }
+
+export type TenderRelease = { released: boolean } & P2TenderWriteAdditive;
 
 export interface UpdateTenderStatusInput {
   status: TenderFollowUpStatus;
@@ -714,13 +919,31 @@ export interface UploadAttachmentResult {
   url?: string;
 }
 
+export const NEWS_PAGE_LIMIT = 20;
+export const NEWS_CLIENT_LIMIT_MAX = 50;
+export const NEWS_READ_MAX = 2000;
+
+const NEWS_READ_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const NEWS_READ_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+/** Shared account-bucket safe id validator (main + renderer reuse; avoids duplicated regex). */
+export function isSafeLocalIdValue(value: unknown): value is string {
+  return typeof value === 'string' && NEWS_READ_ID_RE.test(value) && !/^[A-Za-z]:/.test(value);
+}
+/** Shared RFC3339 timestamp validator (main + renderer reuse; max 64 chars + parseable). */
+export function isRfc3339Timestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && NEWS_READ_TIME_RE.test(value) && Number.isFinite(Date.parse(value));
+}
+
+export type NewsKind = 'news' | 'policy';
+
 export interface NewsItem {
   id: string;
   category: string;
   title: string;
   summary: string;
   url: string;
-  publishedAt: string;
+  /** Legacy branch emits '' for missing; parameterized/detail branch emits null. */
+  publishedAt: string | null;
   source: string;
 }
 
@@ -741,6 +964,7 @@ export interface NewsListQuery {
   to?: string;
   limit?: number;
   cursor?: string;
+  kind?: NewsKind;
 }
 
 export interface NewsPage {
@@ -786,12 +1010,17 @@ export interface DailyAnalysisUsage {
   resetAt?: string;
 }
 
-/** `/v1/me.capabilities` four booleans (contract v1.1 §3.1#0). */
+/**
+ * `/v1/me.capabilities`: four required P1 booleans + optional P2 additive bits.
+ * Optional keys appear ONLY when the server explicitly sent that key; absent = consumer treats false.
+ */
 export interface RadarCapabilities {
   lifecycle: boolean;
   delta: boolean;
   annotations: boolean;
   writeIdempotency: boolean;
+  newsPaging?: boolean;
+  crm?: boolean;
 }
 
 /**
@@ -814,24 +1043,25 @@ export function resolveCapabilities(input: unknown): RadarCapabilityReport {
     return { legacy: true, enabled: disabled };
   }
   const parsed = raw as Record<string, unknown>;
-  const capabilities: RadarCapabilities = {
-    lifecycle: parsed.lifecycle === true,
-    delta: parsed.delta === true,
-    annotations: parsed.annotations === true,
-    writeIdempotency: parsed.writeIdempotency === true,
-  };
+  const capabilities = parseCapabilitiesObject(parsed);
   return { legacy: false, capabilities, enabled: { ...capabilities } };
 }
 
-export function normalizeCapabilities(raw: unknown): RadarCapabilities | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const source = raw as Record<string, unknown>;
-  return {
+function parseCapabilitiesObject(source: Record<string, unknown>): RadarCapabilities {
+  const capabilities: RadarCapabilities = {
     lifecycle: source.lifecycle === true,
     delta: source.delta === true,
     annotations: source.annotations === true,
     writeIdempotency: source.writeIdempotency === true,
   };
+  if (Object.prototype.hasOwnProperty.call(source, 'newsPaging')) capabilities.newsPaging = source.newsPaging === true;
+  if (Object.prototype.hasOwnProperty.call(source, 'crm')) capabilities.crm = source.crm === true;
+  return capabilities;
+}
+
+export function normalizeCapabilities(raw: unknown): RadarCapabilities | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return parseCapabilitiesObject(raw as Record<string, unknown>);
 }
 
 export interface CurrentUser {

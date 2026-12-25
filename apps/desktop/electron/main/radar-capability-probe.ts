@@ -280,6 +280,16 @@ export class RadarCapabilityProbe {
     return snap.state === 'ready' && snap.enabled.writeIdempotency === true;
   }
 
+  newsPagingEnabled(accountKey: string | undefined): boolean {
+    const snap = this.snapshot(accountKey);
+    return snap.state === 'ready' && snap.enabled.newsPaging === true;
+  }
+
+  crmEnabled(accountKey: string | undefined): boolean {
+    const snap = this.snapshot(accountKey);
+    return snap.state === 'ready' && snap.enabled.crm === true;
+  }
+
   /**
    * Tool-write gate: first-probe unknown blocks writes entirely (must not
    * silently degrade to legacy). A previously confirmed capability is retained.

@@ -1004,3 +1004,66 @@ input[type=checkbox] { accent-color:var(--accent); }
 .annotation-edit-box { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .annotation-edit-box textarea { min-height: 72px; resize: vertical; }
 .annotation-sections .personal-editor textarea { min-height: 88px; resize: vertical; }
+
+/* P2-News panel / detail / ticker additive states (PR-1). Tokens only (fb/bw + radar theme). */
+.tender-radar .ticker { position:relative; }
+.tender-radar .ticker-label-action { border:0; border-right:1px solid var(--border); cursor:pointer; font:inherit; }
+.tender-radar .ticker-label-action:hover { color:var(--text); }
+.ticker-unread {
+  display:inline-flex; align-items:center; padding:0 6px; height:18px; border-radius:var(--r-pill);
+  background:var(--primary-soft); color:var(--primary-ink); font-size:var(--fs-2xs); font-weight:700;
+}
+.ticker-offline { color:var(--amber); font-size:var(--fs-2xs); }
+.ticker-error {
+  flex:1; min-width:0; display:flex; align-items:center; gap:8px; padding:0 10px;
+  background:var(--red-soft); color:var(--red); font-size:var(--fs-xs); white-space:nowrap; overflow:auto;
+}
+.ticker-viewport .btn.small { margin-left:8px; }
+
+.news-panel-overlay, .news-detail-overlay {
+  position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center;
+  background:color-mix(in srgb, var(--text) 24%, transparent); padding:20px;
+}
+.news-panel {
+  width:min(640px, 94vw); max-height:min(78vh, 720px); display:flex; flex-direction:column;
+  background:var(--surface); color:var(--text); border:1px solid var(--border);
+  border-radius:var(--r-overlay); box-shadow:var(--shadow-md); overflow:hidden;
+}
+.news-panel-head, .modal-head {
+  display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--border);
+}
+.news-panel-head h2 { font-size:var(--fs-md); font-weight:700; white-space:nowrap; }
+.news-filter { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.news-panel-actions { margin-left:auto; display:flex; align-items:center; gap:6px; }
+.news-panel-body { padding:10px 14px 14px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+.news-legacy-note { font-size:var(--fs-xs); color:var(--text-2); background:var(--surface-2); padding:6px 8px; border-radius:var(--r-btn); }
+.news-list { display:flex; flex-direction:column; gap:6px; }
+.news-row {
+  display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left;
+  width:100%; padding:10px; border:1px solid var(--border); border-radius:var(--r-btn);
+  background:var(--surface-2); color:var(--text);
+}
+.news-row:hover, .news-row:focus-visible { border-color:var(--primary); }
+.news-row-title { display:flex; align-items:center; gap:6px; font-size:var(--fs-base); font-weight:600; }
+.news-kind-badge {
+  display:inline-flex; align-items:center; padding:1px 6px; border-radius:var(--r-pill);
+  background:var(--primary-soft); color:var(--primary-ink); font-size:var(--fs-2xs); font-weight:700; flex:0 0 auto;
+}
+.news-unread-dot { width:7px; height:7px; border-radius:50%; background:var(--primary); flex:0 0 auto; }
+.news-row-meta { font-size:var(--fs-xs); color:var(--text-3); }
+.news-empty { display:flex; flex-direction:column; align-items:center; gap:8px; padding:20px 0; color:var(--text-2); }
+.news-panel-foot { display:flex; align-items:center; gap:10px; }
+.news-count, .news-all-loaded { font-size:var(--fs-xs); color:var(--text-3); }
+.news-detail { width:min(600px, 94vw); max-height:min(82vh, 760px); overflow:hidden; background:var(--surface); color:var(--text); border-radius:var(--r-overlay); box-shadow:var(--shadow-md); }
+.news-detail-body { padding:14px; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+.news-detail-badges { display:flex; align-items:center; gap:6px; }
+.news-detail-line { font-size:var(--fs-xs); color:var(--text-2); }
+.news-detail-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:6px; }
+@media (prefers-reduced-motion: reduce) {
+  .news-panel-overlay, .news-detail-overlay { transition:none; }
+}
+.tender-radar .ticker-all { flex:0 0 auto; margin:0 6px; }
+.tender-radar .radar-account-confirming {
+  padding:6px 14px; font-size:var(--fs-xs); color:var(--text-2);
+  background:var(--surface-2); border-bottom:1px solid var(--border);
+}

@@ -2,6 +2,13 @@ import {
   TenderRadarError,
   isValidIdempotencyKey,
   isValidIfMatch,
+  NEWS_CLIENT_LIMIT_MAX,
+  isStage,
+  normalizeAccountConflictCurrent,
+  normalizeConflictCurrent,
+  normalizeContactConflictCurrent,
+  normalizeOpportunityConflictCurrent,
+  normalizeStageList,
   type Analysis,
   type AnalysisExport,
   type AnalysisFeedback,
@@ -23,6 +30,7 @@ import {
   type NewsItem,
   type NewsListQuery,
   type NewsPage,
+  type P2TenderWriteAdditive,
   type ProductCard,
   type SharedOpportunityInput,
   type SharedOpportunityRequest,
@@ -40,6 +48,7 @@ import {
   type TenderList,
   type TenderListQuery,
   type TenderRadarConditionalRead,
+  type TenderRelease,
   type TenderRadarErrorCode,
   type TenderRadarRequestOptions,
   type TenderRadarSseEvent,
@@ -81,6 +90,7 @@ export interface TenderRadarClientOptions {
 const ERROR_CODES: ReadonlySet<string> = new Set<TenderRadarErrorCode>([
   'VALIDATION_ERROR', 'AUTHENTICATION_REQUIRED', 'FORBIDDEN', 'NOT_FOUND',
   'CONFLICT', 'REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED',
+  'STAGE_TRANSITION_INVALID', 'PAUSED_REQUIRES_FOLLOWING', 'ACCOUNT_CONFLICT',
   'PRECONDITION_REQUIRED', 'SYNC_TOKEN_INVALID', 'IDEMPOTENCY_CONFLICT',
   'RESULT_NOT_EXPORTABLE', 'ACCESS_DISABLED', 'CLIENT_UPGRADE_REQUIRED',
   'ANALYSIS_ALREADY_COMPLETE', 'QUOTA_EXCEEDED', 'RATE_LIMITED',
@@ -214,14 +224,62 @@ function mappedError(status: number, data: unknown, headers: Readonly<Record<str
     : HTTP_ERROR_MAP[status] ?? 'INTERNAL_ERROR';
   const message = nested.message ?? payload.message ?? `招标雷达请求失败（HTTP ${status}）`;
   const retryAfter = Number(header(headers, 'retry-after'));
-  const hasCurrent = Object.prototype.hasOwnProperty.call(nested, 'current') && nested.current !== null && nested.current !== undefined;
+  const rawCurrent = nested.current;
+  // ACCOUNT_CONFLICT never carries/parses `current` (contract v1.2 §7.3).
+  const skipCurrent = code === 'ACCOUNT_CONFLICT';
+  const current = skipCurrent ? undefined : normalizeConflictCurrent(rawCurrent);
+  let opportunityCurrent = skipCurrent ? undefined : normalizeOpportunityConflictCurrent(nested.opportunityCurrent);
+  let accountCurrent = skipCurrent ? undefined : normalizeAccountConflictCurrent(nested.accountCurrent);
+  let contactCurrent = skipCurrent ? undefined : normalizeContactConflictCurrent(nested.contactCurrent);
+  // The wire contract puts the shape in `error.current`; dispatch by shape (P1 13 keys first,
+  // then opportunity 18 keys / account / contact) without ever mixing them.
+  if (!skipCurrent && current === undefined) {
+    if (opportunityCurrent === undefined) opportunityCurrent = normalizeOpportunityConflictCurrent(rawCurrent);
+    if (accountCurrent === undefined && opportunityCurrent === undefined) accountCurrent = normalizeAccountConflictCurrent(rawCurrent);
+    if (contactCurrent === undefined && opportunityCurrent === undefined && accountCurrent === undefined) {
+      contactCurrent = normalizeContactConflictCurrent(rawCurrent);
+    }
+  }
+  const allowedNextStages = skipCurrent ? undefined : normalizeStageList(nested.allowedNextStages);
   return new TenderRadarError(code, String(message), {
     status,
     requestId: header(headers, 'x-request-id'),
     retryable: status === 429 || status >= 500,
     retryAfterMs: Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : undefined,
-    ...(hasCurrent ? { current: nested.current } : {}),
+    ...(current !== undefined ? { current } : {}),
+    ...(opportunityCurrent !== undefined ? { opportunityCurrent } : {}),
+    ...(accountCurrent !== undefined ? { accountCurrent } : {}),
+    ...(contactCurrent !== undefined ? { contactCurrent } : {}),
+    ...(allowedNextStages !== undefined ? { allowedNextStages } : {}),
   });
+}
+
+function tenderWriteAdditive(raw: unknown): P2TenderWriteAdditive {
+  const source = record(raw);
+  const additive: P2TenderWriteAdditive = {};
+  if (typeof source.opportunityId === 'string' && source.opportunityId) additive.opportunityId = source.opportunityId;
+  if (isStage(source.stage)) additive.stage = source.stage;
+  if (typeof source.paused === 'boolean') additive.paused = source.paused;
+  const allowed = normalizeStageList(source.allowedNextStages);
+  if (allowed !== undefined) additive.allowedNextStages = allowed;
+  const rollback = normalizeStageList(source.adminRollbackStages);
+  if (rollback !== undefined) additive.adminRollbackStages = rollback;
+  if (source.accountId === null) additive.accountId = null;
+  else if (typeof source.accountId === 'string') additive.accountId = source.accountId;
+  if (source.accountMatch === null) additive.accountMatch = null;
+  else if (source.accountMatch === 'exact_credit' || source.accountMatch === 'exact_name' || source.accountMatch === 'created') {
+    additive.accountMatch = source.accountMatch;
+  }
+  if (typeof source.creditCodeMissing === 'boolean') additive.creditCodeMissing = source.creditCodeMissing;
+  return additive;
+}
+
+const NEWS_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isValidCalendarDate(value: string): boolean {
+  if (!NEWS_YMD_RE.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day!));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month! - 1 && date.getUTCDate() === day;
 }
 
 export class TenderRadarClient {
@@ -469,11 +527,13 @@ export class TenderRadarClient {
   }
 
   claimTender(tenderId: string, options: TenderRadarWriteOptions = {}): Promise<TenderClaim> {
-    return this.write<TenderClaim>(`/v1/tenders/${this.id(tenderId)}/claim`, {}, options);
+    return this.write<unknown>(`/v1/tenders/${this.id(tenderId)}/claim`, {}, options)
+      .then((raw) => ({ ...(raw as TenderClaim), ...tenderWriteAdditive(raw) }));
   }
 
-  releaseClaim(tenderId: string, options: TenderRadarWriteOptions = {}): Promise<{ released: boolean }> {
-    return this.write<{ released: boolean }>(`/v1/tenders/${this.id(tenderId)}/claim`, undefined, options, 'DELETE');
+  releaseClaim(tenderId: string, options: TenderRadarWriteOptions = {}): Promise<TenderRelease> {
+    return this.write<unknown>(`/v1/tenders/${this.id(tenderId)}/claim`, undefined, options, 'DELETE')
+      .then((raw) => ({ ...(raw as TenderRelease), ...tenderWriteAdditive(raw) }));
   }
 
   updateTenderStatus(
@@ -481,7 +541,8 @@ export class TenderRadarClient {
     input: UpdateTenderStatusInput,
     options: TenderRadarWriteOptions = {},
   ): Promise<TenderFollowUp> {
-    return this.write<TenderFollowUp>(`/v1/tenders/${this.id(tenderId)}/status`, input, options);
+    return this.write<unknown>(`/v1/tenders/${this.id(tenderId)}/status`, input, options)
+      .then((raw) => ({ ...(raw as TenderFollowUp), ...tenderWriteAdditive(raw) }));
   }
 
   createSharedOpportunity(
@@ -515,25 +576,71 @@ export class TenderRadarClient {
     return this.conditionalRead('news', 'legacy', this.read('/v1/news', options), normalizeNewsLegacy, options);
   }
 
-  /** Parameterized branch (from/to/limit/cursor): {items, page} with additive fields. */
+  /** Parameterized branch (from/to/limit/cursor/kind): {items, page} with additive fields. */
   listNewsPage(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<NewsPage> {
-    const wireQuery = this.wireQuery(query as Record<string, unknown>);
-    if (!Object.keys(wireQuery).length) {
-      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
-    }
+    let wireQuery: Record<string, string | number | boolean | undefined>;
+    try { wireQuery = this.newsPageQuery(query); }
+    catch (error) { return Promise.reject(error); }
     return this.cachedRead('news', `page:${this.fingerprint(wireQuery)}`, {
       ...this.read('/v1/news', options), query: wireQuery,
     }, normalizeNewsPage, options);
   }
 
   listNewsPageConditional(query: NewsListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsPage>> {
-    const wireQuery = this.wireQuery(query as Record<string, unknown>);
-    if (!Object.keys(wireQuery).length) {
-      return Promise.reject(new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor'));
-    }
+    let wireQuery: Record<string, string | number | boolean | undefined>;
+    try { wireQuery = this.newsPageQuery(query); }
+    catch (error) { return Promise.reject(error); }
     return this.conditionalRead('news', `page:${this.fingerprint(wireQuery)}`, {
       ...this.read('/v1/news', options), query: wireQuery,
     }, normalizeNewsPage, options);
+  }
+
+  private newsPageQuery(query: NewsListQuery): Record<string, string | number | boolean | undefined> {
+    const wire: Record<string, string | number | boolean | undefined> = {};
+    if (query.from !== undefined) {
+      if (typeof query.from !== 'string' || !query.from) {
+        throw new TenderRadarError('VALIDATION_ERROR', '日期格式无效，需为 YYYY-MM-DD');
+      }
+      if (!query.from.includes('T')) {
+        if (!isValidCalendarDate(query.from)) throw new TenderRadarError('VALIDATION_ERROR', '日期格式无效，需为 YYYY-MM-DD');
+      }
+      wire.from = query.from;
+    }
+    if (query.to !== undefined) {
+      if (typeof query.to !== 'string' || !query.to) {
+        throw new TenderRadarError('VALIDATION_ERROR', '日期格式无效，需为 YYYY-MM-DD');
+      }
+      if (!query.to.includes('T')) {
+        if (!isValidCalendarDate(query.to)) throw new TenderRadarError('VALIDATION_ERROR', '日期格式无效，需为 YYYY-MM-DD');
+      }
+      wire.to = query.to;
+    }
+    if (typeof wire.from === 'string' && typeof wire.to === 'string'
+      && NEWS_YMD_RE.test(wire.from) && NEWS_YMD_RE.test(wire.to) && wire.from > wire.to) {
+      throw new TenderRadarError('VALIDATION_ERROR', '开始日期不能晚于结束日期');
+    }
+    if (query.limit !== undefined) {
+      const limit = query.limit;
+      // Desktop client self-limit is <= 50 (NEWS_CLIENT_LIMIT_MAX); server range stays 1..100.
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > NEWS_CLIENT_LIMIT_MAX) {
+        throw new TenderRadarError('VALIDATION_ERROR', '每页条数需为 1–50 的整数');
+      }
+      wire.limit = limit;
+    }
+    if (query.cursor !== undefined) {
+      if (typeof query.cursor !== 'string') throw new TenderRadarError('VALIDATION_ERROR', 'cursor 必须为字符串');
+      wire.cursor = query.cursor;
+    }
+    if (query.kind !== undefined) {
+      if (query.kind !== 'news' && query.kind !== 'policy') {
+        throw new TenderRadarError('VALIDATION_ERROR', 'kind 仅支持 news 或 policy');
+      }
+      wire.kind = query.kind;
+    }
+    if (!Object.keys(wire).length) {
+      throw new TenderRadarError('VALIDATION_ERROR', 'news page query requires at least one of from/to/limit/cursor/kind');
+    }
+    return wire;
   }
 
   getNews(id: string, options: TenderRadarRequestOptions = {}): Promise<NewsDetailItem> {
