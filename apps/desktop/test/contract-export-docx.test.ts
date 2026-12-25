@@ -664,3 +664,50 @@ describe('contract export docx — revised（真实修订+批注）与 clean（�
     expect(extractCommentTexts(zipText(revisedFallback.buffer, 'word/comments.xml')).join('')).toContain('可让步');
   });
 });
+
+describe('contract export docx — unlocated findings presentation', () => {
+  it('renders explicit 原文未定位 text/warnings instead of empty 原文引用/原文 and keeps export plan unapplied', async () => {
+    const structure = makePlainStructure('第一条 合同标的\n\n第二条 交付与验收');
+    const item = makeReviewItem({
+      reviewPointId: 'rule:missing-clause#cp1',
+      ruleId: 'missing-clause',
+      quote: '',
+      unlocated: true,
+      anchor: { charStart: 0, charEnd: 0, verified: false },
+      rationale: '缺失条款主题未定位',
+      needsConfirm: true,
+      escalation: { required: true, reason: '原文未定位' },
+      proposedText: '补充缺失条款。',
+      legalBasisStatus: 'not_found',
+      legalBasisRefs: [],
+      evidence: [
+        { kind: 'rule', ruleId: 'missing-clause', title: '缺失条款' },
+        { kind: 'contract', quote: '', anchor: { charStart: 0, charEnd: 0, verified: false } },
+      ],
+    });
+    const decisions = makeDecisionsFile({
+      'rule:missing-clause#cp1': makeDecision({
+        reviewPointId: 'rule:missing-clause#cp1',
+        status: 'accepted',
+        chosenTier: 'must_hold',
+        finalText: '补充缺失条款。',
+        needsLegal: false,
+      }),
+    });
+    const result = makeResult({ items: [item] });
+    for (const kind of ['opinion', 'revised', 'clean'] as const) {
+      const built = await buildContractExportDocx(kind, {
+        result,
+        decisions,
+        snapshot: null,
+        ...(kind === 'opinion' ? {} : { structure }),
+        timestamp: '2026-12-24T12:00:00.000Z',
+      });
+      const text = visibleText(docXml(built.buffer));
+      expect(text).toContain('原文未定位');
+      expect(text).not.toMatch(/原文引用：\s*(（|$)/m);
+      expect(text).not.toMatch(/原文：\s*(；|$)/m);
+      expect(built.warnings.some((warning) => warning.includes('原文未定位'))).toBe(true);
+    }
+  });
+});

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildOcrStructure,
   DEFAULT_OCR_WATERMARK_BLACKLIST,
+  isOcrDocumentStructure,
   isOcrHeaderFooterLine,
   isOcrNoiseLine,
   isOcrNoiseQuote,
@@ -54,13 +55,28 @@ describe('OCR noise detection (watermark/header/footer/page heading)', () => {
     expect(isOcrNoiseLine(longClause)).toBe(false);
   });
 
-  it('detects all-noise quotes, but does not reject a real multi-line quote that merely contains one noise line', () => {
-    expect(isOcrNoiseQuote('供应商（公章）：\n扫描全能王')).toBe(false);
+  it('quote guard rejects deterministic noise lines and pure weak footers, while allowing body+weak to be stripped', () => {
+    // 含水印的混合多行 quote 必须拒绝（不能把水印带进结果/导出）
+    expect(isOcrNoiseQuote('供应商（公章）：\n扫描全能王')).toBe(true);
     expect(isOcrNoiseQuote('3亿人都在用的扫描App')).toBe(true);
     expect(isOcrNoiseQuote('扫描全能王\n3亿人都在用的扫描App')).toBe(true);
     expect(isOcrNoiseQuote('第 1 页 共 2 页')).toBe(true);
-    expect(isOcrNoiseQuote('- 3 -')).toBe(false);
+    // 纯弱页脚 quote 必须拒绝
+    expect(isOcrNoiseQuote('Page 2 of 5')).toBe(true);
+    expect(isOcrNoiseQuote('- 3 -')).toBe(true);
+    expect(isOcrNoiseQuote('1/2')).toBe(true);
+    // 正文 + 弱页脚：允许回查但会剥离弱页脚行（见 prepareOcrQuote/recheck）
+    expect(isOcrNoiseQuote('第一条 内容\n1/2')).toBe(false);
     expect(isOcrNoiseQuote('十三、本承诺书一式壹份，由贵司留存。\n供应商（公章）：\n签订时间：\n年月日')).toBe(false);
+  });
+
+  it('filters additional watermark variants (patterns/affixes/trailing period)', () => {
+    expect(isOcrNoiseLine('由扫描全能王扫描生成')).toBe(true);
+    expect(isOcrNoiseLine('扫描全能王提供技术支持')).toBe(true);
+    expect(isOcrNoiseLine('扫描全能王。')).toBe(true);
+    expect(isOcrNoiseLine('3亿人都在用的扫描App。')).toBe(true);
+    expect(isOcrNoiseLine('Created with Adobe Scan')).toBe(true);
+    expect(isOcrNoiseLine('正文说明不得使用扫描全能王。')).toBe(false);
   });
 });
 
@@ -200,5 +216,30 @@ describe('OCR noise filtering content-protection regressions (BLOCK 3)', () => {
     ].join('\n');
     const built = buildOcrStructure(single);
     expect(built.structure.blocks.map((block) => block.text)).toContain('1/2');
+  });
+
+  it('uses 75% page threshold for repeated weak page-number shapes and filters repeated colon headers', () => {
+    const weakFivePages: string[] = [];
+    for (let page = 1; page <= 5; page += 1) {
+      weakFivePages.push(`# 第 ${page} 页`, `第${page}条 内容`, `公司名称：某某有限公司`, `正文${page}。`);
+      if (page <= 2) weakFivePages.push(`${page}/5`);
+    }
+    const built = buildOcrStructure(weakFivePages.join('\n'));
+    const texts = built.structure.blocks.map((block) => block.text);
+    // 只有 2/5 页出现 1/5、2/5 弱页码：未达 75% 阈值，保留
+    expect(texts).toContain('1/5');
+    expect(texts).toContain('2/5');
+    // 冒号页眉在 5/5 页重复命中 -> 剔除
+    expect(texts.some((text) => text.startsWith('公司名称：'))).toBe(false);
+  });
+
+  it('does not rebuild noise clauses from legacy persisted OCR empty-block structure', () => {
+    const legacy = {
+      parserVersion: 'doc-struct-v1',
+      text: '# 第 1 页\n扫描全能王\n3亿人都在用的扫描App',
+      blocks: [],
+      pages: [{ page: 1, charStart: 0, charEnd: 30 }],
+    };
+    expect(isOcrDocumentStructure(legacy)).toBe(true);
   });
 });

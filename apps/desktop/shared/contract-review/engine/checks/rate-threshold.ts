@@ -1,8 +1,10 @@
 import type { CheckerContext, CheckerOutcome } from '../types.js';
 import {
+  getOcrNoiseOptions,
   isOcrDocumentStructure,
   isOcrNoiseLine,
   isOcrNoiseQuote,
+  isOcrWeakHeaderFooterLine,
 } from '../../../../../../packages/connectors/src/document/ocr-noise.js';
 import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome } from './helpers.js';
@@ -48,6 +50,7 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
   const threshold = typeof params.threshold === 'number' ? params.threshold : null;
   const mode = typeof params.mode === 'string' ? params.mode : 'flag_excessive_or_missing';
   const ocr = isOcrDocumentStructure(ctx.structure);
+  const noiseOptions = getOcrNoiseOptions(ctx.structure);
   const lines = ctx.structure.text.split('\n');
   const rates: number[] = [];
   let breachLine: { text: string; start: number } | null = null;
@@ -57,7 +60,7 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
   for (const raw of lines) {
     const start = offset;
     offset += raw.length + 1;
-    if (ocr && isOcrNoiseLine(raw)) continue;
+    if (ocr && (isOcrNoiseLine(raw, noiseOptions) || isOcrWeakHeaderFooterLine(raw, noiseOptions))) continue;
     if (/违约金|逾期|违约责任|赔偿/.test(raw)) {
       if (!breachLine) breachLine = { text: raw, start };
       if (/违约金|逾期付款|逾期交付|逾期交货|逾期支付/.test(raw) && !penaltyLine) {
@@ -92,7 +95,7 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
       const line = penaltyLine ?? breachLine;
       const rationale = `未见可量化的违约金/赔偿比例，未达到规则阈值要求（阈值 ${(threshold * 100).toFixed(2)}%）。`;
       const details = { threshold, rate: null, mode, reason: 'missing_rate' };
-      if (line && !isOcrNoiseQuote(line.text)) {
+      if (line && !isOcrNoiseQuote(line.text, noiseOptions)) {
         const finding = makeFinding(line.start, rationale, details);
         return { status: 'fail', quote: finding.quote, anchor: finding.anchor, details: finding.details, findings: [finding] };
       }

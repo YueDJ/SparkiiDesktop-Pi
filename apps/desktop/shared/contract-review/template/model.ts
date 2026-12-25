@@ -43,20 +43,29 @@ export function alignTemplateClauses(
   clauses: EngineClause[] = splitClauses(structure),
 ): TemplateClauseAlignment[] {
   const byNumber = new Map<number, EngineClause>();
-  const numberTexts = new Map<number, string[]>();
-  for (const clause of clauses) {
-    const no = parseClauseNumber(clause.clauseNo);
-    if (no === null) continue;
-    const parts = numberTexts.get(no) ?? [];
-    parts.push(clause.text);
-    numberTexts.set(no, parts);
-    if (!byNumber.has(no)) byNumber.set(no, clause);
-  }
-  // OCR 跨页/噪声 gap 断条后的同号续条：合并文本用于模板比对，锚点保留首条真实范围。
-  for (const [no, parts] of numberTexts) {
-    if (parts.length <= 1) continue;
-    const first = byNumber.get(no)!;
-    byNumber.set(no, { ...first, text: parts.join('\n') });
+  // 只合并相邻且 clauseNo 完全相同的续条（OCR 跨页/噪声 gap 断条）；
+  // 不把不同编号体系（如 1. 与 第1条、或误识别的（二））按数字硬并。
+  let cursor = 0;
+  while (cursor < clauses.length) {
+    const first = clauses[cursor]!;
+    const no = parseClauseNumber(first.clauseNo);
+    if (no === null) {
+      cursor += 1;
+      continue;
+    }
+    let end = cursor + 1;
+    while (end < clauses.length) {
+      const next = clauses[end]!;
+      if (next.clauseNo !== first.clauseNo) break;
+      if (parseClauseNumber(next.clauseNo) !== no) break;
+      end += 1;
+    }
+    if (!byNumber.has(no)) {
+      byNumber.set(no, end > cursor + 1
+        ? { ...first, text: clauses.slice(cursor, end).map((clause) => clause.text).join('\n') }
+        : first);
+    }
+    cursor = end;
   }
   const normalizedContract = clauses.map((clause) => ({
     clause,

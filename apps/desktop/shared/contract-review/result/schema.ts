@@ -228,7 +228,7 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
     ? undefined
     : requireBoolean(rec.unlocated, `${path}.unlocated`);
   const quote = requireString(rec.quote, `${path}.quote`, { allowEmpty: unlocated === true });
-  if (unlocated === true && quote.trim().length > 0) {
+  if (unlocated === true && quote.length > 0) {
     fail(`${path}.quote`, 'unlocated 项不得携带原文引用');
   }
   let details: Record<string, unknown> | undefined;
@@ -261,6 +261,9 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
     evidence,
     source: requireEnum<ReviewItem['source']>(rec.source, `${path}.source`, SOURCES),
   };
+  if (unlocated === true && (out.needsConfirm !== true || out.escalation.required !== true)) {
+    fail(`${path}.unlocated`, 'unlocated 项必须 needsConfirm=true 且 escalation.required=true');
+  }
   if (rec.ruleId !== undefined) out.ruleId = requireString(rec.ruleId, `${path}.ruleId`);
   if (rec.checkPointId !== undefined) out.checkPointId = requireString(rec.checkPointId, `${path}.checkPointId`, { allowEmpty: true });
   return out;

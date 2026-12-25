@@ -7,9 +7,12 @@
  */
 import type { DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
 import {
+  getOcrNoiseOptions,
   isOcrDocumentStructure,
   isOcrNoiseLine,
   isOcrNoiseQuote,
+  isOcrWeakHeaderFooterLine,
+  type OcrNoiseFilterOptions,
 } from '../../../../../packages/connectors/src/document/ocr-noise.js';
 import type { Anchor, ContractElements, LegalBasisRef, OurRole } from '../domain.js';
 import type { EngineClause, EngineCompany } from './types.js';
@@ -24,7 +27,10 @@ interface LineInfo {
   trimEnd: number;
 }
 
-function buildLines(text: string, options: { filterOcrNoise?: boolean } = {}): LineInfo[] {
+function buildLines(
+  text: string,
+  options: { filterOcrNoise?: boolean; noiseOptions?: OcrNoiseFilterOptions } = {},
+): LineInfo[] {
   const out: LineInfo[] = [];
   let offset = 0;
   for (const raw of text.split('\n')) {
@@ -34,7 +40,7 @@ function buildLines(text: string, options: { filterOcrNoise?: boolean } = {}): L
     const trimStart = trimmed.length > 0 ? start + raw.indexOf(trimmed) : start;
     const trimEnd = trimStart + trimmed.length;
     // 只对 OCR 结构过滤水印/页眉页脚/页标题；DOCX/PDF/txt 的表格单元/正文行不受影响。
-    if (!options.filterOcrNoise || !isOcrNoiseLine(raw)) {
+    if (!options.filterOcrNoise || !isOcrNoiseLine(raw, options.noiseOptions)) {
       out.push({ text: raw, start, end, trimStart, trimEnd });
     }
     offset = end + 1;
@@ -441,10 +447,13 @@ function looksLikeClauseBodyLine(line: string): boolean {
   if (/^第[一二三四五六七八九十百千零〇两0-9]+条/.test(line)) return true;
   if (/^\d+(?:\.\d+)*[.、]/.test(line)) return true;
   if (/^[一二三四五六七八九十]+[、.．]/.test(line)) return true;
-  if (/[。！？；;]$/.test(line)) return true;
   if (line.length > 40) return true;
   if (/(?:本合同|本协议|合同|条款).{0,16}(?:生效|违约|责任|约定)/.test(line)) return true;
   if (/盖章.{0,8}生效|生效.{0,8}盖章/.test(line)) return true;
+  // 句末标点通常是条款正文；但真实签署行（甲方（盖章）：…。）仍按签署标签识别。
+  if (/[。！？；;]$/.test(line)
+    && !SIGNATURE_PARTY_SEAL_RE.test(line)
+    && !SIGNATURE_PARTY_RE.test(line)) return true;
   return false;
 }
 
@@ -462,8 +471,8 @@ function isInSignatureRegion(
 function isStrongSignatureMarkerLine(text: string): boolean {
   const line = text.trim();
   if (!line || isOcrNoiseLine(line)) return false;
-  if (looksLikeClauseBodyLine(line)) return false;
   if (SIGNATURE_PARTY_SEAL_RE.test(line)) return true;
+  if (looksLikeClauseBodyLine(line)) return false;
   if (SIGNATURE_PARTY_RE.test(line)) return true;
   return SIGNATURE_STRONG_RE.test(line);
 }
@@ -476,18 +485,20 @@ function isSignatureMarkerLineInRegion(
   text: string,
 ): boolean {
   if (!isStrongSignatureMarkerLine(line.text)) return false;
-  if (!isInSignatureRegion(line, index, lines, text)) return false;
   const trimmed = line.text.trim();
-  if (line.trimStart >= text.length * 0.75) return true;
+  const start = line.trimStart;
+  if (start >= text.length * 0.75) return true;
   const hasSeal = SIGNATURE_STRONG_RE.test(trimmed) || SIGNATURE_PARTY_SEAL_RE.test(trimmed);
-  if (hasSeal) return true;
+  // 盖章/签字行可位于合同后半段（常见：签署区后还有附件/报价单），不要求落在最后 25%。
+  if (hasSeal && start >= text.length * 0.5) return true;
+  if (!isInSignatureRegion(line, index, lines, text)) return false;
   if (SIGNATURE_PARTY_RE.test(trimmed)) {
     const colonAt = trimmed.search(/[:：]/);
     const value = colonAt >= 0 ? trimmed.slice(colonAt + 1) : '';
     // 空白签署标签（“甲方：”/“甲方：____”）可接受；带公司名的首部声明只接受严格文末区。
     return /^[\s_＿\-—–…·.()（）]*$/.test(value);
   }
-  return false;
+  return hasSeal;
 }
 
 function isSignatureDateLineInRegion(
@@ -524,19 +535,24 @@ function looksLikeSignatureContextNextLine(text: string): boolean {
 
 /**
  * 缺失条款类 finding 的 anchor：
- * 1) 只在文末区域（末尾 25%，或最后 6 行且过半）寻找真实签署区标记，避免把首部甲乙方声明/正文“盖章后生效”误当签署区；
- * 2) 无签署区标记时退回最后一条真实条款正文行；
+ * 1) 在文末区域寻找真实签署区标记（盖章/签字行可位于后半段，兼容签署区后附附件；
+ *    带公司名的裸甲乙方声明只接受严格末尾 25%，避免把首部声明/正文“盖章后生效”误当签署区）；
+ * 2) 无签署区标记时退回最后一条真实条款正文行（排除水印/页眉页脚/弱页脚）；
  * 3) 都定位不到（空文本/只有水印页眉页脚）返回 null（未定位），不编造 quote。
  */
 export function signatureTailAnchor(
   structure: DocumentStructure,
   clauses: EngineClause[] = splitClauses(structure),
+  noiseOptionsOverride?: OcrNoiseFilterOptions,
 ): SignatureTailEvidence | null {
   const text = structure.text;
   if (text.trim().length === 0) return null;
   const ocr = isOcrDocumentStructure(structure);
-  const baseLines = buildLines(text, { filterOcrNoise: ocr })
-    .filter((line) => line.trimEnd > line.trimStart);
+  const noiseOptions = noiseOptionsOverride ?? getOcrNoiseOptions(structure);
+  const baseLines = buildLines(text, { filterOcrNoise: ocr, noiseOptions })
+    .filter((line) => line.trimEnd > line.trimStart)
+    // 单页 OCR 可能有意保留页边弱页脚（如 1/2 表格样式）；缺失条款回退不得把弱页脚当 quote。
+    .filter((line) => !ocr || !isOcrWeakHeaderFooterLine(line.text, noiseOptions));
   const lines = linesCoveredByBlocks(structure, baseLines);
   if (lines.length === 0) return null;
 
@@ -570,14 +586,14 @@ export function signatureTailAnchor(
       endIndex = i;
     }
     const ev = makeEvidence(structure, clauses, lines[markerIndex]!.trimStart, lines[endIndex]!.trimEnd);
-    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote)) return ev;
+    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote, noiseOptions)) return ev;
   }
 
   // 2) 无签署区标记：最后一条真实条款正文行（已排除水印/页眉页脚/页标题），不取全文最后一行。
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]!;
     const ev = makeEvidence(structure, clauses, line.trimStart, line.trimEnd);
-    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote)) return ev;
+    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote, noiseOptions)) return ev;
   }
   return null;
 }
@@ -586,7 +602,10 @@ function extractAmount(
   structure: DocumentStructure,
   clauses: EngineClause[],
 ): ContractElements['amount'] | undefined {
-  const lines = buildLines(structure.text, { filterOcrNoise: isOcrDocumentStructure(structure) });
+  const lines = buildLines(structure.text, {
+    filterOcrNoise: isOcrDocumentStructure(structure),
+    noiseOptions: getOcrNoiseOptions(structure),
+  });
   const target = lines.find((line) => /合同总价|合同总额|合同价款|合同金额|总价为/.test(line.text)
     && /[¥￥]|人民币/.test(line.text));
   if (!target) return undefined;
@@ -665,7 +684,10 @@ function extractPaymentNodes(
   clauses: EngineClause[],
 ): ContractElements['paymentNodes'] {
   const nodes: ContractElements['paymentNodes'] = [];
-  const lines = buildLines(structure.text, { filterOcrNoise: isOcrDocumentStructure(structure) });
+  const lines = buildLines(structure.text, {
+    filterOcrNoise: isOcrDocumentStructure(structure),
+    noiseOptions: getOcrNoiseOptions(structure),
+  });
   for (const line of lines) {
     if (!/付款|支付|预付|进度款|验收款|尾款|质保金/.test(line.text)) continue;
     if (/违约金|逾期|违约|税率|增值税/.test(line.text)) continue;
@@ -727,7 +749,10 @@ function findSentence(
   pattern: RegExp,
 ): { text: string; quote: string; anchor: Anchor } | undefined {
   const text = structure.text;
-  const lines = buildLines(text, { filterOcrNoise: isOcrDocumentStructure(structure) });
+  const lines = buildLines(text, {
+    filterOcrNoise: isOcrDocumentStructure(structure),
+    noiseOptions: getOcrNoiseOptions(structure),
+  });
   for (const line of lines) {
     if (!pattern.test(line.text)) continue;
     const ev = makeEvidence(structure, clauses, line.trimStart, line.trimEnd);
@@ -779,7 +804,10 @@ export function extractElements(
   clauses: EngineClause[] = splitClauses(structure),
 ): ContractElements {
   const text = structure.text;
-  const lines = buildLines(text, { filterOcrNoise: isOcrDocumentStructure(structure) });
+  const lines = buildLines(text, {
+    filterOcrNoise: isOcrDocumentStructure(structure),
+    noiseOptions: getOcrNoiseOptions(structure),
+  });
 
   // 主体（首部首次声明）
   const declarations = extractPartyDeclarations(structure, clauses);

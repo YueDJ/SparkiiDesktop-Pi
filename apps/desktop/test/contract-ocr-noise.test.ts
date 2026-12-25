@@ -11,6 +11,7 @@ import { splitClauses } from '../shared/contract-review/engine/clause-split.js';
 import { extractElements, signatureTailAnchor } from '../shared/contract-review/engine/extract-elements.js';
 import { evaluateContract } from '../shared/contract-review/engine/evaluate.js';
 import { recheckReviewItems } from '../shared/contract-review/evidence/recheck.js';
+import { buildDeterministicReviewItem } from '../shared/contract-review/engine/review-item.js';
 import { runTemplateCheck } from '../shared/contract-review/template/check.js';
 import { parseReviewPackage } from '../shared/contract-review/result/schema.js';
 import {
@@ -163,6 +164,24 @@ describe('BLOCK 2: signatureTailAnchor must not misidentify header declarations 
     expect(tail!.quote).toContain('盖章');
     expect(tail!.quote).not.toContain('双方友好合作');
   });
+
+  it('finds signature block in 50%-75% region before a long appendix and accepts period-terminated signature line', () => {
+    const body = Array.from({ length: 7 }, (_, index) => (
+      `第${index + 1}条 条款${index + 1}\n乙方应按约定履行第${index + 1}项义务。`
+    )).join('\n');
+    const text = [
+      body,
+      '甲方（盖章）：A公司。',
+      '乙方（盖章）：B公司。',
+      '附件：报价清单',
+      ...Array.from({ length: 10 }, (_, index) => `报价明细项目${index + 1}说明。`),
+    ].join('\n');
+    const structure = structureFromText(text);
+    const tail = signatureTailAnchor(structure);
+    expect(tail).not.toBeNull();
+    expect(tail!.quote).toContain('盖章');
+    expect(tail!.quote).not.toContain('报价明细项目');
+  });
 });
 
 describe('BLOCK 1: unlocated missing-clause findings stay visible instead of silently dropping', () => {
@@ -231,10 +250,23 @@ describe('BLOCK 1: unlocated missing-clause findings stay visible instead of sil
         expect(item.quote).toBe('');
       }
     }
+    const baseUnlocated = rechecked.items.find((item) => item.ruleId === 'party-001')!;
     const badUnlocated = makeResult({
-      items: [{ ...rechecked.items.find((item) => item.ruleId === 'party-001')!, quote: '甲方应按期付款。' }],
+      items: [{ ...baseUnlocated, quote: '甲方应按期付款。' }],
     });
     expect(parseReviewPackage(badUnlocated).kind).toBe('invalid');
+    const whitespaceUnlocated = makeResult({
+      items: [{ ...baseUnlocated, quote: '   ' }],
+    });
+    expect(parseReviewPackage(whitespaceUnlocated).kind).toBe('invalid');
+    const notNeedsConfirm = makeResult({
+      items: [{ ...baseUnlocated, needsConfirm: false }],
+    });
+    expect(parseReviewPackage(notNeedsConfirm).kind).toBe('invalid');
+    const noEscalation = makeResult({
+      items: [{ ...baseUnlocated, escalation: { required: false } }],
+    });
+    expect(parseReviewPackage(noEscalation).kind).toBe('invalid');
     // 导出计划不会把 unlocated 当可替换原文
     const cleanStructure = structureFromText('第1条 付款\n甲方应按期付款。\n第2条 交付\n乙方应按期交付。');
     const model = editableModelFromStructure(cleanStructure);
@@ -259,14 +291,145 @@ describe('BLOCK 1: unlocated missing-clause findings stay visible instead of sil
     expect(plan.unapplied.some((entry) => entry.item.reviewPointId === unlocatedItem.reviewPointId && entry.reason === 'unlocated')).toBe(true);
   });
 
-  it('quote guard rejects watermarks/page-headings/footers but allows real clause text and multi-line quote containing one noise line', () => {
+  it('quote guard rejects deterministic noise and pure weak footers, while body+weak can be stripped', () => {
     expect(isOcrNoiseQuote('3亿人都在用的扫描App')).toBe(true);
     expect(isOcrNoiseQuote('扫描全能王')).toBe(true);
     expect(isOcrNoiseQuote('# 第 2 页')).toBe(true);
     expect(isOcrNoiseQuote('第 2 页 共 5 页')).toBe(true);
-    expect(isOcrNoiseQuote('Page 2 of 5')).toBe(false);
+    expect(isOcrNoiseQuote('Page 2 of 5')).toBe(true);
+    expect(isOcrNoiseQuote('- 3 -')).toBe(true);
+    expect(isOcrNoiseQuote('1/2')).toBe(true);
+    expect(isOcrNoiseQuote('供应商（公章）：\n扫描全能王')).toBe(true);
     expect(isOcrNoiseQuote('合同总价为人民币壹佰贰拾万元整（¥1,200,000）。')).toBe(false);
-    expect(isOcrNoiseQuote('供应商（公章）：\n扫描全能王')).toBe(false);
+    expect(isOcrNoiseQuote('第一条 内容\n1/2')).toBe(false);
+  });
+
+  it('recheck drops weak-footer/watermark quotes; body+weak weak line is stripped and not written into quote', () => {
+    const effective = effectiveForProcurement();
+    const markdown = [
+      '# 第 1 页',
+      '第一条 内容',
+      '1/2',
+      '正文内容。',
+      '扫描全能王',
+    ].join('\n');
+    const structure = buildOcrStructure(markdown).structure;
+    const rechecked = recheckReviewItems({
+      structure,
+      effectiveRules: effective,
+      deterministicFindings: [],
+      llmDrafts: [
+        { ruleId: 'party-001', quote: '1/2', rationale: 'pure weak footer' },
+        { ruleId: 'party-003', quote: '- 3 -', rationale: 'pure weak footer' },
+        { ruleId: 'scope-002', quote: 'Page 2 of 5', rationale: 'pure weak footer' },
+        { ruleId: 'party-001', quote: '第一条 内容\n1/2', rationale: 'body + weak line' },
+      ],
+      lawHits: [],
+    });
+    expect(rechecked.diagnostics.droppedUnverified).toBe(3);
+    expect(rechecked.items.length).toBe(1);
+    expect(rechecked.items[0]!.quote).toBe('第一条 内容');
+    expect(rechecked.items[0]!.quote).not.toContain('1/2');
+    expect(structure.text.slice(rechecked.items[0]!.anchor.charStart, rechecked.items[0]!.anchor.charEnd)).toBe('第一条 内容');
+
+    // 真实 OCR 结构中含水印的混合多行 quote 不得被接受
+    const fixtureStructure = buildOcrStructure(readFileSync(OCR_FIXTURE, 'utf8')).structure;
+    const mixed = recheckReviewItems({
+      structure: fixtureStructure,
+      effectiveRules: effective,
+      deterministicFindings: [],
+      llmDrafts: [
+        { ruleId: 'party-001', quote: '供应商（公章）：\n扫描全能王', rationale: 'contaminated' },
+        { ruleId: 'party-003', quote: '3亿人都在用的扫描App', rationale: 'watermark' },
+      ],
+      lawHits: [],
+    });
+    expect(mixed.items).toEqual([]);
+    expect(mixed.diagnostics.droppedUnverified).toBe(2);
+  });
+
+  it('single-page OCR trailing weak footer is not used as missing-clause quote', () => {
+    const structure = buildOcrStructure('# 第 1 页\n第一条 比例\n正文内容。\n1/2').structure;
+    const tail = signatureTailAnchor(structure);
+    expect(tail).not.toBeNull();
+    expect(tail!.quote).toBe('正文内容。');
+    expect(tail!.quote).not.toBe('1/2');
+    const onlyWeak = buildOcrStructure('# 第 1 页\n1/2').structure;
+    expect(signatureTailAnchor(onlyWeak)).toBeNull();
+  });
+
+  it('merges LLM real quote into deterministic unlocated item without duplicate finding', () => {
+    const effective = effectiveForProcurement();
+    const markdown = [
+      '# 第 1 页',
+      '第一条 付款',
+      '甲方应按期付款。',
+      '扫描全能王',
+    ].join('\n');
+    const structure = buildOcrStructure(markdown).structure;
+    const rule = effective.rules.find((item) => item.id === 'party-001')!;
+    const checkPointId = rule.checkPoints[0]!.id;
+    const deterministic = buildDeterministicReviewItem({
+      rule,
+      checkPointId,
+      quote: '',
+      anchor: { charStart: 0, charEnd: 0, verified: false },
+      rationale: '原文未定位',
+      details: { anchorStatus: 'unlocated' },
+    });
+    const out = recheckReviewItems({
+      structure,
+      effectiveRules: effective,
+      deterministicFindings: [deterministic],
+      llmDrafts: [{ ruleId: 'party-001', quote: '甲方应按期付款。', rationale: '模型定位到付款句' }],
+      lawHits: [],
+    });
+    expect(out.items.length).toBe(1);
+    const item = out.items[0]!;
+    expect(item.unlocated).toBeUndefined();
+    expect(item.quote).toBe('甲方应按期付款。');
+    expect(item.source).toBe('deterministic+llm');
+    expect(item.details?.anchorStatus).toBe('located');
+    // 同规则 LLM 噪声 quote 被拒绝时只保留 unlocated 一项，不重复
+    const noisy = recheckReviewItems({
+      structure,
+      effectiveRules: effective,
+      deterministicFindings: [deterministic],
+      llmDrafts: [{ ruleId: 'party-001', quote: '扫描全能王', rationale: 'noise' }],
+      lawHits: [],
+    });
+    expect(noisy.items.length).toBe(1);
+    expect(noisy.items[0]!.unlocated).toBe(true);
+  });
+
+  it('propagates ocrNoiseFilter options to recheck quote blacklist and signatureTailAnchor', () => {
+    const markdown = '# 第 1 页\n第一条 内容\n正文内容。\n某某专属水印ABC';
+    const structure = buildOcrStructure(markdown, { watermarkBlacklist: ['某某专属水印ABC'] }).structure;
+    expect(structure.text).toContain('某某专属水印ABC');
+    expect(structure.blocks.every((block) => block.text !== '某某专属水印ABC')).toBe(true);
+    const tail = signatureTailAnchor(structure);
+    expect(tail?.quote).toBe('正文内容。');
+    const out = recheckReviewItems({
+      structure,
+      effectiveRules: effectiveForProcurement(),
+      deterministicFindings: [],
+      llmDrafts: [{ ruleId: 'party-001', quote: '某某专属水印ABC', rationale: 'custom watermark' }],
+      lawHits: [],
+    });
+    expect(out.items).toEqual([]);
+    expect(out.diagnostics.droppedUnverified).toBe(1);
+    // 持久化/克隆后的结构（无 WeakMap 选项）可通过 recheck input 显式透传 options
+    const cloned = { ...structure };
+    const outCloned = recheckReviewItems({
+      structure: cloned,
+      effectiveRules: effectiveForProcurement(),
+      deterministicFindings: [],
+      llmDrafts: [{ ruleId: 'party-001', quote: '某某专属水印ABC', rationale: 'custom watermark' }],
+      lawHits: [],
+      ocrNoiseOptions: { watermarkBlacklist: ['某某专属水印ABC'] },
+    });
+    expect(outCloned.items).toEqual([]);
+    expect(outCloned.diagnostics.droppedUnverified).toBe(1);
   });
 });
 
@@ -333,5 +496,73 @@ describe('BLOCK 3 + cross-page clause continuation', () => {
     });
     expect(outcome.summary.locked).toEqual({ total: 1, passed: 1, changed: 0, missing: 0 });
     expect(outcome.findings.filter((item) => item.checkPointId === 'cp-template-lock-changed')).toEqual([]);
+  });
+
+  it('keeps carried clauseNo when continuation starts with 1.2 or （二）, without merging into clause 2', () => {
+    const markdown = [
+      '# 第 1 页',
+      '第1条 付款',
+      '1.1 甲方应支付合同款',
+      '扫描全能王',
+      '# 第 2 页',
+      '1.2 付款期限为____个工作日。',
+      '（二）乙方应配合提供资料。',
+      '第2条 期限',
+      '2.1 本合同期限为30日。',
+    ].join('\n');
+    const structure = buildOcrStructure(markdown).structure;
+    const clauses = splitClauses(structure);
+    expect(clauses.some((clause) => clause.clauseNo === '1.2')).toBe(false);
+    expect(clauses.some((clause) => clause.clauseNo === '（二）')).toBe(false);
+    const article1 = clauses.filter((clause) => clause.clauseNo === '第1条');
+    expect(article1.length).toBeGreaterThanOrEqual(2);
+    expect(article1.some((clause) => clause.text.includes('1.2 付款期限为____个工作日。'))).toBe(true);
+    expect(article1.some((clause) => clause.text.includes('（二）乙方应配合提供资料。'))).toBe(true);
+    const article2 = clauses.filter((clause) => clause.clauseNo === '第2条');
+    expect(article2).toHaveLength(1);
+    expect(article2[0]!.text).toContain('2.1 本合同期限为30日。');
+    expect(article2[0]!.text).not.toContain('（二）');
+    // 模板可填空白位于续页续条时，anchor/quote 必须精确切片续条位置
+    const template = templateModelFromWire({
+      template_id: 'tpl_cont_anchor',
+      template_access: 'ok',
+      version: '2026.12',
+      comparison_enabled: true,
+      document_name: '续页锚点测试模板',
+      clauses: [
+        {
+          clause_no: 1,
+          text: '1.1 甲方应支付合同款1.2 付款期限为____个工作日。',
+          locked: true,
+          fillable: true,
+          fillable_fields: ['payment_days'],
+        },
+        { clause_no: 2, text: '2.1 本合同期限为30日。', locked: true, fillable: false, fillable_fields: [] },
+      ],
+      locked_clauses: [{ clause_no: 1, title: '付款' }, { clause_no: 2, title: '期限' }],
+      fillable_fields: [{ key: 'payment_days', label: '付款期限', clause_no: 1, required: true }],
+    });
+    const outcome = runTemplateCheck({
+      structure,
+      template,
+      effectiveRules: effectiveForProcurement(),
+      clauses,
+    });
+    const fillFinding = outcome.findings.find((item) => item.checkPointId === 'cp-template-fillable-missing');
+    expect(fillFinding).toBeDefined();
+    expect(fillFinding!.quote).toContain('1.2 付款期限为____个工作日。');
+    expect(structure.text.slice(fillFinding!.anchor.charStart, fillFinding!.anchor.charEnd)).toBe(fillFinding!.quote);
+    expect(fillFinding!.anchor.charStart).toBeGreaterThan(structure.text.indexOf('第 2 页'));
+    expect(outcome.summary.locked).toEqual({ total: 2, passed: 2, changed: 0, missing: 0 });
+  });
+
+  it('does not rebuild noise clauses from legacy persisted OCR structure', () => {
+    const legacy = {
+      parserVersion: 'doc-struct-v1',
+      text: '# 第 1 页\n扫描全能王\n3亿人都在用的扫描App',
+      blocks: [],
+      pages: [{ page: 1, charStart: 0, charEnd: 30 }],
+    };
+    expect(splitClauses(legacy)).toEqual([]);
   });
 });

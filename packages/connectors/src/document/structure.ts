@@ -13,6 +13,7 @@ import {
   isOcrWatermarkLine,
   isRepeatedEdgeLine,
   OCR_STRUCTURE_PARSER_VERSION,
+  registerOcrNoiseOptions,
   weakHeaderFooterShape,
   type OcrNoiseFilterOptions,
 } from './ocr-noise.js';
@@ -22,15 +23,21 @@ export {
   DEFAULT_OCR_WATERMARK_BLACKLIST,
   DEFAULT_OCR_WATERMARK_PATTERNS,
   detectRepeatedEdgeNoise,
+  getOcrNoiseOptions,
+  isOcrDeterministicNoiseLine,
   isOcrDocumentStructure,
   isOcrHeaderFooterLine,
   isOcrNoiseLine,
   isOcrNoiseQuote,
   isOcrPageHeadingLine,
   isOcrWatermarkLine,
+  isOcrWeakHeaderFooterLine,
   OCR_STRUCTURE_PARSER_VERSION,
   parseOcrPageHeadingLine,
+  prepareOcrQuote,
+  registerOcrNoiseOptions,
   type OcrNoiseFilterOptions,
+  type PreparedOcrQuote,
 } from './ocr-noise.js';
 
 export const DOC_STRUCTURE_PARSER_VERSION = 'doc-struct-v1';
@@ -630,8 +637,10 @@ function filterOcrPageLines(
     }
   });
   const repeatedWeakShapes = new Set<string>();
+  const nonEmptyPageCount = staticFiltered.filter((page) => page.lines.length > 0).length;
+  const weakRepeatThreshold = Math.max(2, Math.ceil(nonEmptyPageCount * 0.75));
   for (const [shape, pageSet] of weakShapePages) {
-    if (pageSet.size >= 2) repeatedWeakShapes.add(shape);
+    if (pageSet.size >= weakRepeatThreshold) repeatedWeakShapes.add(shape);
   }
 
   return staticFiltered.map((page, pageIndex) => {
@@ -695,13 +704,15 @@ export function buildOcrStructure(
       });
       seq += 1;
     }
+    const structure: DocumentStructure = {
+      parserVersion: OCR_STRUCTURE_PARSER_VERSION,
+      text,
+      blocks,
+      pages: singlePage(text),
+    };
+    registerOcrNoiseOptions(structure, options);
     return {
-      structure: {
-        parserVersion: OCR_STRUCTURE_PARSER_VERSION,
-        text,
-        blocks,
-        pages: singlePage(text),
-      },
+      structure,
       warnings: buildWarnings(blocks, ['structure: OCR page headings not found; using single page-level fallback']),
     };
   }
@@ -745,13 +756,15 @@ export function buildOcrStructure(
       seq += 1;
     }
   }
+  const structure: DocumentStructure = {
+    parserVersion: OCR_STRUCTURE_PARSER_VERSION,
+    text,
+    blocks,
+    pages: pageRanges,
+  };
+  registerOcrNoiseOptions(structure, options);
   return {
-    structure: {
-      parserVersion: OCR_STRUCTURE_PARSER_VERSION,
-      text,
-      blocks,
-      pages: pageRanges,
-    },
+    structure,
     warnings: buildWarnings(blocks),
   };
 }

@@ -38,7 +38,9 @@ export const DEFAULT_OCR_WATERMARK_BLACKLIST: ReadonlyArray<string> = [
   'CamScanner',
   'Cam Scanner',
   'Scanned by CamScanner',
+  'Created with CamScanner',
   'Adobe Scan',
+  'Created with Adobe Scan',
   'Microsoft Lens',
   'Office Lens',
   '坚果云扫描',
@@ -83,17 +85,36 @@ export const DEFAULT_OCR_HEADER_FOOTER_PATTERNS: ReadonlyArray<RegExp> = [
   ...WEAK_HEADER_FOOTER_PATTERNS,
 ];
 
+const STRUCTURE_NOISE_OPTIONS = new WeakMap<object, OcrNoiseFilterOptions>();
+
+/** 把 buildOcrStructure 使用的过滤配置挂到内存 structure 对象（不改变 JSON 形状）。 */
+export function registerOcrNoiseOptions(structure: object, options: OcrNoiseFilterOptions): void {
+  STRUCTURE_NOISE_OPTIONS.set(structure, {
+    ...options,
+    ...(options.watermarkBlacklist ? { watermarkBlacklist: [...options.watermarkBlacklist] } : {}),
+    ...(options.watermarkPatterns ? { watermarkPatterns: [...options.watermarkPatterns] } : {}),
+    ...(options.headerFooterPatterns ? { headerFooterPatterns: [...options.headerFooterPatterns] } : {}),
+  });
+}
+
+export function getOcrNoiseOptions(structure: object | null | undefined): OcrNoiseFilterOptions {
+  if (!structure) return {};
+  return STRUCTURE_NOISE_OPTIONS.get(structure) ?? {};
+}
+
 export function isOcrDocumentStructure(
   structure: Pick<DocumentStructure, 'parserVersion' | 'blocks' | 'text' | 'pages'>,
 ): boolean {
   if (structure.parserVersion === OCR_STRUCTURE_PARSER_VERSION) return true;
   const blocks = structure.blocks ?? [];
   if (blocks.some((block) => block.locator?.source === 'ocr')) return true;
-  // 兼容显式手工构造：空 blocks + pages + OCR 页标题文本
-  return blocks.length === 0
-    && Array.isArray(structure.pages)
-    && structure.pages.length > 0
-    && /^#\s*第\s*\d{1,4}\s*页/m.test(structure.text);
+  if (blocks.length === 0 && Array.isArray(structure.pages) && structure.pages.length > 0) {
+    // 兼容已持久化/手工构造的 OCR 空结构：带页标题，或正文全为 OCR 噪声行
+    if (/^#\s*第\s*\d{1,4}\s*页(?:(?:\s*[（(]?(?:\/\s*)?共\s*\d{1,4}\s*页\s*[）)]?)|\s*$)/m.test(structure.text)) return true;
+    const lines = structure.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (lines.length > 0 && lines.every((line) => isOcrNoiseLine(line))) return true;
+  }
+  return false;
 }
 
 /** `# 第 N 页`（可带 `（共 M 页）` / `/ 共 M 页` 后缀）→ 页号；不是页标题返回 null。 */
@@ -146,8 +167,8 @@ function looksLikeContractBodyLine(line: string): boolean {
 }
 
 function watermarkRemainder(line: string, options: OcrNoiseFilterOptions): { matched: boolean; remainder: string } {
-  let work = compactOcrNoiseText(line);
-  let matched = false;
+  const compactLine = compactOcrNoiseText(line);
+  const chunks: string[] = [];
   const tokens = [
     ...DEFAULT_OCR_WATERMARK_BLACKLIST,
     ...(options.watermarkBlacklist ?? []),
@@ -156,35 +177,35 @@ function watermarkRemainder(line: string, options: OcrNoiseFilterOptions): { mat
     .filter((token) => token.length > 0)
     .sort((a, b) => b.length - a.length);
   for (const token of tokens) {
-    if (work.includes(token)) {
-      work = work.split(token).join('');
-      matched = true;
-    }
+    if (compactLine.includes(token)) chunks.push(token);
   }
+  // 先在原始文本上收集 pattern 命中片段，再统一从 work 剥离（避免先删 token 破坏 pattern 范围）
   const normalized = normalizeOcrNoiseText(line);
   for (const pattern of [...DEFAULT_OCR_WATERMARK_PATTERNS, ...(options.watermarkPatterns ?? [])]) {
-    pattern.lastIndex = 0;
-    const rawMatch = pattern.exec(line);
-    pattern.lastIndex = 0;
-    const normMatch = rawMatch ? null : pattern.exec(normalized);
-    pattern.lastIndex = 0;
-    const chunk = rawMatch?.[0] ?? normMatch?.[0];
-    if (!chunk) continue;
-    const compactChunk = compactOcrNoiseText(chunk);
-    if (!compactChunk) continue;
-    if (work.includes(compactChunk)) {
-      work = work.split(compactChunk).join('');
-      matched = true;
-    } else if (work === compactChunk) {
-      work = '';
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    for (const candidate of [line, normalized]) {
+      const re = new RegExp(pattern.source, flags);
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(candidate)) !== null) {
+        const chunk = compactOcrNoiseText(match[0]);
+        if (chunk && compactLine.includes(chunk)) chunks.push(chunk);
+        if (match[0].length === 0) re.lastIndex += 1;
+      }
+    }
+  }
+  let work = compactLine;
+  let matched = false;
+  for (const chunk of [...new Set(chunks)].sort((a, b) => b.length - a.length)) {
+    if (work.includes(chunk)) {
+      work = work.split(chunk).join('');
       matched = true;
     }
   }
   if (!matched) return { matched: false, remainder: work };
-  // 去除常见品牌/扫描工具前后缀（仅 ASCII 品牌缩写或扫描动作词；任意中文正文会保留下来）
+  // 去除常见品牌/扫描工具前后缀（仅 ASCII 品牌缩写或已知水印词缀；任意中文正文会保留下来）
   let remainder = work
-    .replace(/(?:app|scan|scanner|camscanner|adobe|microsoft|office|lens|pdf|pro|hd)/g, '')
-    .replace(/(?:扫描|生成|提供|出品|水印|专业版|免费版|cs)/g, '');
+    .replace(/(?:createdwith|app|scan|scanner|camscanner|adobe|microsoft|office|lens|pdf|pro|hd)/g, '')
+    .replace(/(?:由|扫描|生成|提供|技术支持|出品|水印|专业版|免费版|cs)/g, '');
   // 允许 1-4 位纯 ASCII/数字品牌标识（如 CS、V1）
   if (/^[a-z0-9]{1,4}$/.test(remainder)) remainder = '';
   return { matched: true, remainder };
@@ -192,7 +213,8 @@ function watermarkRemainder(line: string, options: OcrNoiseFilterOptions): { mat
 
 /** 单行是否属于扫描 App 水印（整行近似，不误伤包含品牌词的正文/折行）。 */
 export function isOcrWatermarkLine(rawLine: string, options: OcrNoiseFilterOptions = {}): boolean {
-  const line = rawLine.trim();
+  // 候选检查前去掉尾部标点，避免“扫描全能王。”因句号保护漏滤；正文长句仍由 remainder 保护。
+  const line = rawLine.trim().replace(/[。．.!！?？;；]+$/u, '').trim();
   if (!line) return false;
   if (looksLikeContractBodyLine(line)) return false;
   const maxLen = options.maxWatermarkLineLength ?? 60;
@@ -236,13 +258,48 @@ export function isOcrNoiseLine(rawLine: string, options: OcrNoiseFilterOptions =
   return isOcrHeaderFooterLine(line, options, 'strong');
 }
 
-/** quote 黑名单：仅当 quote 的非空行全部为噪声行时才拒绝；多行 quote 夹带一行噪声不整段误杀。 */
-export function isOcrNoiseQuote(quote: string, options: OcrNoiseFilterOptions = {}): boolean {
-  const trimmed = quote.trim();
-  if (!trimmed) return false;
+/** 确定性噪声行：页标题、水印、强页脚；quote 含任一行即视为受污染。 */
+export function isOcrDeterministicNoiseLine(rawLine: string, options: OcrNoiseFilterOptions = {}): boolean {
+  return isOcrNoiseLine(rawLine, options);
+}
+
+/** 歧义弱页脚行：Page N of M / - N - / N/M。 */
+export function isOcrWeakHeaderFooterLine(rawLine: string, options: OcrNoiseFilterOptions = {}): boolean {
+  return isOcrHeaderFooterLine(rawLine, options, 'weak');
+}
+
+export interface PreparedOcrQuote {
+  quote: string;
+  rejected: boolean;
+  stripped: boolean;
+}
+
+/**
+ * quote 黑名单/清洗：
+ * - 含任一确定性噪声行（水印/# 第 N 页/强页脚）：整条拒绝（不得把水印带入结果/导出）；
+ * - 纯弱页脚 quote（所有非空行都是 weak 页脚）：拒绝；
+ * - 正文行 + 弱页脚行：剥离弱页脚行后再定位；无正文则拒绝。
+ */
+export function prepareOcrQuote(rawQuote: string, options: OcrNoiseFilterOptions = {}): PreparedOcrQuote {
+  const trimmed = rawQuote.trim();
+  if (!trimmed) return { quote: '', rejected: false, stripped: false };
   const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
-  if (lines.length === 0) return false;
-  return lines.every((line) => isOcrNoiseLine(line, options));
+  if (lines.length === 0) return { quote: '', rejected: false, stripped: false };
+  if (lines.some((line) => isOcrDeterministicNoiseLine(line, options))) {
+    return { quote: '', rejected: true, stripped: true };
+  }
+  const weakLines = lines.filter((line) => isOcrWeakHeaderFooterLine(line, options));
+  if (weakLines.length > 0) {
+    const bodyLines = lines.filter((line) => !isOcrWeakHeaderFooterLine(line, options));
+    if (bodyLines.length === 0) return { quote: '', rejected: true, stripped: true };
+    return { quote: bodyLines.join('\n'), rejected: false, stripped: true };
+  }
+  return { quote: trimmed, rejected: false, stripped: false };
+}
+
+/** quote 黑名单：含确定性噪声行或整体为弱页脚噪声时拒绝。 */
+export function isOcrNoiseQuote(quote: string, options: OcrNoiseFilterOptions = {}): boolean {
+  return prepareOcrQuote(quote, options).rejected;
 }
 
 /** 歧义页脚跨页同形 key（数字归一为 #）。 */
@@ -261,7 +318,7 @@ export function isRunningHeaderFooterCandidate(rawLine: string): boolean {
   if (/[¥￥]\s*[\d,.]+/.test(line)) return false;
   if (/\d{4}\s*[年\-/.]\s*\d{1,2}/.test(line)) return false;
   // 带句子标点的行默认不当可重复页边行（避免误删跨页重复正文/说明句）
-  if (/[。；;:：]/.test(line)) return false;
+  if (/[。；;]/.test(line)) return false;
   if (/(?:序号|采购内容|采购类型|采购预算|金额|数量|单价|备注|合计|税率|含税总价|不含税总价|规格型号)/.test(line)) return false;
   return true;
 }

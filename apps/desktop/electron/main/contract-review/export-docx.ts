@@ -266,6 +266,16 @@ function templateEvaluatedHeaderLines(result: ReviewResultPackage): string[] {
   return [`模板：${name}（版本 ${version}）`];
 }
 
+const UNLOCATED_QUOTE_TEXT = '原文未定位（缺少可引用原文，请人工核对合同原文）';
+
+function quoteDisplay(item: ReviewItem): string {
+  return item.unlocated === true || !item.quote.trim() ? UNLOCATED_QUOTE_TEXT : item.quote;
+}
+
+function unlocatedItemCount(items: readonly ReviewItem[]): number {
+  return items.filter((item) => item.unlocated === true || !item.quote.trim()).length;
+}
+
 export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<ContractExportDocxOutput> {
   const { result, decisions, snapshot } = input;
   const children: Array<Paragraph | Table> = [];
@@ -354,7 +364,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
         anchor.page ? `第 ${anchor.page} 页` : '',
         anchor.paragraph !== undefined ? `段落 ${anchor.paragraph}` : '',
       ].filter(Boolean).join('，');
-      children.push(paragraph(`原文引用：${item.quote}${anchorBits ? `（${anchorBits}）` : ''}`));
+      children.push(paragraph(`原文引用：${quoteDisplay(item)}${anchorBits ? `（${anchorBits}）` : ''}`));
       children.push(paragraph(`为什么：${item.rationale}`));
       const statusLabel = STATUS_LABELS[decision.status] ?? decision.status;
       let suggestionLabel = '建议改法';
@@ -402,7 +412,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
     children.push(paragraph('无。'));
   } else {
     for (const item of ignoredItems) {
-      children.push(paragraph(`- ${itemTitleLine(item)}；原文：${item.quote}`));
+      children.push(paragraph(`- ${itemTitleLine(item)}；原文：${quoteDisplay(item)}`));
     }
   }
 
@@ -441,7 +451,11 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
   });
   let buffer = await Packer.toBuffer(doc);
   buffer = await stripCommentsParts(buffer);
-  return { buffer, warnings: [], unappliedCount: 0 };
+  const unlocatedCount = unlocatedItemCount(result.items);
+  const warnings = unlocatedCount > 0
+    ? [`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`]
+    : [];
+  return { buffer, warnings, unappliedCount: 0 };
 }
 
 interface RenderState {
@@ -563,7 +577,7 @@ function appendixBlocks(plan: EditablePlan, state: RenderState): Array<Paragraph
     const reasonText = reason === 'overlap' ? '原文位置与其它修改重叠' : '未能回查定位原文位置';
     out.push(new Paragraph({
       children: [new TextRun({
-        text: `${itemTitleLine(item)}：${reasonText}；原文：${item.quote}；建议改法：${text}`,
+        text: `${itemTitleLine(item)}：${reasonText}；原文：${quoteDisplay(item)}；建议改法：${text}`,
       })],
     }));
     // 保持 state 参数在签名中使用，避免未来扩展时遗漏。
@@ -608,9 +622,14 @@ async function buildEditableDocx(
   if (comments.length === 0) buffer = await stripCommentsParts(buffer);
 
   const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
-  const warnings = unappliedAccepted.length > 0
-    ? [`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`]
-    : [];
+  const warnings: string[] = [];
+  const unlocatedCount = unlocatedItemCount(input.result.items);
+  if (unlocatedCount > 0) {
+    warnings.push(`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`);
+  }
+  if (unappliedAccepted.length > 0) {
+    warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`);
+  }
   return { buffer, warnings, unappliedCount: unappliedAccepted.length };
 }
 

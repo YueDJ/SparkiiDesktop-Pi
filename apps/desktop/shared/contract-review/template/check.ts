@@ -342,11 +342,17 @@ function buildTemplateFindingItems(
 export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutcome {
   const { structure, template } = args;
   const clauses = args.clauses ?? splitClauses(structure);
-  let tailCache: ReturnType<typeof signatureTailAnchor> | undefined;
-  const tailEvidence = () => {
-    if (tailCache === undefined) tailCache = signatureTailAnchor(structure, clauses);
-    return tailCache ?? unlocatedEvidence();
+  let tailCache: { located: boolean; evidence: ReturnType<typeof unlocatedEvidence> } | undefined;
+  const tailResult = () => {
+    if (tailCache === undefined) {
+      const found = signatureTailAnchor(structure, clauses);
+      tailCache = found
+        ? { located: true, evidence: found }
+        : { located: false, evidence: unlocatedEvidence() };
+    }
+    return tailCache;
   };
+  const tailEvidence = () => tailResult().evidence;
   const rules = rulesFromInput(args.effectiveRules);
   const gen001 = rules.find((rule) => rule.id === 'gen-001' && rule.enabled);
   const cpLock = gen001?.checkPoints.find((cp) => cp.checker?.key === 'template.lock-changed');
@@ -429,8 +435,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const alignment = alignments.find((entry) => entry.templateClause === templateClause);
     if (!alignment || alignment.status === 'missing' || !alignment.contractClause) {
       lockedStats.missing++;
-      const located = signatureTailAnchor(structure, clauses);
-      const tail = located ?? unlocatedEvidence();
+      const tailRes = tailResult();
+      const tail = tailRes.evidence;
       lockFindings.push({
         quote: tail.quote,
         anchor: tail.anchor,
@@ -439,7 +445,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           kind: 'missing',
           clauseNo: templateClause.clauseNo,
           templateText: templateClause.text,
-          anchorStatus: located ? 'located' : 'unlocated',
+          anchorStatus: tailRes.located ? 'located' : 'unlocated',
         },
       });
       continue;
@@ -520,16 +526,13 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
 
     if (entry.clauseNo > 0) {
       const matchingClauses = clauses.filter((clause) => parseClauseNumber(clause.clauseNo) === entry.clauseNo);
-      const contractClause = matchingClauses.length > 1
-        ? { ...matchingClauses[0]!, text: matchingClauses.map((clause) => clause.text).join('\n') }
-        : matchingClauses[0];
-      if (!contractClause) {
+      if (matchingClauses.length === 0) {
         if (isOptional) {
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const located = signatureTailAnchor(structure, clauses);
-          const tail = located ?? unlocatedEvidence();
+          const tailRes = tailResult();
+          const tail = tailRes.evidence;
           fillFindings.push({
             quote: tail.quote,
             anchor: tail.anchor,
@@ -539,12 +542,30 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
               key: entry.key,
               label: entry.label,
               clauseNo: entry.clauseNo,
-              anchorStatus: located ? 'located' : 'unlocated',
+              anchorStatus: tailRes.located ? 'located' : 'unlocated',
             },
           });
         }
         continue;
       }
+      // 跨页续条合并用于模板比对；锚点偏移必须映射回对应续条的真实 charStart，
+      // 不能用首条 charStart + 拼接文本下标（会因 gap/换行偏移）。
+      let combinedText = '';
+      const segments: Array<{ start: number; end: number; clause: EngineClause }> = [];
+      matchingClauses.forEach((clause, index) => {
+        if (index > 0) combinedText += '\n';
+        const start = combinedText.length;
+        combinedText += clause.text;
+        segments.push({ start, end: combinedText.length, clause });
+      });
+      const absoluteOffset = (localIndex: number): number => {
+        const clamped = Math.max(0, Math.min(combinedText.length, localIndex));
+        const segment = segments.find((item) => clamped >= item.start && clamped < item.end)
+          ?? segments.find((item) => clamped <= item.end)
+          ?? segments[segments.length - 1]!;
+        return segment.clause.charStart + (clamped - segment.start);
+      };
+      const contractClause = { ...matchingClauses[0]!, text: combinedText };
       const inspected = inspectFieldInContractClause(
         entry,
         template,
@@ -557,7 +578,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const abs = contractClause.charStart + (inspected.blankIndex ?? 0);
+          const abs = absoluteOffset(inspected.blankIndex ?? 0);
           const ev = makeLineAnchor(structure, clauses, abs);
           fillFindings.push({
             quote: ev.quote,

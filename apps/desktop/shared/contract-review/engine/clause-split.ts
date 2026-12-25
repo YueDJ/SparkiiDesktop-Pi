@@ -174,7 +174,16 @@ export function splitClauses(structure: DocumentStructure): EngineClause[] {
         current = null;
       }
     }
-    const detected = detectClauseStart(block.text, current?.kind ?? null);
+    let detected = detectClauseStart(block.text, current?.kind ?? carry?.kind ?? null);
+    if (!current && carry && detected && detected.kind !== 'article') {
+      // 跨页/噪声 gap 后的续条：1.2 /（二）等续条编号并入 carry，保留原 clauseNo，
+      // 避免“（二）”被 parseClauseNumber 误并入第 2 条或丢失第 1 条归属。
+      const subContinuation = carry.kind === 'article'
+        || (detected.kind === 'numeric' && detected.clauseNo.includes('.'))
+        || ((carry.kind === 'numeric' || carry.kind === 'fallback')
+          && (detected.kind === 'bracket' || detected.kind === 'cn'));
+      if (subContinuation) detected = null;
+    }
     if (detected) {
       sawStructuredClause = true;
       if (current) drafts.push(current);
