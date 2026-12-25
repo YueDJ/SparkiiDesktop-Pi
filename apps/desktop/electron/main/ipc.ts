@@ -28,6 +28,15 @@ import {
   readSessionTitleFallback,
   writeSessionTitleFallback,
 } from './contract-review/session-title-meta.js';
+import {
+  deleteContractSessionOwnerRecord,
+  writeContractSessionOwnerRecord,
+} from './contract-review/session-owner-meta.js';
+import {
+  normalizeContractOwnerPayload,
+  resolveContractSessionOwnerFromStores,
+  type ContractSessionOwner,
+} from './contract-review/session-owner.js';
 import { createSessionDocumentAccess } from './session-document-access.js';
 import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../../shared/contract-review/runtime-types.js';
 import { ContractExportService, verifyContractExportWorkspaceTarget } from './contract-review/export-service.js';
@@ -3174,6 +3183,17 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     ownsCurrent: () => boolean,
   ): Promise<void> {
     const owner = contractOwnerKeysNow();
+    const createdAt = new Date().toISOString();
+    if (!ownsCurrent()) throw new Error(`session ${sessionId} is no longer bound`);
+    // 主进程自有持久存储先行：Pi 的 append_workflow_entry 在首条消息前只存内存，
+    // 不能作为 createSession 返回后立刻 open/list 的唯一 owner 来源。
+    await writeContractSessionOwnerRecord(rt.dataDir, {
+      sessionId,
+      userKey: owner.userKey,
+      scopeKey: owner.scopeKey,
+      createdAt,
+    });
+    if (!ownsCurrent()) throw new Error(`session ${sessionId} is no longer bound`);
     const resp = await client.send({
       type: 'append_workflow_entry',
       customType: 'contract_owner',
@@ -3181,7 +3201,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         sessionId,
         userKey: owner.userKey,
         scopeKey: owner.scopeKey,
-        createdAt: new Date().toISOString(),
+        createdAt,
       },
     });
     if (!ownsCurrent()) throw new Error(`session ${sessionId} is no longer bound`);
@@ -3362,6 +3382,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           if (createdRecord) rt.security?.approvalMemory.clearSession(createdSessionId);
           await rt.pool.release(createdSessionId, createdLease);
         }
+        if (createdRecord && profileId === 'contract-review') {
+          await deleteContractSessionOwnerRecord(rt.dataDir, createdSessionId).catch(() => undefined);
+          await deleteSessionTitleFallback(rt.dataDir, createdSessionId).catch(() => undefined);
+        }
       } else {
         await rt.pool.release(tempKey, tempLease);
       }
@@ -3482,6 +3506,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
           }
           // 3：会话行。
           rt.chatSessions.delete(sessionId);
+          appliedSessionTitles.delete(sessionId);
+          sessionDocumentAccess.clear(sessionId);
+          await deleteContractSessionOwnerRecord(rt.dataDir, sessionId).catch(() => undefined);
+          await deleteSessionTitleFallback(rt.dataDir, sessionId).catch(() => undefined);
           rt.security?.approvalMemory.clearSession(sessionId);
           // 4：Pi jsonl（与 `deleteChatSession` 同口径：先记录里的文件名，再回落到扫目录）。
           try {
@@ -3497,6 +3525,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       } catch {
         // `withSessionDeletion` 自己的失败（会话在删除期间被重新绑定）：至少把行删了。
         try { rt.chatSessions.delete(sessionId); } catch { /* ignore */ }
+        await deleteContractSessionOwnerRecord(rt.dataDir, sessionId).catch(() => undefined);
+        await deleteSessionTitleFallback(rt.dataDir, sessionId).catch(() => undefined);
         rt.security?.approvalMemory.clearSession(sessionId);
         residue.add(`session:${sessionId}`);
       }
@@ -3748,7 +3778,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   /** 无 owner/review 的旧合同会话负缓存（带 TTL，避免永久跳过后来才出现 owner 的会话）。 */
   const contractTitleBackfillSkipped = new Map<string, number>();
   const CONTRACT_TITLE_BACKFILL_SKIP_TTL_MS = 5 * 60 * 1000;
-  const readContractOwnerCustomEntry = (file: string | undefined | null): { scopeKey: string; userKey: string; reviewId?: string } | null => {
+  const readContractOwnerCustomPayload = (file: string | undefined | null): Record<string, unknown> | null => {
     if (!file) return null;
     try {
       const entries = readPiSessionEntries(file) as unknown[];
@@ -3759,29 +3789,29 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         const payload = rec.data ?? rec.payload;
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) data = payload as Record<string, unknown>;
       }
-      if (!data) return null;
-      const scopeKey = typeof data.scopeKey === 'string' && data.scopeKey
-        ? data.scopeKey
-        : typeof data.userKey === 'string' && data.userKey ? data.userKey : null;
-      const userKey = typeof data.userKey === 'string' && data.userKey ? data.userKey : scopeKey;
-      const reviewId = typeof data.reviewId === 'string' && data.reviewId ? data.reviewId : undefined;
-      return scopeKey && userKey ? { scopeKey, userKey, ...(reviewId ? { reviewId } : {}) } : null;
+      return data;
     } catch {
       return null;
     }
   };
+  const readContractOwnerCustomEntry = (file: string | undefined | null): ContractSessionOwner | null =>
+    normalizeContractOwnerPayload(readContractOwnerCustomPayload(file));
   const resolveContractSessionOwner = async (
     sessionId: string,
     piFile?: string | null,
-  ): Promise<{ scopeKey: string; userKey: string } | null> => {
-    const owners = await scanReviewOwners(rt.dataDir).catch(() => new Map());
-    const fromMeta = owners.get(sessionId);
-    if (fromMeta) return { scopeKey: fromMeta.scopeKey, userKey: fromMeta.userKey };
+    ownerMap?: Awaited<ReturnType<typeof scanReviewOwners>>,
+  ): Promise<ContractSessionOwner | null> => {
     let file = piFile ?? undefined;
     if (!file) {
       try { file = rt.chatSessions.rawPiSessionFile(sessionId); } catch { file = undefined; }
     }
-    return readContractOwnerCustomEntry(file);
+    return resolveContractSessionOwnerFromStores({
+      dataDir: rt.dataDir,
+      sessionId,
+      piFile: file,
+      ...(ownerMap ? { ownerMap } : {}),
+      readPiOwner: () => readContractOwnerCustomPayload(file),
+    });
   };
   const assertContractSessionVisible = async (sessionId: string, profileId?: string, piFile?: string | null): Promise<void> => {
     if (profileId !== 'contract-review') return;
@@ -4022,14 +4052,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         visibleMapped.push(row);
         continue;
       }
-      let owner: { scopeKey: string; userKey: string } | null = ownerMap.get(row.id) ?? null;
-      if (!owner) {
-        let file: string | undefined = row.piFile ?? undefined;
-        if (!file) {
-          try { file = rt.chatSessions.rawPiSessionFile(row.id); } catch { file = undefined; }
-        }
-        owner = readContractOwnerCustomEntry(file);
-      }
+      const owner = await resolveContractSessionOwner(row.id, row.piFile ?? rawPiFile(row.id), ownerMap);
       if (owner) {
         if (owner.scopeKey === contractScopeKey) visibleMapped.push(row);
       } else if (contractScopeKey === 'local') {
@@ -5476,7 +5499,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       rt.chatSessions.delete(sessionId);
       appliedSessionTitles.delete(sessionId);
       sessionDocumentAccess.clear(sessionId);
-      void deleteSessionTitleFallback(rt.dataDir, sessionId).catch(() => undefined);
+      await deleteContractSessionOwnerRecord(rt.dataDir, sessionId).catch(() => undefined);
+      await deleteSessionTitleFallback(rt.dataDir, sessionId).catch(() => undefined);
       rt.security?.approvalMemory.clearSession(sessionId);
       try {
         if (deletedFile) await rm(deletedFile, { force: true });

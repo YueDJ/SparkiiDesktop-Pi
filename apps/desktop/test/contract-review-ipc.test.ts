@@ -16,6 +16,10 @@ import {
   writeReviewMeta,
 } from '../electron/main/contract-review/review-store.js';
 import { runContractOrchestrator } from '../electron/main/contract-review/orchestrator.js';
+import {
+  deleteContractSessionOwnerRecord,
+  writeContractSessionOwnerRecord,
+} from '../electron/main/contract-review/session-owner-meta.js';
 import { createContractRunRegistry } from '../electron/main/contract-review/run-registry.js';
 import type { ContractReviewRuntime } from '../electron/main/contract-review/contract-ipc.js';
 import { loadGoldenText, structureFromText } from './contract-fixture-helpers.js';
@@ -97,9 +101,11 @@ interface SetupOpts {
   ensureFreshImpl?: () => Promise<unknown>;
 }
 
-function setup(opts: SetupOpts = {}) {
+async function setup(opts: SetupOpts = {}) {
   let currentUserKey = opts.userKey ?? USER_A;
   let currentScopeKey = opts.scopeKey ?? USER_A;
+  await writeContractSessionOwnerRecord(dir, { sessionId: 'sess-1', userKey: USER_A, scopeKey: USER_A });
+  await writeContractSessionOwnerRecord(dir, { sessionId: 'sess-2', userKey: USER_A, scopeKey: USER_A });
   const config = enterpriseConfig();
   const goldenText = loadGoldenText('golden-software-01');
   const sessions = new Map<string, { id: string; profileId: string; workspacePath?: string }>([
@@ -249,7 +255,7 @@ async function invokeStart(req: unknown): Promise<any> {
 describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
   it('startReview order: reviewId -> ensureFresh(forceAcl) -> pinForReview -> meta/owner -> orchestrator (no double reviewId); get/save/list integration', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup();
+    const ctx = await setup();
     const started = await invokeStart({
       sessionId: 'sess-1',
       documentPath: 'C:/ws/golden-software-01.txt',
@@ -376,7 +382,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
   it('startReview publishes contract session title from document fileName via domain layer (idempotent)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup({ runMode: 'pending' });
+    const ctx = await setup({ runMode: 'pending' });
     const started = await invokeStart({
       sessionId: 'sess-1',
       documentPath: 'C:/ws/采购合同（2026）.pdf',
@@ -396,7 +402,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
   it('ensureFresh outer timeout does not block pin/orchestrator; forceAcl is always requested', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup({ ensureFreshImpl: () => new Promise(() => { /* never resolves */ }), runMode: 'pending' });
+    const ctx = await setup({ ensureFreshImpl: () => new Promise(() => { /* never resolves */ }), runMode: 'pending' });
     const started = await invokeStart({
       sessionId: 'sess-1', documentPath: 'C:/ws/golden-software-01.txt', input: { contractType: 'software' },
     });
@@ -411,7 +417,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
   it('concurrent double start is single-flight (only one pin/run)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup({ runMode: 'pending' });
+    const ctx = await setup({ runMode: 'pending' });
     const [a, b] = await Promise.all([
       invokeStart({ sessionId: 'sess-1', documentPath: 'C:/ws/golden-software-01.txt', input: {} }),
       invokeStart({ sessionId: 'sess-1', documentPath: 'C:/ws/golden-software-01.txt', input: {} }),
@@ -428,7 +434,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
   it('resume uses original reviewId/snapshot without ensureFresh/pin/new reviewId; missing/corrupt snapshot is human-readable and creates nothing', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup();
+    const ctx = await setup();
     const started = await invokeStart({
       sessionId: 'sess-1', documentPath: 'C:/ws/golden-software-01.txt', input: { contractType: 'software', myRole: 'party_b', businessLines: ['software'] },
     });
@@ -490,9 +496,33 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     expect(ctx.ensureFresh.mock.calls.length).toBe(ensureCountBefore);
   }, 30000);
 
+  it('owner record fills preflight/startReview before review meta; mismatched or missing owner is fail-closed in logged-in scope', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
+    const ctx = await setup();
+    const preflight = await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
+      sessionId: 'sess-1', documentPath: 'C:/ws/contract.txt',
+    }) as any;
+    expect(preflight).toMatchObject({ contractType: 'software' });
+
+    await writeContractSessionOwnerRecord(dir, { sessionId: 'sess-1', userKey: USER_B, scopeKey: USER_B });
+    await expect(Promise.resolve().then(() => handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
+      sessionId: 'sess-1', documentPath: 'C:/ws/contract.txt',
+    }))).rejects.toThrow(/无权访问该会话/);
+    const blocked = await invokeStart({ sessionId: 'sess-1', documentPath: 'C:/ws/contract.txt', input: {} });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error.code).toBe('FORBIDDEN');
+    expect(ctx.pinForReview).not.toHaveBeenCalled();
+    expect(ctx.runArgs).toHaveLength(0);
+
+    await deleteContractSessionOwnerRecord(dir, 'sess-1');
+    const blockedNoOwner = await invokeStart({ sessionId: 'sess-1', documentPath: 'C:/ws/contract.txt', input: {} });
+    expect(blockedNoOwner.ok).toBe(false);
+    expect(blockedNoOwner.error.code).toBe('FORBIDDEN');
+  });
+
   it('cancel marks registry cancelled and calls abort; progress running with no active run is marked cancelled', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
-    const ctx = setup({ runMode: 'pending' });
+    const ctx = await setup({ runMode: 'pending' });
     const started = await invokeStart({ sessionId: 'sess-1', documentPath: 'C:/ws/golden-software-01.txt', input: {} });
     const reviewId = started.reviewId as string;
     const cancelled = await handler(CONTRACT_IPC_CHANNELS.cancelReview)({}, { sessionId: 'sess-1', reviewId }) as any;
