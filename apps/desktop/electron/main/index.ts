@@ -397,7 +397,20 @@ app.whenReady().then(async () => {
   // 绝不允许主窗口离开应用页面——否则窗口会去加载外网并可能白屏/丢失整个 UI。
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   const appIndexUrl = devServerUrl ?? pathToFileURL(join(__dirname, '../../dist/index.html')).toString();
-  const isAppUrl = (url: string) => url === appIndexUrl || url.startsWith(appIndexUrl);
+  const isAppUrl = (url: string) => {
+    try {
+      if (devServerUrl) {
+        const parsed = new URL(url);
+        const dev = new URL(devServerUrl);
+        if (parsed.origin !== dev.origin) return false;
+        const basePath = dev.pathname.replace(/\/+$/, '');
+        return basePath === '' || parsed.pathname === basePath || parsed.pathname.startsWith(`${basePath}/`);
+      }
+      return url === appIndexUrl || url.startsWith(`${appIndexUrl}#`) || url.startsWith(`${appIndexUrl}?`);
+    } catch {
+      return false;
+    }
+  };
   const openExternalIfWeb = (url: string) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   };

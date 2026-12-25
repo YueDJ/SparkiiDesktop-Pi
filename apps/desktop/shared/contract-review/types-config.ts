@@ -317,6 +317,8 @@ export interface ContractPreflightRequest {
   sessionId: string;
   documentPath: string;
   draftInput?: ContractPreflightDraftInput;
+  /** 用户选择来源（chooser/drop），仅用于诊断日志字段。 */
+  source?: 'chooser' | 'drop';
 }
 
 export interface ContractPreflightChecklistPreview {
