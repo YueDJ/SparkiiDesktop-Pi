@@ -134,15 +134,21 @@ export type ChooseDocumentOptions = { extensions?: string[] };
 
 export type DocumentKind = 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image';
 
+import type { ContractDocumentErrorPayload, DocumentReadFailure } from '../../shared/contract-review/document-errors.js';
+
 export type ReadDocumentBytesResult =
   | { kind: DocumentKind; fileName: string; fileSize: number; bytes: ArrayBuffer }
-  | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
+  | DocumentReadFailure;
+
+export type GrantDocumentPathResult =
+  | { ok: true; path: string }
+  | { ok: false; error: ContractDocumentErrorPayload };
 
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
 export type ParseDocumentPreviewResult =
   | { ok: true; text: string; engine?: string; meta?: Record<string, unknown>; structure?: DocumentStructure }
   | { ok: false; error: string; code?: string }
-  | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' };
+  | DocumentReadFailure;
 
 export interface ChatAttachment {
   path: string;
@@ -797,6 +803,11 @@ export interface SparkiiApi {
   }): Promise<CompileDocxResult>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
+  /**
+   * 拖拽文件授权：路径只在 preload 内由 webUtils.getPathForFile(file) 从真实系统拖拽 File 取得，
+   * renderer 不能传任意路径字符串；主进程还会校验主窗口 senderFrame、本地路径与文件类型。
+   */
+  grantDroppedDocument(file: File): Promise<GrantDocumentPathResult>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
   /** 渲染层预览用文档解析：扫描版 PDF 走 OCR，权限与 readDocumentBytes 一致。 */
   parseDocumentPreview(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<ParseDocumentPreviewResult>;

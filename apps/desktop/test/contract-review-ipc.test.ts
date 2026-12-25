@@ -214,8 +214,10 @@ function setup(opts: SetupOpts = {}) {
     },
     cancelSession: vi.fn(async () => undefined),
     readSessionCustomEntry: async (sessionId, customType) => sessionEntries.get(sessionId)?.[customType] ?? null,
+    authorizeReviewDocument: vi.fn(),
   };
   const registry = createContractRunRegistry();
+  const publishSessionTitle = vi.fn(async () => ({ ok: true }));
   registerContractReviewIpc({
     configService: configService as never,
     platform: platform as never,
@@ -224,11 +226,12 @@ function setup(opts: SetupOpts = {}) {
     contractRunRegistry: registry,
     now: NOW,
     reviewEnsureFreshTimeoutMs: 200,
+    publishSessionTitle,
     getWindow: () => ({ webContents: { send: (channel: string, payload: unknown) => { sentEvents.push({ channel, payload }); } } }),
   });
   return {
     runtime, registry, configService, ensureFresh, pinForReview, runArgs, promptCalls, sentEvents, sessionEntries,
-    pendingResolvers,
+    pendingResolvers, publishSessionTitle,
     setIdentity: (userKey: string, scopeKey: string) => { currentUserKey = userKey; currentScopeKey = scopeKey; },
   };
 }
@@ -284,6 +287,8 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
 
     const fetched = await handler(CONTRACT_IPC_CHANNELS.getReview)({}, { sessionId: 'sess-1', reviewId }) as any;
     expect(fetched.ok).toBe(true);
+    // owner/meta 校验通过后恢复 review 文档授权（TTL 过期后的历史预览）
+    expect(ctx.runtime.authorizeReviewDocument).toHaveBeenCalledWith('sess-1', 'C:/ws/golden-software-01.txt');
     expect(fetched.resultState).toBe('completed');
     expect(fetched.result.schemaVersion).toBe(2);
     expect(fetched.result.reviewId).toBe(reviewId);
@@ -369,6 +374,26 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     expect(traversalSave.ok).toBe(false);
   }, 30000);
 
+  it('startReview publishes contract session title from document fileName via domain layer (idempotent)', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
+    const ctx = setup({ runMode: 'pending' });
+    const started = await invokeStart({
+      sessionId: 'sess-1',
+      documentPath: 'C:/ws/采购合同（2026）.pdf',
+      input: { contractType: 'procurement' },
+    });
+    expect(started.ok).toBe(true);
+    expect(ctx.publishSessionTitle).toHaveBeenCalledWith('sess-1', '采购合同（2026）', 'agent');
+    // preflight 之前已发布过同一标题时 startReview 不重复写
+    ctx.publishSessionTitle.mockClear();
+    await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
+      sessionId: 'sess-1', documentPath: 'C:/ws/采购合同（2026）.pdf', source: 'chooser',
+    });
+    expect(ctx.publishSessionTitle).not.toHaveBeenCalled();
+    ctx.pendingResolvers.forEach((resolve) => resolve());
+    await ctx.registry.wait({ reviewId: started.reviewId });
+  });
+
   it('ensureFresh outer timeout does not block pin/orchestrator; forceAcl is always requested', async () => {
     dir = await mkdtemp(join(tmpdir(), 'contract-review-ipc-'));
     const ctx = setup({ ensureFreshImpl: () => new Promise(() => { /* never resolves */ }), runMode: 'pending' });
@@ -415,8 +440,10 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
     const pinCountBefore = ctx.pinForReview.mock.calls.length;
     const runCountBefore = ctx.runArgs.length;
 
+    (ctx.runtime.authorizeReviewDocument as ReturnType<typeof vi.fn>).mockClear();
     const resumed = await invokeStart({ sessionId: 'sess-1', resume: true, reviewId, input: {} });
     expect(resumed.ok).toBe(true);
+    expect(ctx.runtime.authorizeReviewDocument).toHaveBeenCalledWith('sess-1', 'C:/ws/golden-software-01.txt');
     expect(resumed.reviewId).toBe(reviewId);
     expect(resumed.resumed).toBe(true);
     expect(ctx.ensureFresh.mock.calls.length).toBe(ensureCountBefore);

@@ -87,7 +87,7 @@ export interface AgentSurfaceActions {
   /** 读取用户已选/会话输入/工作区内的文档字节，供 Agent 预览。 */
   readDocumentBytes(path: string): Promise<
     | { kind: 'pdf' | 'docx' | 'xlsx' | 'txt' | 'image'; fileName: string; fileSize: number; bytes: ArrayBuffer }
-    | { error: 'missing' | 'unsupported' | 'too_large' | 'denied' }
+    | import('../../shared/contract-review/document-errors.js').DocumentReadFailure
   >;
 }
 

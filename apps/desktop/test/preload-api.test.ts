@@ -1,16 +1,20 @@
 import { describe, it, expect, vi } from 'vitest';
 import { buildApi } from '../electron/preload/api.js';
 
+const webUtilsMock = vi.hoisted(() => ({
+  getPathForFile: vi.fn((file: unknown) => {
+    const native = (file as { __nativePath?: unknown } | null)?.__nativePath;
+    return typeof native === 'string' ? native : '';
+  }),
+}));
 vi.mock('electron', () => ({
-  webUtils: {
-    getPathForFile: () => 'C:/mock/file',
-  },
+  webUtils: webUtilsMock,
 }));
 
 describe('sparkii api shape', () => {
   it('exposes the expected method names', () => {
     const names = [
-      'getLocalSubject', 'chooseDocument', 'readDocumentBytes', 'parseDocumentPreview', 'runWorkflow', 'prompt', 'listPendingApprovals', 'decideApproval', 'listTrustedDirs', 'addTrustedDir', 'removeTrustedDir', 'queryAudit', 'getSettings', 'saveSettings', 'saveRagSettings', 'saveKnowledgeSettings', 'testRagConnection', 'listRagDatasets', 'testKnowledgeConnection', 'listKnowledgeDatasets', 'getApiKey', 'listModels', 'testConnection', 'listProviders', 'diagnostics', 'on',
+      'getLocalSubject', 'chooseDocument', 'grantDroppedDocument', 'readDocumentBytes', 'parseDocumentPreview', 'runWorkflow', 'prompt', 'listPendingApprovals', 'decideApproval', 'listTrustedDirs', 'addTrustedDir', 'removeTrustedDir', 'queryAudit', 'getSettings', 'saveSettings', 'saveRagSettings', 'saveKnowledgeSettings', 'testRagConnection', 'listRagDatasets', 'testKnowledgeConnection', 'listKnowledgeDatasets', 'getApiKey', 'listModels', 'testConnection', 'listProviders', 'diagnostics', 'on',
       'workspaceRead', 'workspaceReadBytes', 'workspaceWrite', 'workspaceWriteBytes', 'workspaceList', 'workspaceMkdir', 'workspaceDelete', 'workspaceRename', 'workspaceMove', 'artifactsVersions', 'artifactsResolveWorkspace', 'artifactsSnapshot', 'figureRetry', 'figureKeepManual', 'figureRedraw', 'figureReconcile', 'renderDiagram', 'compileDocx',
       'relocateWorkspace',
       'listMemories', 'addMemory', 'updateMemory', 'deleteMemory', 'resolvePending', 'archiveProject',
@@ -31,6 +35,29 @@ describe('sparkii api shape', () => {
     const api = buildApi({ invoke: () => Promise.resolve(null), on: () => () => {}, removeListener: () => {} } as any);
     expect(Object.keys(api).sort()).toEqual([...names].sort());
     for (const n of names) expect(typeof (api as any)[n]).toBe('function');
+  });
+
+  it('grantDroppedDocument derives path inside preload from a real dragged File and rejects forged files', async () => {
+    const calls: Array<{ channel: string; args: unknown[] }> = [];
+    const ipc = {
+      invoke: (channel: string, ...args: unknown[]) => {
+        calls.push({ channel, args });
+        return Promise.resolve({ ok: false, error: { code: 'DOCUMENT_UNSUPPORTED', message: 'rejected' } });
+      },
+      on: () => {},
+      removeListener: () => {},
+    };
+    const api = buildApi(ipc as any);
+    expect((api as any).grantDocumentPath).toBeUndefined();
+    const forged = { name: 'secret.pdf', path: 'C:/Users/me/secret.pdf' };
+    const forgedRes = await api.grantDroppedDocument(forged as unknown as File);
+    expect(forgedRes).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+    expect(calls).toHaveLength(0);
+
+    const realLike = { __nativePath: 'C:/tmp/合同（中文）.pdf' };
+    const res = await api.grantDroppedDocument(realLike as unknown as File);
+    expect(calls).toEqual([{ channel: 'sparkii:grantDroppedDocument', args: ['C:/tmp/合同（中文）.pdf'] }]);
+    expect(res).toMatchObject({ ok: false, error: { code: 'DOCUMENT_UNSUPPORTED' } });
   });
 
   it('exposes chat session and agent APIs', () => {
