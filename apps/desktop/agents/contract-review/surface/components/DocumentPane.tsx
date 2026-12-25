@@ -115,7 +115,7 @@ export function DocumentPane(props: DocumentPaneProps) {
       <div className="cr-docscroll">
         {focusResult ? (
           <div className="cr-loc-chip" data-testid="focus-status" data-status={focusResult.status}>
-            <span className={`cr-loc-dot ${focusResult.status === 'located' ? 'ok' : focusResult.status === 'ambiguous' || focusResult.status === 'not_found' ? 'warn' : ''}`} />
+            <span className={`cr-loc-dot ${focusResult.status === 'located' ? 'cr-loc-dot--ok' : focusResult.status === 'ambiguous' || focusResult.status === 'not_found' ? 'cr-loc-dot--warn' : ''}`} />
             {focusResult.status === 'located'
               ? '已定位原文'
               : focusResult.status === 'ambiguous'

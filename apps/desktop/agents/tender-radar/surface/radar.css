@@ -426,18 +426,20 @@ input[type=checkbox] { accent-color:var(--accent); }
 .decision-side .who-follows { margin-top:0; }
 .risk-panel .section-head h2, .summary-card .section-head h2, .who-follows .section-head h2, .next-card h2 { font-size:var(--fs-sm); font-weight:650; }
 .risk-list { display:grid; gap:10px; }
-.risk {
+/* 作用域必须收在 .tender-radar 内：`.risk` 是通用词，裸选择器会泄漏到
+   合同审核等其它 surface（曾把结果页「必改」计数胶囊盖成直角方块）。 */
+.tender-radar .risk {
   display:grid; grid-template-columns:18px minmax(0,1fr) auto; gap:10px; align-items:start;
   padding:10px 12px; border:1px solid var(--amber); border-radius:var(--r-ctl); background:var(--amber-soft);
 }
-.risk[data-tone="risk"] { border-color:var(--red); background:var(--red-soft); }
-.risk-ic { display:grid; place-items:center; width:18px; height:18px; margin-top:1px; border-radius:50%; background:var(--amber); color:var(--surface); font-size:var(--fs-2xs); font-weight:700; }
-.risk[data-tone="risk"] .risk-ic { background:var(--red); }
-.risk p { margin:0; font-size:var(--fs-xs); line-height:1.6; overflow-wrap:anywhere; }
-.risk p b { font-weight:600; }
-.risk-act { align-self:center; border:0; background:none; padding:0; color:var(--accent); font-size:var(--fs-xs); white-space:nowrap; cursor:pointer; }
-.risk-act:hover { color:var(--primary-ink); text-decoration:underline; }
-.risk-empty { margin:0; color:var(--text-2); font-size:var(--fs-xs); line-height:1.65; }
+.tender-radar .risk[data-tone="risk"] { border-color:var(--red); background:var(--red-soft); }
+.tender-radar .risk-ic { display:grid; place-items:center; width:18px; height:18px; margin-top:1px; border-radius:50%; background:var(--amber); color:var(--surface); font-size:var(--fs-2xs); font-weight:700; }
+.tender-radar .risk[data-tone="risk"] .risk-ic { background:var(--red); }
+.tender-radar .risk p { margin:0; font-size:var(--fs-xs); line-height:1.6; overflow-wrap:anywhere; }
+.tender-radar .risk p b { font-weight:600; }
+.tender-radar .risk-act { align-self:center; border:0; background:none; padding:0; color:var(--accent); font-size:var(--fs-xs); white-space:nowrap; cursor:pointer; }
+.tender-radar .risk-act:hover { color:var(--primary-ink); text-decoration:underline; }
+.tender-radar .risk-empty { margin:0; color:var(--text-2); font-size:var(--fs-xs); line-height:1.65; }
 
 .summary-lines { margin:0; padding:0; list-style:none; display:grid; gap:7px; }
 .summary-lines li { position:relative; padding-left:13px; color:var(--text-2); font-size:var(--fs-xs); line-height:1.7; }

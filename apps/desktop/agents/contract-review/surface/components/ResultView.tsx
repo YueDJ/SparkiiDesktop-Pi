@@ -22,6 +22,7 @@ import {
   resultKnowledgeNotice,
   type FindingFilter,
 } from '../state/contract-view-state.js';
+import { ContractTag } from './ContractTag.js';
 import { DocumentPane } from './DocumentPane.js';
 import { ExportPanel } from './ExportPanel.js';
 import { FindingDetail } from './FindingDetail.js';
@@ -434,11 +435,11 @@ export function ResultView(props: ResultViewProps) {
               </div>
             </div>
             <div className="cr-rs-counts">
-              <span className="cr-cntpill risk" data-testid="count-mustFix"><b>{counts.mustFix}</b> 必改</span>
-              <span className="cr-cntpill warn" data-testid="count-negotiate"><b>{counts.negotiate}</b> 建议争取</span>
-              <span className="cr-cntpill accent" data-testid="count-lowConfirm"><b>{counts.lowConfirm}</b> 需确认</span>
-              <span className="cr-cntpill accent" data-testid="count-needsLegal"><b>{counts.needsLegal}</b> 需法务确认</span>
-              {counts.accepted > 0 ? <span className="cr-cntpill ok" data-testid="count-accepted"><b>{counts.accepted}</b> 已采纳</span> : null}
+              <ContractTag tone="risk" count={counts.mustFix} data-testid="count-mustFix">必改</ContractTag>
+              <ContractTag tone="warn" count={counts.negotiate} data-testid="count-negotiate">建议争取</ContractTag>
+              <ContractTag tone="accent" count={counts.lowConfirm} data-testid="count-lowConfirm">需确认</ContractTag>
+              <ContractTag tone="accent" count={counts.needsLegal} data-testid="count-needsLegal">需法务确认</ContractTag>
+              {counts.accepted > 0 ? <ContractTag tone="ok" count={counts.accepted} data-testid="count-accepted">已采纳</ContractTag> : null}
             </div>
           </div>
           <div className="cr-elems" data-testid="contract-elements">
