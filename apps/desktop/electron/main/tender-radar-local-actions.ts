@@ -2,8 +2,8 @@ import type { Runtime } from './runtime.js';
 import type { AgentDataPrincipal } from './agent-data-service.js';
 import type { ExternalLocalActionResult } from './external-service.js';
 import {
-  cleanAnnotationDraft, cleanItem, cleanNotes, createTenderRadarPersonalStore,
-  safeLocalId, type LocalItem,
+  cleanAnnotationDraft, cleanItem, cleanNewsRead, cleanNotes, createTenderRadarPersonalStore,
+  isRfc3339, safeLocalId, type LocalItem,
 } from './tender-radar-personal-store.js';
 import type { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
@@ -315,7 +315,17 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
           if (response.ok) return { status: response.status, data: response.data, headers: response.headers };
           return {
             status: response.error.status ?? 0,
-            data: { error: { code: response.error.code, message: response.error.message, ...(response.error.current !== undefined ? { current: response.error.current } : {}) } },
+            data: {
+              error: {
+                code: response.error.code,
+                message: response.error.message,
+                ...(response.error.current !== undefined ? { current: response.error.current } : {}),
+                ...((response.error as { opportunityCurrent?: unknown }).opportunityCurrent !== undefined ? { opportunityCurrent: (response.error as { opportunityCurrent?: unknown }).opportunityCurrent } : {}),
+                ...((response.error as { accountCurrent?: unknown }).accountCurrent !== undefined ? { accountCurrent: (response.error as { accountCurrent?: unknown }).accountCurrent } : {}),
+                ...((response.error as { contactCurrent?: unknown }).contactCurrent !== undefined ? { contactCurrent: (response.error as { contactCurrent?: unknown }).contactCurrent } : {}),
+                ...((response.error as { allowedNextStages?: unknown }).allowedNextStages !== undefined ? { allowedNextStages: (response.error as { allowedNextStages?: unknown }).allowedNextStages } : {}),
+              },
+            },
             headers: {} as Record<string, string>,
           };
         };
@@ -393,6 +403,27 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
     if (action === 'personal.load') {
       const result = await personal.read(principal);
       return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'radar.news.read.get') {
+      if (resolution.state === 'local') return { ok: true, data: { newsRead: {} } };
+      if (resolution.state !== 'confirmed') return identityUnconfirmed();
+      const result = await personal.readAccount(principal, resolution.accountKey);
+      return result.ok ? { ok: true, data: { newsRead: cleanNewsRead(result.data.newsRead) } } : { ok: false, error: errorOf(result) };
+    }
+    if (action === 'radar.news.read.mark' || action === 'radar.news.read.unmark') {
+      if (resolution.state !== 'confirmed') return identityUnconfirmed();
+      const id = args.id;
+      if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid news id');
+      const readAt = args.readAt;
+      if (action === 'radar.news.read.mark' && !isRfc3339(readAt)) return fail('INVALID_ARGS', 'invalid readAt');
+      const result = await personal.mutate(principal, (data) => {
+        const next = cleanNewsRead(data.newsRead);
+        if (action === 'radar.news.read.mark') next[id] = readAt as string;
+        else delete next[id];
+        data.newsRead = cleanNewsRead(next);
+        return data.newsRead;
+      });
+      return result.ok ? { ok: true, data: { newsRead: result.value } } : { ok: false, error: errorOf(result) };
     }
     if (action === 'personal.migration.status') {
       const result = await personal.migrationStatus(principal);

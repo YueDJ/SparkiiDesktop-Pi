@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import {
-  formatIfMatch, normalizeConflictCurrent, normalizeTenderDelta,
+  formatIfMatch, isStage, normalizeConflictCurrent, normalizeStageList, normalizeTenderDelta,
   type TenderConflictCurrent, type TenderDelta, type TenderDeltaRemoved,
 } from '@sparkii/connectors';
 import { createRadarLifecycleDatabase, radarLifecycleSchemaVersion } from './radar-lifecycle-db.js';
@@ -2196,6 +2196,22 @@ export class RadarLifecycleService {
         ...(typeof data.updatedAt === 'string' ? { updatedAt: data.updatedAt } : {}),
       };
     }
+    // PR-1 shared base: legacy tender writes may echo P2 additive fields; merge present-only
+    // (missing keys are never written/fabricated; archiveReason stays on the P1 two-value whitelist).
+    if (typeof data.opportunityId === 'string' && data.opportunityId.trim()) merged.opportunityId = data.opportunityId;
+    if (isStage(data.stage)) merged.stage = data.stage;
+    if (typeof data.paused === 'boolean') merged.paused = data.paused;
+    const allowedNextStages = normalizeStageList(data.allowedNextStages);
+    if (allowedNextStages !== undefined) merged.allowedNextStages = allowedNextStages;
+    const adminRollbackStages = normalizeStageList(data.adminRollbackStages);
+    if (adminRollbackStages !== undefined) merged.adminRollbackStages = adminRollbackStages;
+    if (data.accountId === null) merged.accountId = null;
+    else if (typeof data.accountId === 'string' && data.accountId.trim()) merged.accountId = data.accountId;
+    if (data.accountMatch === null) merged.accountMatch = null;
+    else if (data.accountMatch === 'exact_credit' || data.accountMatch === 'exact_name' || data.accountMatch === 'created') {
+      merged.accountMatch = data.accountMatch;
+    }
+    if (typeof data.creditCodeMissing === 'boolean') merged.creditCodeMissing = data.creditCodeMissing;
     return this.upsertTender(accountKey, merged, 'write');
   }
 

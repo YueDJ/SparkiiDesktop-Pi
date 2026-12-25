@@ -11,7 +11,8 @@ import {
   type BidImportSource,
 } from './bid-import.js';
 import {
-  declareExternalTool, isValidIfMatch, normalizeConflictCurrent, validateExternalArgs,
+  declareExternalTool, isValidIfMatch, normalizeAccountConflictCurrent, normalizeConflictCurrent,
+  normalizeContactConflictCurrent, normalizeOpportunityConflictCurrent, normalizeStageList, validateExternalArgs,
   type ExternalToolDefinition, type ToolResult,
 } from '@sparkii/connectors';
 import type {
@@ -418,8 +419,11 @@ export class ExternalServiceHub {
     return typeof code === 'string' ? code : undefined;
   }
 
-  /** Parse a fixed `/v1/*` error envelope: `{error:{code,message,current?}}` (contract v1.1 §4). */
-  private radarEnvelopeError(result: HttpResult): { code: string; message?: string; current?: unknown } | undefined {
+  /** Parse a fixed `/v1/*` error envelope: `{error:{code,message,current?,allowedNextStages?}}` (contract v1.2 §7). */
+  private radarEnvelopeError(result: HttpResult): {
+    code: string; message?: string; current?: unknown; opportunityCurrent?: unknown;
+    accountCurrent?: unknown; contactCurrent?: unknown; allowedNextStages?: string[];
+  } | undefined {
     const data = result.data !== null && typeof result.data === 'object' && !Array.isArray(result.data)
       ? result.data as { error?: unknown }
       : null;
@@ -429,10 +433,30 @@ export class ExternalServiceHub {
     const code = typeof source.code === 'string' && source.code ? source.code : undefined;
     if (!code) return undefined;
     const message = typeof source.message === 'string' && source.message.trim() ? source.message : undefined;
-    const current = Object.prototype.hasOwnProperty.call(source, 'current')
-      ? normalizeConflictCurrent(source.current)
-      : undefined;
-    return { code, ...(message ? { message } : {}), ...(current === undefined ? {} : { current }) };
+    const rawCurrent = source.current;
+    // ACCOUNT_CONFLICT never carries/parses `current` (contract v1.2 §7.3).
+    const skipCurrent = code === 'ACCOUNT_CONFLICT';
+    const current = skipCurrent ? undefined : normalizeConflictCurrent(rawCurrent);
+    let opportunityCurrent = skipCurrent ? undefined : normalizeOpportunityConflictCurrent(source.opportunityCurrent);
+    let accountCurrent = skipCurrent ? undefined : normalizeAccountConflictCurrent(source.accountCurrent);
+    let contactCurrent = skipCurrent ? undefined : normalizeContactConflictCurrent(source.contactCurrent);
+    if (!skipCurrent && current === undefined) {
+      if (opportunityCurrent === undefined) opportunityCurrent = normalizeOpportunityConflictCurrent(rawCurrent);
+      if (accountCurrent === undefined && opportunityCurrent === undefined) accountCurrent = normalizeAccountConflictCurrent(rawCurrent);
+      if (contactCurrent === undefined && opportunityCurrent === undefined && accountCurrent === undefined) {
+        contactCurrent = normalizeContactConflictCurrent(rawCurrent);
+      }
+    }
+    const allowedNextStages = skipCurrent ? undefined : normalizeStageList(source.allowedNextStages);
+    return {
+      code,
+      ...(message ? { message } : {}),
+      ...(current === undefined ? {} : { current }),
+      ...(opportunityCurrent === undefined ? {} : { opportunityCurrent }),
+      ...(accountCurrent === undefined ? {} : { accountCurrent }),
+      ...(contactCurrent === undefined ? {} : { contactCurrent }),
+      ...(allowedNextStages === undefined ? {} : { allowedNextStages }),
+    };
   }
 
   private token(config: StoredConfig): string | undefined {
@@ -943,7 +967,12 @@ export class ExternalServiceHub {
             lastError = envelope
               ? requestError(envelope.code, envelope.message ?? envelope.code, {
                 status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < maxRetries,
-                retryAfterMs: retryAfter, ...(envelope.current === undefined ? {} : { current: envelope.current }),
+                retryAfterMs: retryAfter,
+                ...(envelope.current === undefined ? {} : { current: envelope.current }),
+                ...(envelope.opportunityCurrent === undefined ? {} : { opportunityCurrent: envelope.opportunityCurrent }),
+                ...(envelope.accountCurrent === undefined ? {} : { accountCurrent: envelope.accountCurrent }),
+                ...(envelope.contactCurrent === undefined ? {} : { contactCurrent: envelope.contactCurrent }),
+                ...(envelope.allowedNextStages === undefined ? {} : { allowedNextStages: envelope.allowedNextStages }),
               })
               : requestError('HTTP_ERROR', 'external service returned an error', {
                 status: result.status, requestId: headerRequestId, retryable: retryable && retryAllowed && attempt < maxRetries,

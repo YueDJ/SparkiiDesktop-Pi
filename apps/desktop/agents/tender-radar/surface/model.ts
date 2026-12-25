@@ -1,4 +1,6 @@
-import type { Analysis, DocumentPage, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
+import type { Analysis, DocumentPage, NewsDetailItem, NewsItem, OpportunityArchiveReason, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
+import { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT } from '@sparkii/connectors/src/tender-radar/index.js';
+export { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT };
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export { containsContactData, redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -71,6 +73,7 @@ export interface PersonalStoreData {
   overlays: Record<string, PersonalNote[]>;
   annotationDrafts: Record<string, AnnotationDraft>;
   isolatedSessions: string[];
+  newsRead?: Record<string, string>;
   privacy?: PrivacyFlags;
 }
 export type SortKey = 'recommended' | 'latest' | 'deadline' | 'score' | 'budget';
@@ -94,10 +97,24 @@ export const UNCLAIMED_ARCHIVED_RESULT_HINT = '只有认领人或管理员（可
 export const ARCHIVED_RESULT_ACTION_NOTE = '归档商机只能回填中标或未中标结果';
 export const ARCHIVED_READONLY_NOTE = '归档商机仅支持结果回填、批注、反馈、导出与只读查看。';
 export const ARCHIVED_BANNER_NOTE = '仍可查看详情、原文、附件与时间线；可回填中标结果、追加批注、提交反馈和导出；不能认领、推进状态或生成新详评。';
-export function archiveReasonLabel(reason?: string | null): string {
+export function tenderArchiveReasonLabel(reason?: string | null): string {
   if (reason === 'deadline_passed') return '截止已过（自动归档）';
   if (reason === 'manual') return '管理员归档';
   return '平台未说明归档原因';
+}
+/** Compatible alias copy for the tender mirror layer (`manual` only). */
+export function tenderArchiveReasonAlias(reason?: string | null): string | undefined {
+  return reason === 'manual' ? '手动归档' : undefined;
+}
+export function opportunityArchiveReasonLabel(reason?: OpportunityArchiveReason | string | null): string | null {
+  if (reason === 'manual_abandoned') return '主动放弃';
+  if (reason === 'admin' || reason === 'manual') return '管理员归档';
+  if (reason === 'deadline_passed') return '截止已过（自动归档）';
+  return null;
+}
+/** P1 compatibility wrapper for the tender mirror layer. */
+export function archiveReasonLabel(reason?: string | null): string {
+  return tenderArchiveReasonLabel(reason);
 }
 export function isArchivedTeam(item: Opportunity): boolean {
   return !isPrivate(item) && item.archiveState === 'archived';
@@ -135,13 +152,13 @@ export function formatArchiveDateTime(value?: string | null): string {
 export function archiveBannerLine(item: Opportunity): string {
   if (!isArchivedTeam(item)) return '';
   const tender = item as Tender;
-  return `已归档 · ${formatArchiveDateTime(tender.archivedAt)} · ${archiveReasonLabel(tender.archiveReason)}`;
+  return `已归档 · ${formatArchiveDateTime(tender.archivedAt)} · ${tenderArchiveReasonLabel(tender.archiveReason)}`;
 }
 export function archiveListMeta(item: Opportunity): string | null {
   if (!isArchivedTeam(item)) return null;
   const tender = item as Tender;
-  if (!tender.archivedAt) return archiveReasonLabel(tender.archiveReason);
-  return `归档于 ${formatArchiveDate(tender.archivedAt)} · ${archiveReasonLabel(tender.archiveReason)}`;
+  if (!tender.archivedAt) return tenderArchiveReasonLabel(tender.archiveReason);
+  return `归档于 ${formatArchiveDate(tender.archivedAt)} · ${tenderArchiveReasonLabel(tender.archiveReason)}`;
 }
 /**
  * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
@@ -1312,18 +1329,24 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: '附件更新', ...eventChange(event) });
     } else if (event.kind === 'archived') {
       const reason = typeof event.payload?.archiveReason === 'string' ? event.payload.archiveReason : null;
-      entries.push({ id: event.id, at: event.occurredAt, title: '商机已归档', ...eventChange(event), ...(reason ? { details: [archiveReasonLabel(reason)] } : {}) });
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已归档', ...eventChange(event), ...(reason ? { details: [tenderArchiveReasonLabel(reason)] } : {}) });
     } else if (event.kind === 'restored') {
-      entries.push({ id: event.id, at: event.occurredAt, title: '商机已恢复', ...eventChange(event) });
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已恢复', ...(eventChange(event)) });
     } else if (event.kind === 'shared') {
       entries.push({ id: event.id, at: event.occurredAt, title: '商机已共享', ...eventChange(event) });
     } else {
-      // Unknown server kinds degrade neutrally instead of vanishing (design §4.3/#6).
-      entries.push({ id: event.id, at: event.occurredAt, title: '时间线事件', hint: event.title, ...eventChange(event) });
+      // Unknown server kinds degrade neutrally: always `其他动态`; never leak the raw title into hint/tooltip/detail (B14).
+      entries.push({ id: event.id, at: event.occurredAt, title: '其他动态', ...eventChange(event) });
     }
   }
   // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。
-  return entries.sort((a, b) => {
+  const seen = new Set<string>();
+  const deduped = entries.filter((entry) => {
+    if (seen.has(entry.id)) return false;
+    seen.add(entry.id);
+    return true;
+  });
+  return deduped.sort((a, b) => {
     const left = Date.parse(a.at);
     const right = Date.parse(b.at);
     if (!Number.isFinite(left) && !Number.isFinite(right)) return 0;
@@ -2126,3 +2149,123 @@ export function localExport(item: Opportunity, notes: readonly PersonalNote[] = 
   if (noteLines.length) body.push(`我的补充：\n${noteLines.join('\n')}`);
   return body.filter(Boolean).join('\n\n');
 }
+
+/* ------------------------------------------------------------------ *
+ * P2-News pure model helpers (PR-1)
+ * ------------------------------------------------------------------ */
+
+export function newsKindLabel(kind?: string | null): string {
+  if (kind === 'policy') return '政策';
+  if (kind === 'news') return '新闻';
+  return typeof kind === 'string' ? kind : '';
+}
+
+/** Display value for a nullable publishedAt: null/blank => no time line (never "未知"/fabricated). */
+export function newsPublishedAt(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+export interface NewsFieldRow { key: string; label: string; value: string }
+
+/** Detail field rows: only present non-blank values; missing/null never become placeholders. */
+export function newsFieldRows(item: Partial<NewsDetailItem> | NewsItem | null | undefined): NewsFieldRow[] {
+  if (!item || typeof item !== 'object') return [];
+  const rows: NewsFieldRow[] = [];
+  const add = (key: string, label: string, value: unknown): void => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (trimmed) rows.push({ key, label, value: trimmed });
+  };
+  add('issuer', '发布方', (item as Partial<NewsDetailItem>).issuer);
+  add('channel', '渠道', (item as Partial<NewsDetailItem>).channel);
+  add('effectiveFrom', '生效开始', (item as Partial<NewsDetailItem>).effectiveFrom);
+  add('effectiveTo', '生效结束', (item as Partial<NewsDetailItem>).effectiveTo);
+  return rows;
+}
+
+export interface NewsEmptyStateInput {
+  pagingEnabled: boolean;
+  filter?: 'all' | 'policy' | 'news';
+  offline?: boolean;
+  hasData?: boolean;
+}
+
+export function newsEmptyStateCopy(input: NewsEmptyStateInput): string {
+  if (input.offline && input.hasData) return '离线 · 显示本次会话已加载的动态';
+  if (input.offline) return '离线，动态需联网查看';
+  if (input.pagingEnabled && input.filter && input.filter !== 'all') return `没有「${newsKindLabel(input.filter)}」动态`;
+  if (input.pagingEnabled) return '当前时间窗内没有动态';
+  return '暂无动态';
+}
+
+export interface NewsTickerState {
+  busy: boolean;
+  offline: boolean;
+  offlineEmpty: boolean;
+  status: { text: string; tone: 'ok' | 'warn' | 'busy' };
+  message?: string;
+}
+
+export function newsTickerState(input: {
+  loading?: boolean;
+  offline?: boolean;
+  hasData?: boolean;
+  errorText?: string | null;
+  errorCode?: string | null;
+}): NewsTickerState {
+  const hasData = input.hasData === true;
+  if (input.loading) {
+    return { busy: true, offline: input.offline === true, offlineEmpty: false, status: { text: '正在加载动态', tone: 'busy' }, message: '正在加载动态…' };
+  }
+  if (input.offline) {
+    return {
+      busy: false, offline: true, offlineEmpty: !hasData,
+      status: { text: '离线', tone: 'warn' },
+      message: hasData ? '离线 · 显示本次会话已加载的动态' : '离线，动态需联网查看',
+    };
+  }
+  if (input.errorText) {
+    return {
+      busy: false, offline: false, offlineEmpty: false,
+      status: { text: '动态暂不可用', tone: 'warn' },
+      message: input.errorCode === 'VALIDATION_ERROR' ? `动态查询参数无效：${input.errorText}` : `动态暂不可用：${input.errorText}`,
+    };
+  }
+  return { busy: false, offline: false, offlineEmpty: false, status: { text: '动态已加载', tone: 'ok' } };
+}
+
+export function unreadCount(newsRead?: Record<string, string> | null, items?: ReadonlyArray<{ id: string }>): number {
+  const map = newsRead && typeof newsRead === 'object' ? newsRead : {};
+  if (items) return items.filter((item) => !map[item.id]).length;
+  return Object.keys(map).length;
+}
+
+export interface NewsDetailCopy {
+  summary: string;
+  sourceLine: string | null;
+  timeLine: string | null;
+  effectiveLine: string | null;
+  kindLine: string | null;
+  url: string | null;
+}
+
+export function newsDetailCopy(item: Partial<NewsDetailItem> | NewsItem | null | undefined): NewsDetailCopy {
+  const source = item && typeof item === 'object' ? item as Partial<NewsDetailItem> : {};
+  const summary = typeof source.summary === 'string' && source.summary.trim() ? source.summary : '平台未提供摘要';
+  const sourceParts: string[] = [];
+  if (typeof source.source === 'string' && source.source.trim()) sourceParts.push(`来源：${source.source.trim()}`);
+  if (typeof source.issuer === 'string' && source.issuer.trim()) sourceParts.push(`发布方：${source.issuer.trim()}`);
+  if (typeof source.channel === 'string' && source.channel.trim()) sourceParts.push(`渠道：${source.channel.trim()}`);
+  const sourceLine = sourceParts.length ? sourceParts.join(' · ') : null;
+  const publishedAt = newsPublishedAt(source.publishedAt ?? null);
+  const timeLine = publishedAt ? `发布时间：${publishedAt}` : null;
+  const from = typeof source.effectiveFrom === 'string' && source.effectiveFrom.trim() ? source.effectiveFrom.trim() : null;
+  const to = typeof source.effectiveTo === 'string' && source.effectiveTo.trim() ? source.effectiveTo.trim() : null;
+  const effectiveLine = from && to ? `生效时间：${from} 至 ${to}` : from ? `生效时间：${from}` : to ? `生效时间：至 ${to}` : null;
+  const kindLine = typeof source.kind === 'string' && source.kind.trim() ? newsKindLabel(source.kind) : null;
+  const url = typeof source.url === 'string' && source.url.trim() ? source.url.trim() : null;
+  return { summary, sourceLine, timeLine, effectiveLine, kindLine, url };
+}
+

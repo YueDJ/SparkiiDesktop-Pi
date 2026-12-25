@@ -15,7 +15,7 @@ export interface LocalDataApi {
 export function localApi(): LocalDataApi {
   return ((window as unknown as { sparkii?: LocalDataApi }).sparkii ?? {});
 }
-const empty = (): PersonalStoreData => ({ manual: [], shared: [], overlays: {}, annotationDrafts: {}, isolatedSessions: [] });
+const empty = (): PersonalStoreData => ({ manual: [], shared: [], overlays: {}, annotationDrafts: {}, isolatedSessions: [], newsRead: {} });
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 function errorOf(result: DataResult): string { return typeof result.error === 'string' ? result.error : result.error?.message ?? '本地数据操作失败'; }
 function contactRefs(contact?: SealedContact): string[] { return [contact?.name?.ref, contact?.phone?.ref].filter((ref): ref is string => Boolean(ref)); }
@@ -34,6 +34,25 @@ const parseStatuses = new Set<TenderAttachmentParseStatus>(['pending', 'parsing'
 const parseFailureReasons = new Set<TenderAttachmentParseFailureReason>(['timeout', 'unsupported', 'download_failed', 'corrupt', 'no_text_layer']);
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const validTimestamp = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && rfc3339.test(value) && Number.isFinite(Date.parse(value));
+function normalizeNewsRead(value: unknown): Record<string, string> {
+  const raw = record(value);
+  if (!raw) return {};
+  const valid = new Map<string, string>();
+  for (const [id, readAt] of Object.entries(raw)) {
+    if (safeId(id) && validTimestamp(readAt)) valid.set(id, readAt);
+  }
+  if (valid.size > 2000) {
+    const sorted = [...valid.entries()].sort(([idA, atA], [idB, atB]) => {
+      const diff = Date.parse(atA) - Date.parse(atB);
+      if (diff !== 0) return diff;
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
+    for (const [id] of sorted.slice(0, valid.size - 2000)) valid.delete(id);
+  }
+  const output: Record<string, string> = {};
+  for (const [id, readAt] of valid) output[id] = readAt;
+  return output;
+}
 function normalizeDrafts(value: unknown): Record<string, AnnotationDraft> {
   const raw = record(value);
   if (!raw) return {};
@@ -189,6 +208,7 @@ function normalize(raw: Partial<PersonalStoreData>): PersonalStoreData {
     overlays,
     annotationDrafts: normalizeDrafts(raw?.annotationDrafts),
     isolatedSessions: Array.isArray(raw?.isolatedSessions) ? raw.isolatedSessions.filter((id): id is string => typeof id === 'string') : [],
+    newsRead: normalizeNewsRead(raw?.newsRead),
     privacy: { privateModelAllowed: raw?.privacy?.privateModelAllowed === true, personalContextAllowed: raw?.privacy?.personalContextAllowed === true },
   };
 }
@@ -199,6 +219,8 @@ class LocalActionError extends Error {
 export class PersonalStore {
   available = true;
   error: string | null = null;
+  /** Coarse account state derived from main-process personal.load/action verdicts. */
+  identity: 'unknown' | 'confirmed' | 'unconfirmed' | 'local' = 'unknown';
   private data = empty();
   private mutationRevision = 0;
   private accountEpoch = 0;
@@ -220,6 +242,7 @@ export class PersonalStore {
       // Enumerate the business verdicts; anything unknown (store corrupt, transport,
       // permission) takes every local feature offline until the next load().
       const businessVerdict = ['INVALID_ARGS', 'NOT_FOUND', 'CONTACT_DATA_DENIED', 'PRIVACY_DENIED', 'PRIVACY_REVISION_MISMATCH', 'IDENTITY_UNCONFIRMED', 'ACCOUNT_SWITCHED'].includes(code ?? '');
+      if (code === 'IDENTITY_UNCONFIRMED') this.identity = 'unconfirmed';
       const fatal = !businessVerdict;
       if (fatal) {
         this.available = false;
@@ -252,6 +275,7 @@ export class PersonalStore {
     this.accountEpoch += 1;
     this.mutationRevision += 1;
     this.data = empty();
+    this.identity = 'unknown';
     this.error = null;
     this.available = typeof this.api.connectorLocalAction === 'function';
     return clone(this.data);
@@ -271,6 +295,7 @@ export class PersonalStore {
       if (code === 'IDENTITY_UNCONFIRMED') {
         // Never keep the previous account's in-memory data visible while identity is unconfirmed.
         this.data = empty();
+        this.identity = 'unconfirmed';
         this.error = errorOf(result);
         return clone(this.data);
       }
@@ -278,6 +303,7 @@ export class PersonalStore {
       this.error = errorOf(result);
       return clone(this.data);
     }
+    this.identity = 'confirmed';
     return this.apply(valueOf<Partial<PersonalStoreData>>(result));
   }
   snapshot(): PersonalStoreData { return clone(this.data); }
@@ -414,5 +440,29 @@ export class PersonalStore {
     const result = await this.actionForAccount<PersonalStoreData>('radar.annotation.draft.delete', { tenderId }, () => clone(this.data));
     if (epoch !== this.accountEpoch) return result;
     return this.apply(result);
+  }
+  async getNewsRead(): Promise<Record<string, string>> {
+    const epoch = this.accountEpoch;
+    const result = await this.action<{ newsRead?: Record<string, string> }>('radar.news.read.get', {});
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
+    const newsRead = normalizeNewsRead(result.newsRead);
+    this.data = { ...this.data, newsRead };
+    return clone(newsRead);
+  }
+  async markNewsRead(id: string, readAt: string): Promise<Record<string, string>> {
+    const epoch = this.accountEpoch;
+    const result = await this.action<{ newsRead?: Record<string, string> }>('radar.news.read.mark', { id, readAt });
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
+    const newsRead = normalizeNewsRead(result.newsRead);
+    this.data = { ...this.data, newsRead };
+    return clone(newsRead);
+  }
+  async unmarkNewsRead(id: string): Promise<Record<string, string>> {
+    const epoch = this.accountEpoch;
+    const result = await this.action<{ newsRead?: Record<string, string> }>('radar.news.read.unmark', { id });
+    if (epoch !== this.accountEpoch) throw new LocalActionError('ACCOUNT_SWITCHED', '账号已切换');
+    const newsRead = normalizeNewsRead(result.newsRead);
+    this.data = { ...this.data, newsRead };
+    return clone(newsRead);
   }
 }

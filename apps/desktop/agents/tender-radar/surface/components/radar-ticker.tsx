@@ -62,11 +62,19 @@ function currentShift(track: HTMLElement): number {
 /** 同步健康：正常时只是个弱色小点，只有 同步中 / 离线 才变琥珀。 */
 export type TickerStatus = { text: string; tone: 'ok' | 'warn' | 'busy' };
 
-export function Ticker({ news, onOpen, status, badge }: {
+export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpty, unreadCount: unread, labelAction, onOpenAll, error, onRetry }: {
   news: NewsItem[];
   onOpen(item: NewsItem): void;
   status?: TickerStatus;
   badge?: ReactNode;
+  busy?: boolean;
+  offline?: boolean;
+  offlineEmpty?: boolean;
+  unreadCount?: number;
+  labelAction?: () => void;
+  onOpenAll?: () => void;
+  error?: { text: string; onRetry?: () => void; onClose?: () => void };
+  onRetry?: () => void;
 }) {
   const items = useMemo(() => news.slice(0, TICKER_MAX_ITEMS), [news]);
   const reduced = usePrefersReducedMotion();
@@ -146,21 +154,44 @@ export function Ticker({ news, onOpen, status, badge }: {
   const release = () => setPaused(false);
   const isPaused = paused || pageHidden;
 
-  const label = (
-    <span className="ticker-label">
+  const openAll = onOpenAll ?? labelAction;
+  const labelContent = (
+    <>
       {status ? <span className="ticker-status" data-tone={status.tone} role="status" aria-label={status.text} title={status.text} /> : null}
       产业动态
+      {offline ? <span className="ticker-offline" data-testid="ticker-offline">离线</span> : null}
+      {typeof unread === 'number' && unread > 0 ? <span className="ticker-unread" data-testid="ticker-unread">未读 {unread}</span> : null}
       {badge}
-    </span>
+    </>
   );
+  const label = openAll
+    ? <button type="button" className="ticker-label ticker-label-action" aria-label="查看产业动态" onClick={openAll}>{labelContent}</button>
+    : <span className="ticker-label">{labelContent}</span>;
+  const errorBar = error ? (
+    <div className="ticker-error" role="alert" data-testid="ticker-error">
+      <span>{error.text}</span>
+      {error.onRetry ? <button type="button" className="btn small" data-testid="ticker-error-retry" onClick={error.onRetry}>重试</button> : null}
+      {error.onClose ? <button type="button" className="btn small ghost" data-testid="ticker-error-close" onClick={error.onClose}>关闭</button> : null}
+    </div>
+  ) : null;
 
   if (!items.length) {
+    const emptyCopy = busy
+      ? '正在加载动态…'
+      : offline || offlineEmpty
+        ? '离线，动态需联网查看'
+        : error
+          ? ''
+          : '暂无动态';
     return (
-      <div className="ticker" data-testid="radar-ticker" data-paused="false" data-empty="true">
+      <div className="ticker" data-testid="radar-ticker" data-paused="false" data-empty="true" data-busy={busy ? 'true' : undefined}>
         {label}
         <div className="ticker-viewport" ref={viewportRef}>
-          <span className="ticker-empty">暂无动态</span>
+          <span className="ticker-empty">{emptyCopy}</span>
+          {!error && (offline || offlineEmpty) && onRetry ? <button type="button" className="btn small" data-testid="ticker-offline-retry" onClick={onRetry}>重试</button> : null}
         </div>
+        {openAll ? <button type="button" className="btn small ghost ticker-all" data-testid="ticker-view-all" onClick={openAll}>查看全部</button> : null}
+        {errorBar}
       </div>
     );
   }
@@ -216,6 +247,8 @@ export function Ticker({ news, onOpen, status, badge }: {
           <button type="button" className="icon-btn" aria-label="下一条动态" onClick={() => page(1)}><Icon name="arrow" size={12} /></button>
         </div>
       ) : null}
+      {openAll ? <button type="button" className="btn small ghost ticker-all" data-testid="ticker-view-all" onClick={openAll}>查看全部</button> : null}
+      {errorBar}
     </div>
   );
 }

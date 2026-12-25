@@ -426,7 +426,14 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
     expect(text).toContain('管理员归档');
     expect(text).toContain('商机已恢复');
     expect(text).toContain('取消认领');
-    expect(text).toContain('时间线事件');
+    expect(text).not.toContain('未来事件');
+    const unknownRow = screen.getAllByTestId('change-entry').find((row) => within(row).queryByTestId('change-title')?.textContent === '其他动态');
+    expect(unknownRow).toBeTruthy();
+    const titleEl = within(unknownRow!).getByTestId('change-title');
+    expect(titleEl.textContent).toBe('其他动态');
+    expect(titleEl.getAttribute('title') ?? '').not.toContain('未来事件');
+    expect(unknownRow!.textContent ?? '').not.toContain('未来事件');
+    for (const el of Array.from(unknownRow!.querySelectorAll('[title]'))) expect(el.getAttribute('title') ?? '').not.toContain('未来事件');
     // Deleted annotation event keeps the row but offers no edit/delete buttons.
     const deletedEntry = screen.getAllByTestId('change-entry').find((entry) => entry.textContent?.includes('团队批注 · 已删除'));
     expect(deletedEntry).toBeTruthy();

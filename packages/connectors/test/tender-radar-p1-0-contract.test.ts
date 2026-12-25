@@ -241,8 +241,15 @@ describe('P1-0 timeline, delta and annotation contract decoders', () => {
     const unknown = normalizeTimelineItem({
       id: 'custom-10', kind: 'unknown-kind', occurredAt: '2026-12-24T18:00:00+08:00', title: '时间线事件', payload: { deleted: true },
     });
-    expect(unknown).toMatchObject({ id: 'custom-10', kind: 'unknown-kind', payload: { deleted: true } });
-    expect(normalizeTimelineItem({ id: 'x', kind: 'annotation-1', title: '  ' })).toBeNull();
+    expect(unknown).toMatchObject({ id: 'custom-10', kind: 'unknown-kind', title: '其他动态', payload: { deleted: true } });
+    const fallback = normalizeTimelineItem({ id: 'x', kind: 'annotation-1', title: '  ' });
+    expect(fallback).toMatchObject({ id: 'x', kind: 'annotation-1', title: '其他动态' });
+    expect(fallback).not.toBeNull();
+    const unknownNoTitle = normalizeTimelineItem({ id: 'y1', kind: 'brand-new', occurredAt: '2026-12-24T18:00:00+08:00', actor: 'u1' });
+    expect(unknownNoTitle).toMatchObject({ id: 'y1', kind: 'brand-new', title: '其他动态', actor: 'u1' });
+    const unknownWithTitle = normalizeTimelineItem({ id: 'y', kind: 'brand-new', title: '未来事件', occurredAt: '2026-12-24T18:00:00+08:00', actor: 'u1', payload: { a: 1 } });
+    expect(unknownWithTitle).toMatchObject({ id: 'y', kind: 'brand-new', title: '其他动态', actor: 'u1', payload: { a: 1 } });
+    expect(JSON.stringify(unknownWithTitle)).not.toContain('未来事件');
   });
 
   it('P1-0 normalizeTenderDelta keeps removed/nextCursor/hasMore/syncToken and unknown reason is neutral', () => {

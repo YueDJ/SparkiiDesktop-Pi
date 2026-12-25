@@ -6,6 +6,10 @@ import {
   type TenderRadarSseEvent,
   type TenderRadarErrorCode,
   type TenderConflictCurrent,
+  type OpportunityConflictCurrent,
+  type AccountConflictCurrent,
+  type ContactConflictCurrent,
+  type Stage,
   type TenderRadarTransport,
   type TenderRadarTransportRequest,
   type TenderRadarTransportResponse,
@@ -14,7 +18,7 @@ import {
 export const SERVICE = 'tender-radar';
 export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live' | 'disabled'; source?: 'platform' | 'local'; managed?: boolean; superseded?: boolean; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
 export type ConnectorSaveInput = { mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number; token?: string };
-export type ConnectorError = string | { code: string; status?: number; message: string; current?: unknown };
+export type ConnectorError = string | { code: string; status?: number; message: string; current?: unknown; opportunityCurrent?: unknown; accountCurrent?: unknown; contactCurrent?: unknown; allowedNextStages?: string[] };
 export type ConnectorResponse<T = unknown> = { ok: true; status: number; headers: Record<string, string>; data: T; requestId?: string } | { ok: false; status?: number; error: ConnectorError };
 export interface ConnectorEvent { subscriptionId: string; event: TenderRadarSseEvent<unknown> }
 /** Local declarations only: platform preload types are owned by another agent. */
@@ -97,13 +101,22 @@ function statusCode(status: number): TenderRadarErrorCode {
 }
 const NEW_RADAR_CODES: ReadonlySet<string> = new Set([
   'REVISION_CONFLICT', 'TENDER_ARCHIVED', 'TENDER_DELETED', 'PRECONDITION_REQUIRED',
+  'STAGE_TRANSITION_INVALID', 'PAUSED_REQUIRES_FOLLOWING', 'ACCOUNT_CONFLICT',
   'SYNC_TOKEN_INVALID', 'IDEMPOTENCY_CONFLICT', 'RESULT_NOT_EXPORTABLE',
   'ACCESS_DISABLED', 'CLIENT_UPGRADE_REQUIRED',
 ]);
-function errorCode(error: string, status = 0, message?: string, current?: unknown): TenderRadarError {
+interface ErrorCurrentFields {
+  current?: unknown;
+  opportunityCurrent?: unknown;
+  accountCurrent?: unknown;
+  contactCurrent?: unknown;
+  allowedNextStages?: string[];
+}
+function errorCode(error: string, status = 0, message?: string, detail: ErrorCurrentFields = {}): TenderRadarError {
   const known: Record<string, ConstructorParameters<typeof TenderRadarError>[0]> = {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
     REVISION_CONFLICT: 'REVISION_CONFLICT', TENDER_ARCHIVED: 'TENDER_ARCHIVED', TENDER_DELETED: 'TENDER_DELETED',
+    STAGE_TRANSITION_INVALID: 'STAGE_TRANSITION_INVALID', PAUSED_REQUIRES_FOLLOWING: 'PAUSED_REQUIRES_FOLLOWING', ACCOUNT_CONFLICT: 'ACCOUNT_CONFLICT',
     PRECONDITION_REQUIRED: 'PRECONDITION_REQUIRED', SYNC_TOKEN_INVALID: 'SYNC_TOKEN_INVALID', IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
     RESULT_NOT_EXPORTABLE: 'RESULT_NOT_EXPORTABLE', ACCESS_DISABLED: 'ACCESS_DISABLED', CLIENT_UPGRADE_REQUIRED: 'CLIENT_UPGRADE_REQUIRED',
     QUOTA_EXCEEDED: 'QUOTA_EXCEEDED', RATE_LIMITED: 'RATE_LIMITED', SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
@@ -111,10 +124,17 @@ function errorCode(error: string, status = 0, message?: string, current?: unknow
     // 主进程自己的「这一步根本没拿到响应」标记（连接失败 / 对端断了）：这才是传输问题。
     CONNECTOR_IO: 'TRANSPORT_ERROR',
   };
+  const fields: ErrorCurrentFields = error === 'ACCOUNT_CONFLICT' ? {} : {
+    ...(detail.current === undefined ? {} : { current: detail.current }),
+    ...(detail.opportunityCurrent === undefined ? {} : { opportunityCurrent: detail.opportunityCurrent }),
+    ...(detail.accountCurrent === undefined ? {} : { accountCurrent: detail.accountCurrent }),
+    ...(detail.contactCurrent === undefined ? {} : { contactCurrent: detail.contactCurrent }),
+    ...(detail.allowedNextStages === undefined ? {} : { allowedNextStages: detail.allowedNextStages }),
+  };
   const gate = GATE_COPY[error];
-  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined, ...(current === undefined ? {} : { current }) });
-  const currentOption = current === undefined ? {} : { current };
-  // P1 new envelope codes keep code/message/status/current intact; never collapse to legacy CONFLICT.
+  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined, ...fields });
+  const currentOption = fields;
+  // P1/P2 new envelope codes keep code/message/status/current fields intact; never collapse to legacy CONFLICT.
   if (NEW_RADAR_CODES.has(error)) {
     const text = typeof message === 'string' ? message.trim() : '';
     return new TenderRadarError(known[error]!, text && !/^[A-Z][A-Z0-9_]+$/.test(text) ? text : error, {
@@ -176,6 +196,10 @@ export class ConnectorTransport implements TenderRadarTransport {
       const action = request.method === 'GET' ? undefined
         : request.path === '/v1/uploads' ? 'attachment.upload'
         : request.path === '/v1/opportunities' ? 'opportunity.share'
+        : request.method === 'PUT' && /^\/v1\/opportunities\/[^/]+\/stage$/.test(request.path) ? 'opportunity.stage'
+        : request.method === 'POST' && /^\/v1\/opportunities\/[^/]+\/archive$/.test(request.path) ? 'opportunity.archive'
+        : request.method === 'POST' && /^\/v1\/accounts\/[^/]+\/contacts$/.test(request.path) ? 'account.contact.create'
+        : request.method === 'PATCH' && /^\/v1\/contacts\/[^/]+$/.test(request.path) ? 'contact.update'
         : request.path === '/v1/config/tenant' ? 'tenant.update'
         : /^\/v1\/tenders\/[^/]+\/annotations$/.test(request.path) ? 'annotation.create'
         : request.path === '/v1/annotations/import' ? 'annotation.import'
@@ -191,7 +215,9 @@ export class ConnectorTransport implements TenderRadarTransport {
       const response = await (aborted ? Promise.race([pending, aborted]) : pending);
       if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
       if (!response.ok) {
-        const detail = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined } : response.error;
+        const detail = typeof response.error === 'string'
+          ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined, opportunityCurrent: undefined, accountCurrent: undefined, contactCurrent: undefined, allowedNextStages: undefined }
+          : response.error;
         // 主进程已把两套信封各自解析成这两个内部码；这里只负责给用户可见文案，
         // 不再把平台 reason 或雷达 error.code 混回对方的枚举。
         if (detail.code === 'PLATFORM_ACCESS_DISABLED') {
@@ -200,7 +226,13 @@ export class ConnectorTransport implements TenderRadarTransport {
         if (detail.code === 'PLATFORM_SESSION_EXPIRED') {
           throw new TenderRadarError('AUTHENTICATION_REQUIRED', detail.message || '平台登录已失效，请重新登录', { status: detail.status ?? 401 });
         }
-        throw errorCode(detail.code, detail.status ?? response.status, detail.message, detail.current);
+        throw errorCode(detail.code, detail.status ?? response.status, detail.message, {
+          current: detail.current,
+          opportunityCurrent: detail.opportunityCurrent,
+          accountCurrent: detail.accountCurrent,
+          contactCurrent: detail.contactCurrent,
+          allowedNextStages: detail.allowedNextStages,
+        });
       }
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };
     } catch (error) {
@@ -246,8 +278,16 @@ export class ConnectorTransport implements TenderRadarTransport {
         try {
           const response = await api.connectorSubscribe(SERVICE, wire);
           if (!response.ok) {
-            const error = typeof response.error === 'string' ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined } : response.error;
-            throw errorCode(error.code, error.status, error.message, error.current);
+            const error = typeof response.error === 'string'
+              ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined, opportunityCurrent: undefined, accountCurrent: undefined, contactCurrent: undefined, allowedNextStages: undefined }
+              : response.error;
+            throw errorCode(error.code, error.status, error.message, {
+              current: error.current,
+              opportunityCurrent: error.opportunityCurrent,
+              accountCurrent: error.accountCurrent,
+              contactCurrent: error.contactCurrent,
+              allowedNextStages: error.allowedNextStages,
+            });
           }
           subscriptionId = response.subscriptionId;
           for (const event of earlyEvents.splice(0)) {
@@ -349,6 +389,9 @@ const CODE_COPY: Record<TenderRadarErrorCode, string> = {
   REVISION_CONFLICT: '这条商机已被其他人更新，请刷新后重试。',
   TENDER_ARCHIVED: '这条商机已归档，仅支持结果回填、批注、反馈与导出。',
   TENDER_DELETED: '这条商机已删除，无法继续操作。',
+  STAGE_TRANSITION_INVALID: '服务端不允许这次阶段变更，没有提交。',
+  PAUSED_REQUIRES_FOLLOWING: '已暂停仅适用于跟进阶段，没有提交。',
+  ACCOUNT_CONFLICT: '客户名称、信用代码或别名已被占用，或该客户仍有关联联系人，没有提交。',
   PRECONDITION_REQUIRED: '需要先刷新这条商机再操作。',
   SYNC_TOKEN_INVALID: '同步游标已失效，请重新同步。',
   IDEMPOTENCY_CONFLICT: '请求标识冲突，本次操作没有提交。',
@@ -376,6 +419,10 @@ export interface FailureCopy {
   diagnosticId?: string;
   /** 409/428 冲突摘要（contract-v1 §4 精确键集；调用方按本地 ownerName 回退显示名）。 */
   current?: TenderConflictCurrent;
+  opportunityCurrent?: OpportunityConflictCurrent;
+  accountCurrent?: AccountConflictCurrent;
+  contactCurrent?: ContactConflictCurrent;
+  allowedNextStages?: Stage[];
 }
 
 const TIMEOUT_WITH_SECONDS = /(\d+)\s*秒/;
@@ -416,10 +463,21 @@ export function describeFailure(error: unknown): FailureCopy {
   const code = error instanceof TenderRadarError ? error.code : undefined;
   const status = error instanceof TenderRadarError ? error.status : undefined;
   const current = error instanceof TenderRadarError ? error.current : undefined;
-  const currentPart = current === undefined ? {} : { current };
+  const opportunityCurrent = error instanceof TenderRadarError ? error.opportunityCurrent : undefined;
+  const accountCurrent = error instanceof TenderRadarError ? error.accountCurrent : undefined;
+  const contactCurrent = error instanceof TenderRadarError ? error.contactCurrent : undefined;
+  const allowedNextStages = error instanceof TenderRadarError ? error.allowedNextStages : undefined;
+  const currentPart = {
+    ...(current === undefined ? {} : { current }),
+    ...(opportunityCurrent === undefined ? {} : { opportunityCurrent }),
+    ...(accountCurrent === undefined ? {} : { accountCurrent }),
+    ...(contactCurrent === undefined ? {} : { contactCurrent }),
+    ...(allowedNextStages === undefined ? {} : { allowedNextStages }),
+  };
   const raw = messageOf(error).trim();
   const human = Boolean(raw) && !INTERNAL_MESSAGE.test(raw) && !RUNTIME_NOISE.test(raw);
   const retryableByCode = code === 'RATE_LIMITED' || code === 'SOURCE_UNAVAILABLE' || code === 'SERVICE_UNAVAILABLE';
+  const NEW_P2_CODES = new Set(['STAGE_TRANSITION_INVALID', 'PAUSED_REQUIRES_FOLLOWING', 'ACCOUNT_CONFLICT']);
   const unknown = (): FailureCopy => {
     const diagnosticId = diagnosticIdOf(error);
     // 未知错误的文案里绝不出现“网络”：那是把“我们不知道”写成“你网线坏了”。
@@ -437,6 +495,10 @@ export function describeFailure(error: unknown): FailureCopy {
   // 平台真的回了 HTTP 错：状态码 + 雷达码一起说（英文原文对用户不是人话）。
   if ((status ?? 0) >= 500) {
     return { message: serverSideCopy(error as TenderRadarError), retryable: true, ...(code ? { code } : {}), ...currentPart };
+  }
+  // PR-1 new P2 error codes always speak the frozen client copy (retryable: false, no status field).
+  if (code && NEW_P2_CODES.has(code)) {
+    return { message: CODE_COPY[code], retryable: false, code, ...currentPart };
   }
   // 主进程闸门 / 平台内部码给的是中文句子：那是服务写给人的，原样透出。
   if (human && code !== 'INTERNAL_ERROR') return { message: raw, retryable: retryableByCode, ...(code ? { code } : {}), ...currentPart };

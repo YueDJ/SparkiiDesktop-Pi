@@ -8,13 +8,13 @@
  * older server must not crash the page.
  */
 import type {
-  Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
+  AccountMatch, Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
   AnnotationTenderRevision, CurrentUser, DocumentPage, Money, NewsDetailItem, NewsItem, NewsPage, RadarCapabilities,
-  ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender,
+  ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Stage, Tender,
   TenderAward, TenderDelta, TenderDeltaRemoved, TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason,
   TenderAttachmentParseFailureReason, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
-import { normalizeCapabilities } from './types.js';
+import { isStage, normalizeCapabilities } from './types.js';
 
 const REMOVED_REASONS: ReadonlySet<string> = new Set<TenderRemovedReason>([
   'deleted', 'excluded', 'archived', 'unarchived', 'band_reject', 'unknown',
@@ -234,7 +234,7 @@ export function normalizeTender(raw: unknown): TenderDetail {
   return normalizeTenderShape(raw, true);
 }
 
-function normalizeTenderShape(raw: unknown, detail: boolean): TenderDetail {
+export function normalizeTenderShape(raw: unknown, detail: boolean): TenderDetail {
   const source = record(raw);
   const tender: Record<string, unknown> = { ...source };
   // 顶层这些键只该活在 facts 里；留着会让渲染层又看见两份真源。
@@ -257,6 +257,42 @@ function normalizeTenderShape(raw: unknown, detail: boolean): TenderDetail {
   else delete tender.archiveReason;
   if (detail && typeof source.archiveOverride === 'boolean') tender.archiveOverride = source.archiveOverride;
   else delete tender.archiveOverride;
+  // P2 tender additive: list/delta/detail parse opportunityId/stage/paused; detail-only fields are stripped elsewhere.
+  if (source.opportunityId === null) tender.opportunityId = null;
+  else {
+    const opportunityId = text(source.opportunityId);
+    if (opportunityId !== undefined) tender.opportunityId = opportunityId; else delete tender.opportunityId;
+  }
+  if (isStage(source.stage)) tender.stage = source.stage; else delete tender.stage;
+  if (typeof source.paused === 'boolean') tender.paused = source.paused; else delete tender.paused;
+  if (detail) {
+    if (Array.isArray(source.allowedNextStages)) {
+      const stages: Stage[] = [];
+      for (const entry of source.allowedNextStages) if (isStage(entry) && !stages.includes(entry)) stages.push(entry);
+      tender.allowedNextStages = stages;
+    } else delete tender.allowedNextStages;
+    if (Array.isArray(source.adminRollbackStages)) {
+      const stages: Stage[] = [];
+      for (const entry of source.adminRollbackStages) if (isStage(entry) && !stages.includes(entry)) stages.push(entry);
+      tender.adminRollbackStages = stages;
+    } else delete tender.adminRollbackStages;
+    if (source.accountId === null) tender.accountId = null;
+    else {
+      const accountId = text(source.accountId);
+      if (accountId !== undefined) tender.accountId = accountId; else delete tender.accountId;
+    }
+    const accountMatch: AccountMatch | null | undefined = source.accountMatch === null
+      ? null
+      : source.accountMatch === 'exact_credit' || source.accountMatch === 'exact_name' || source.accountMatch === 'created'
+        ? source.accountMatch : undefined;
+    if (accountMatch !== undefined) tender.accountMatch = accountMatch; else delete tender.accountMatch;
+    if (typeof source.creditCodeMissing === 'boolean') tender.creditCodeMissing = source.creditCodeMissing;
+    else delete tender.creditCodeMissing;
+  } else {
+    for (const key of ['allowedNextStages', 'adminRollbackStages', 'accountId', 'accountMatch', 'creditCodeMissing']) {
+      delete tender[key];
+    }
+  }
   // Deadline empty value stays omitted (legacy wire omits null; normalize null/blank away too).
   if (source.deadline === null || source.deadline === undefined) delete tender.deadline;
   else if (typeof source.deadline === 'string' && !source.deadline.trim()) delete tender.deadline;
@@ -291,9 +327,23 @@ export function normalizeTenderList(raw: unknown): Tender[] {
 export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   const source = record(raw);
   const kind = text(source.kind);
-  const title = text(source.title);
-  // Known kinds are extended by P1; unknown kinds degrade neutrally instead of vanishing.
-  if (!kind || !title) return null;
+  // Any valid kind is never dropped; missing/blank/non-string kind cannot be rendered.
+  if (!kind) return null;
+  const payload = record(source.payload);
+  const hasPayload = source.payload !== null && typeof source.payload === 'object' && !Array.isArray(source.payload);
+  const rawTitle = text(source.title);
+  const P1_KINDS = new Set<TimelineKind>([
+    'published', 'correction', 'claimed', 'released', 'analysis', 'status', 'news',
+    'annotation', 'feedback', 'export', 'attachment', 'archived', 'restored', 'shared',
+  ]);
+  let title: string;
+  if (kind === 'stage_changed') title = rawTitle ?? (payload.rollback === true ? '阶段回退' : '阶段变更');
+  else if (kind === 'opportunity_archived') title = rawTitle ?? '商机归档';
+  else if (kind === 'opportunity_unarchived') title = rawTitle ?? '商机恢复';
+  else if (kind === 'account_linked') title = rawTitle ?? '关联客户';
+  else if (P1_KINDS.has(kind)) title = rawTitle ?? '其他动态';
+  // Unknown kinds always degrade to the neutral label and drop the raw title (B14).
+  else title = '其他动态';
   const rawDetail = source.detail;
   let decoded: DecodedDetail = {};
   if (typeof rawDetail === 'string') {
@@ -314,8 +364,6 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   // Keep the exact event id string (old namespaces `version-/claim-/job-/followup-`
   // and new hyphenated namespaces are stable keys; never parse or rewrite them).
   const rawId = typeof source.id === 'string' && source.id.trim() ? source.id : undefined;
-  const payload = record(source.payload);
-  const hasPayload = source.payload !== null && typeof source.payload === 'object' && !Array.isArray(source.payload);
   return {
     id: rawId ?? `${kind}-${text(source.occurredAt) ?? ''}-${title}`,
     kind: kind as TimelineKind,
@@ -337,9 +385,14 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
 
 export function normalizeTimeline(raw: unknown): TenderTimelineItem[] {
   const items = Array.isArray(raw) ? raw : list(record(raw).items);
-  return items
-    .map(normalizeTimelineItem)
-    .filter((item): item is TenderTimelineItem => item !== null);
+  const seen = new Set<string>();
+  const output: TenderTimelineItem[] = [];
+  for (const item of items.map(normalizeTimelineItem)) {
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    output.push(item);
+  }
+  return output;
 }
 
 /** P1 delta response parser. Does not reuse `normalizeTenderList` envelope-only shape. */
@@ -660,7 +713,7 @@ function normalizeLegacyNewsItem(raw: unknown): NewsItem {
 
 function normalizeNewsDetailItem(raw: unknown): NewsDetailItem {
   const source = record(raw);
-  const base = normalizeLegacyNewsItem(raw);
+  const base = { ...normalizeLegacyNewsItem(raw), publishedAt: text(source.publishedAt) ?? null };
   const additive: Partial<NewsDetailItem> = {};
   const kind = text(source.kind); if (kind !== undefined) additive.kind = kind;
   const issuer = text(source.issuer); if (issuer !== undefined) additive.issuer = issuer;
@@ -684,18 +737,23 @@ export function normalizeNewsLegacy(raw: unknown): NewsItem[] {
   return items.map(normalizeLegacyNewsItem);
 }
 
-/** `GET /v1/news` with from/to/limit/cursor: `{items, page}` plus additive fields. */
+/** `GET /v1/news` with from/to/limit/cursor/kind: `{items, page}` plus additive fields. */
 export function normalizeNewsPage(raw: unknown): NewsPage {
+  // Robustness only (N7): an unexpected top-level array on the parameter branch degrades to
+  // the legacy 7-field rows, never an empty page; capability decision never uses list shape.
+  if (Array.isArray(raw)) {
+    return { items: raw.map(normalizeLegacyNewsItem), page: { hasMore: false } };
+  }
   const source = record(raw);
   const items = list(source.items).map(normalizeNewsDetailItem);
   const page = record(source.page);
-  const cursor = text(page.cursor);
+  const hasMore = page.hasMore === true;
+  const cursor = hasMore ? text(page.cursor) : undefined;
   return {
     items,
     page: {
-      hasMore: page.hasMore === true,
+      hasMore,
       ...(cursor ? { cursor } : {}),
-      ...(typeof page.total === 'number' && Number.isFinite(page.total) ? { total: page.total } : {}),
     },
   };
 }

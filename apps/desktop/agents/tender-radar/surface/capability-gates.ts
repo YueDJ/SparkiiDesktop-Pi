@@ -15,6 +15,8 @@ export interface RadarCapabilitySnapshotLike {
     delta?: boolean;
     annotations?: boolean;
     writeIdempotency?: boolean;
+    newsPaging?: boolean;
+    crm?: boolean;
   };
 }
 
@@ -26,12 +28,15 @@ export interface RadarCapabilityGates {
   delta: boolean;
   annotations: boolean;
   writeIdempotency: boolean;
+  newsPaging: boolean;
+  crm: boolean;
   label?: string;
 }
 
 const NONE: RadarCapabilityGates = {
   known: false, legacy: false, unknown: true,
   lifecycle: false, delta: false, annotations: false, writeIdempotency: false,
+  newsPaging: false, crm: false,
   label: '正在确认平台能力…',
 };
 
@@ -41,6 +46,7 @@ export function radarCapabilityGates(snapshot: RadarCapabilitySnapshotLike | nul
     return {
       known: true, legacy: true, unknown: false,
       lifecycle: false, delta: false, annotations: false, writeIdempotency: false,
+      newsPaging: false, crm: false,
     };
   }
   if (snapshot.state !== 'ready') {
@@ -53,5 +59,7 @@ export function radarCapabilityGates(snapshot: RadarCapabilitySnapshotLike | nul
     delta: enabled.delta === true,
     annotations: enabled.annotations === true,
     writeIdempotency: enabled.writeIdempotency === true,
+    newsPaging: enabled.newsPaging === true,
+    crm: enabled.crm === true,
   };
 }

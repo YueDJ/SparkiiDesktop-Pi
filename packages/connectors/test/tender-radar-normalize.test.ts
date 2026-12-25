@@ -121,17 +121,36 @@ describe('normalizeTimelineItem', () => {
       .toMatchObject({ changes: ['预算 300万→260万'], version: 2 });
   });
 
-  it('keeps human text and rejects rows nobody can render', () => {
+  it('keeps human text and degrades missing/unknown titles to 其他动态', () => {
     expect(normalizeTimelineItem({ ...base, detail: '张工认领了这条商机' })?.detail).toBe('张工认领了这条商机');
-    expect(normalizeTimelineItem({ ...base, kind: 'unknown-kind' }))?.toMatchObject({ kind: 'unknown-kind' });
-    expect(normalizeTimelineItem({ ...base, title: '  ' })).toBeNull();
+    expect(normalizeTimelineItem({ ...base, kind: 'unknown-kind' }))?.toMatchObject({ kind: 'unknown-kind', title: '其他动态' });
+    expect(normalizeTimelineItem({ ...base, title: '  ' })).toMatchObject({ id: 'e1', kind: 'analysis', title: '其他动态' });
+    expect(normalizeTimelineItem({ id: 'u1', kind: 'mystery-kind', title: '未来事件' })).toMatchObject({ id: 'u1', kind: 'mystery-kind', title: '其他动态' });
+    expect(JSON.stringify(normalizeTimelineItem({ id: 'u1', kind: 'mystery-kind', title: '未来事件' }))).not.toContain('未来事件');
     expect(normalizeTimelineItem(null)).toBeNull();
   });
 
   it('normalizes a whole list and tolerates a non-array payload', () => {
     expect(normalizeTimeline([{ ...base }, { ...base, id: 'e2', detail: 'succeeded' }])).toHaveLength(2);
+    expect(normalizeTimeline([{ ...base }, { ...base, title: '重复 id 第二条' }])).toHaveLength(1);
     expect(normalizeTimeline({ items: [] })).toEqual([]);
     expect(normalizeTimeline(null)).toEqual([]);
+  });
+
+  it('gives P2 new kinds fixed title fallbacks without dropping the event', () => {
+    expect(normalizeTimelineItem({ id: 'audit-1', kind: 'stage_changed', occurredAt: '2026-12-25T00:00:00Z' }))
+      .toMatchObject({ id: 'audit-1', kind: 'stage_changed', title: '阶段变更' });
+    expect(normalizeTimelineItem({ id: 'audit-2', kind: 'stage_changed', occurredAt: '2026-12-25T00:00:00Z', payload: { rollback: true } }))
+      .toMatchObject({ id: 'audit-2', title: '阶段回退' });
+    expect(normalizeTimelineItem({ id: 'audit-3', kind: 'opportunity_archived', occurredAt: '2026-12-25T00:00:00Z' }))
+      .toMatchObject({ id: 'audit-3', title: '商机归档' });
+    expect(normalizeTimelineItem({ id: 'audit-4', kind: 'opportunity_unarchived', occurredAt: '2026-12-25T00:00:00Z' }))
+      .toMatchObject({ id: 'audit-4', title: '商机恢复' });
+    expect(normalizeTimelineItem({ id: 'audit-5', kind: 'account_linked', occurredAt: '2026-12-25T00:00:00Z' }))
+      .toMatchObject({ id: 'audit-5', title: '关联客户' });
+    expect(normalizeTimelineItem({ id: 'x', kind: '' })).toBeNull();
+    expect(normalizeTimelineItem({ id: 'y', kind: 'brand-new', occurredAt: '2026-12-25T00:00:00Z' }))
+      .toMatchObject({ id: 'y', kind: 'brand-new', title: '其他动态' });
   });
 });
 

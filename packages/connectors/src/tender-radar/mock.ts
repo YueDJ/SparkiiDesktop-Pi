@@ -5,6 +5,7 @@ import {
   type AnalysisSummary,
   type CurrentUser,
   type Digest,
+  type NewsDetailItem,
   type NewsItem,
   type ProductCard,
   type SharedOpportunityResult,
@@ -279,6 +280,11 @@ export const TENDER_RADAR_DEMO_FIXTURE = Object.freeze({
   news: [
     { id: 'demo-news-001', category: 'demo', title: '演示新闻', summary: '演示摘要', url: 'https://example.invalid/news', publishedAt: timestamp, source: '演示来源' },
   ] satisfies NewsItem[],
+  newsPage: [
+    { id: 'demo-news-101', category: '政策', kind: 'policy', title: '演示政策动态', summary: '演示政策摘要', url: 'https://example.invalid/news/101', publishedAt: timestamp, source: '演示来源', issuer: '演示发布方', channel: 'web', effectiveFrom: '2026-11-01T00:00:00+08:00', effectiveTo: null, revision: 1 },
+    { id: 'demo-news-102', category: '新闻', kind: 'news', title: '演示行业新闻', summary: '演示新闻摘要', url: 'https://example.invalid/news/102', publishedAt: null, source: '演示来源', revision: 2 },
+    { id: 'demo-news-103', category: '新闻', kind: 'news', title: '演示缺省字段新闻', summary: '', url: '', publishedAt: timestamp, source: '演示来源', revision: 3 },
+  ] satisfies NewsDetailItem[],
   sourceHealth: [
     { id: 'demo-source', name: '演示来源', status: 'healthy', lastSuccessAt: timestamp },
   ] satisfies SourceHealth[],
@@ -340,18 +346,76 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
   readonly requests: TenderRadarTransportRequest[] = [];
   private tenantConfig: TenantConfig = structuredClone(this.fixture.tenantConfig);
   private readonly currentUser: CurrentUser;
+  private readonly capabilities?: Record<string, boolean>;
+  private readonly newsParamArray: boolean;
 
-  constructor(options: { admin?: boolean } = {}) {
+  constructor(options: { admin?: boolean; capabilities?: Record<string, boolean>; newsParamArray?: boolean } = {}) {
     this.currentUser = { ...this.fixture.me, roles: options.admin ? ['admin'] : [...this.fixture.me.roles] };
+    this.capabilities = options.capabilities ? { ...options.capabilities } : undefined;
+    this.newsParamArray = options.newsParamArray === true;
+  }
+
+  private newsPageResponse<T>(request: TenderRadarTransportRequest): TenderRadarTransportResponse<T> {
+    const invalid = (message: string): TenderRadarTransportResponse<T> => ({
+      status: 400, headers: { 'content-type': 'application/json' },
+      data: { error: { code: 'VALIDATION_ERROR', message } },
+    }) as unknown as TenderRadarTransportResponse<T>;
+    const query = request.query ?? {};
+    if (this.newsParamArray) return response(this.fixture.news) as TenderRadarTransportResponse<T>;
+    const from = query.from === undefined ? undefined : String(query.from);
+    const to = query.to === undefined ? undefined : String(query.to);
+    const ymd = /^\d{4}-\d{2}-\d{2}$/;
+    const validDate = (value: string): boolean => {
+      const [y, m, d] = value.split('-').map(Number);
+      const dt = new Date(Date.UTC(y!, m! - 1, d!));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d;
+    };
+    for (const value of [from, to]) {
+      if (value === undefined || value.includes('T')) continue;
+      if (!ymd.test(value) || !validDate(value)) return invalid('invalid date format');
+    }
+    if (from && to && ymd.test(from) && ymd.test(to) && from > to) return invalid('from must not be after to');
+    if (query.limit !== undefined) {
+      const raw = query.limit;
+      const limit = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) return invalid('limit must be an integer between 1 and 100');
+    }
+    if (query.kind !== undefined) {
+      const kind = String(query.kind);
+      if (kind !== 'news' && kind !== 'policy') return invalid('kind must be news or policy');
+    }
+    if (query.cursor !== undefined) {
+      const cursor = String(query.cursor);
+      if (!cursor || cursor === 'bad' || cursor === 'invalid' || cursor === '!') return invalid('invalid cursor');
+    }
+    const kind = query.kind === undefined ? undefined : String(query.kind);
+    const items = this.fixture.newsPage.filter((item) => !kind || item.kind === kind);
+    return response({ items, page: { hasMore: false } }) as TenderRadarTransportResponse<T>;
   }
 
   async request<T>(request: TenderRadarTransportRequest): Promise<TenderRadarTransportResponse<T>> {
     this.requests.push(request);
     if (request.signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
     const { path } = request;
-    if (path === '/v1/me') return response(this.currentUser) as TenderRadarTransportResponse<T>;
+    if (path === '/v1/me') {
+      const me = this.capabilities ? { ...this.currentUser, capabilities: this.capabilities } : this.currentUser;
+      return response(me) as TenderRadarTransportResponse<T>;
+    }
     if (path === '/v1/usage') return response(this.fixture.usage) as TenderRadarTransportResponse<T>;
-    if (path === '/v1/news') return response(this.fixture.news) as TenderRadarTransportResponse<T>;
+    if (path === '/v1/news') {
+      const hasParams = Boolean(request.query && Object.keys(request.query).some((key) => request.query?.[key] !== undefined));
+      if (!hasParams) return response(this.fixture.news) as TenderRadarTransportResponse<T>;
+      return this.newsPageResponse<T>(request);
+    }
+    const newsDetailMatch = /^\/v1\/news\/([^/]+)$/.exec(path);
+    if (newsDetailMatch) {
+      let newsId: string;
+      try { newsId = decodeURIComponent(newsDetailMatch[1]!); } catch { return notFound() as TenderRadarTransportResponse<T>; }
+      const found = this.fixture.newsPage.find((item) => item.id === newsId);
+      return found
+        ? response(found) as TenderRadarTransportResponse<T>
+        : ({ status: 404, headers: { 'content-type': 'application/json' }, data: { error: { code: 'NOT_FOUND', message: 'news not found' } } }) as unknown as TenderRadarTransportResponse<T>;
+    }
     if (path === '/v1/digest') return response(this.fixture.digest) as TenderRadarTransportResponse<T>;
     if (path === '/v1/product-cards') return response(this.fixture.productCards) as TenderRadarTransportResponse<T>;
     if (path === '/v1/config/tenant') {
@@ -467,6 +531,6 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
   }
 }
 
-export function createTenderRadarMockTransport(): TenderRadarMockTransport {
-  return new TenderRadarMockTransport();
+export function createTenderRadarMockTransport(options: { admin?: boolean; capabilities?: Record<string, boolean>; newsParamArray?: boolean } = {}): TenderRadarMockTransport {
+  return new TenderRadarMockTransport(options);
 }
