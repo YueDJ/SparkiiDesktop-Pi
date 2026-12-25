@@ -184,6 +184,56 @@ describe('normalizeDocument / normalizeSimilarCases', () => {
     ]);
   });
 
+  it('normalizes §14.3 attachment parse status and failure reasons without rewriting legacy rows', () => {
+    const base = {
+      id: 'T1', title: '标题', kind: 'announcement', buyer: '采购人', region: '广州', category: '直饮水',
+      publishedAt: '2026-12-01', updatedAt: '2026-12-01', version: 1, sources: [], summary: '',
+      hasDetail: true, privacy: 'team', versions: [],
+    };
+    const rows = [
+      ['timeout', 'failed', 0],
+      ['unsupported', 'failed', 0],
+      ['download_failed', 'failed', 0],
+      ['corrupt', 'failed', 3],
+      ['no_text_layer', 'no_text_layer', 5],
+    ] as const;
+    const detail = normalizeTender({
+      ...base,
+      attachments: rows.map(([reason, parseStatus, pageCount], index) => ({
+        id: `a${index}`, name: `${index}.pdf`, contentType: 'application/pdf', parseStatus, parseFailureReason: reason, pageCount,
+      })),
+    });
+    expect(detail.attachments).toEqual(rows.map(([reason, parseStatus, pageCount], index) => ({
+      id: `a${index}`, name: `${index}.pdf`, contentType: 'application/pdf', parseStatus, parseFailureReason: reason, pageCount,
+    })));
+
+    const mixed = normalizeTender({
+      ...base,
+      attachments: [
+        { id: 'legacy', name: '旧.pdf', contentType: 'application/pdf', parseStatus: 'failed' },
+        { id: 'unknown', name: '新.pdf', contentType: 'application/pdf', parseStatus: 'failed', parseFailureReason: 'future_reason', pageCount: 0 },
+        { id: 'blank', name: '空.pdf', contentType: 'application/pdf', parseStatus: 'parsed', parseFailureReason: '', pageCount: -1 },
+        { id: 'future-status', name: '未来.pdf', contentType: 'application/pdf', parseStatus: 'some_new_status' },
+      ],
+    });
+    expect(mixed.attachments[0]).toEqual({ id: 'legacy', name: '旧.pdf', contentType: 'application/pdf', parseStatus: 'failed' });
+    expect(mixed.attachments[0]).not.toHaveProperty('parseFailureReason');
+    expect(mixed.attachments[0]).not.toHaveProperty('pageCount');
+    expect(mixed.attachments[1]?.parseFailureReason).toBeUndefined();
+    expect(mixed.attachments[1]?.pageCount).toBe(0);
+    expect(mixed.attachments[2]?.parseFailureReason).toBeUndefined();
+    expect(mixed.attachments[2]?.pageCount).toBeUndefined();
+    expect(mixed.attachments[3]).toMatchObject({ id: 'future-status', parseStatus: 'some_new_status' });
+  });
+
+  it('keeps attachment timeline payload fields including no_text_layer', () => {
+    const item = normalizeTimelineItem({
+      id: 'attachment-att-3', kind: 'attachment', occurredAt: '2026-12-15T10:00:00+08:00', title: '附件：投标文件.pdf',
+      payload: { attachmentId: 'att-3', name: '投标文件.pdf', parseStatus: 'no_text_layer', pageCount: 5 },
+    });
+    expect(item?.payload).toEqual({ attachmentId: 'att-3', name: '投标文件.pdf', parseStatus: 'no_text_layer', pageCount: 5 });
+  });
+
   it('keeps similar-case award facts when the platform sends them', () => {
     const cases = normalizeSimilarCases([
       { id: 'c1', kind: 'award', title: '同类中标', similarity: 0.8, summary: '', winnerName: '甲公司', winnerMoney: 12_000, awardedAt: '2026-10-01' },

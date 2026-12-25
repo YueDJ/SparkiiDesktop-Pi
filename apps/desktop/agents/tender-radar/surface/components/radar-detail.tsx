@@ -14,7 +14,7 @@ export const ARCHIVE_SLOT_HEIGHT = 78;
 export const DETAIL_ALERT_SLOT_HEIGHT = 92;
 import {
   ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
-  hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
+  hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, parseFailureReasonLabel, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
   LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
   type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
@@ -408,10 +408,14 @@ function ChangeFeed({ entries }: { entries: ChangeEntry[] }) {
       : entry.detail ? <div className="tl-text" data-testid="change-detail">{entry.detail}</div> : null}
   </div>)}</div>;
 }
-function parseStatusLabel(status?: string): string {
+function parseStatusLabel(status?: string, reason?: string): string {
   if (status === 'parsed') return '已解析';
   if (status === 'parsing') return '解析中';
-  if (status === 'failed') return '解析失败';
+  if (status === 'no_text_layer') return '无文字层';
+  if (status === 'failed') {
+    const reasonLabel = parseFailureReasonLabel(reason);
+    return reasonLabel ? `解析失败 · ${reasonLabel}` : '解析失败';
+  }
   // No status at all means the service never told us; do not claim the file is queued.
   return '解析状态未知';
 }
@@ -1006,7 +1010,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
             const local = privateItem;
             // 本地附件保留用户文件名；团队附件按统一规则显示（displayName 优先，否则「附件 N · 页数」）。
             const name = local ? file.name : teamAttachmentLabels[index]!;
-            return <AttachmentRow key={file.id} label={name} name={file.name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined)} kind={previewKindOf(file.name, 'contentType' in file ? file.contentType : file.type)} local={local}
+            return <AttachmentRow key={file.id} label={name} name={file.name} size={file.size} meta={local ? '本地附件' : parseStatusLabel('parseStatus' in file ? file.parseStatus : undefined, 'parseFailureReason' in file ? file.parseFailureReason : undefined)} kind={previewKindOf(file.name, 'contentType' in file ? file.contentType : file.type)} local={local}
               highlight={highlightAttachment === file.id}
               busy={busy || fileBusy}
               reading={fileBusyId === file.id}

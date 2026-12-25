@@ -285,16 +285,30 @@ export interface TenderSource {
   sourceUrl?: string;
 }
 
+export type TenderAttachmentParseStatus =
+  | 'pending' | 'parsing' | 'parsed' | 'failed' | 'no_text_layer';
+
+export type TenderAttachmentParseFailureReason =
+  | 'timeout' | 'unsupported' | 'download_failed' | 'corrupt' | 'no_text_layer';
+
 export interface TenderAttachment {
   id: string;
   name: string;
   contentType: string;
   size?: number;
-  parseStatus: 'pending' | 'parsing' | 'parsed' | 'failed';
-  /** 该附件总页数（平台解析后才有）；附件段头「（M 页）」在没有 chunk 级 pageCount 时读它。 */
+  /** Closed set; `no_text_layer` is a non-failure outcome (scanned PDF without a text layer). */
+  parseStatus: TenderAttachmentParseStatus;
+  /**
+   * Machine reason for failed / no_text_layer rows. Absent for parsed/parsing and legacy
+   * failed rows (never fabricated from `error` text).
+   */
+  parseFailureReason?: TenderAttachmentParseFailureReason;
+  /** 该附件总页数（新服务端恒出现，0 表示未量出/解析前失败）；老数据可能缺席。 */
   pageCount?: number;
   /** 平台识别出的名字（招标文件 / 评分办法），白名单命中才有；识别不出来不给。 */
   displayName?: string;
+  /** 仅 parseStatus="failed" 才给；平台解析诊断原文（最多 200 字），不二次转码。 */
+  error?: string;
 }
 
 export interface TenderAward {
