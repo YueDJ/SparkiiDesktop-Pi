@@ -749,30 +749,38 @@ describe('Tender Radar surface', () => {
   it('persists private attachment bytes locally and uploads them only after sharing', async () => {
     const transport = new TenderRadarMockTransport();
     const { store, files } = memoryStore();
-    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
-    await screen.findByTestId('mock-badge');
-    fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
-    fireEvent.change(screen.getByLabelText('商机名称'), { target: { value: '带附件商机' } });
-    const attachment = new File([new Uint8Array([1, 2, 3])], '13800138000-王主任-需求.txt', { type: 'text/plain' });
-    fireEvent.change(screen.getByLabelText('本地附件'), { target: { files: [attachment] } });
-    fireEvent.click(screen.getByRole('button', { name: '保存并本地评分' }));
-    await screen.findByRole('heading', { name: '带附件商机' }, { timeout: 10_000 });
-    const saved = store.snapshot().manual[0];
-    expect(saved.attachments[0].name).not.toContain('13800138000');
-    expect(saved.attachments[0].name).not.toContain('王主任');
-    expect(saved.attachments[0].storagePath).toContain('personal/attachments/');
-    expect([...files.values()].join('')).toContain(btoa('\u0001\u0002\u0003'));
-    expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(false);
-    fireEvent.click(screen.getByRole('tab', { name: '本地附件' }));
-    expect(await screen.findByRole('button', { name: /下载/ }, { timeout: 10_000 })).toBeTruthy();
-    fireEvent.click(screen.getAllByRole('button', { name: '共享给团队' })[0]);
-    fireEvent.click(await screen.findByRole('button', { name: '确认共享' }, { timeout: 10_000 }));
-    await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(true), { timeout: 10_000 });
-    const upload = transport.requests.find((request) => request.path === '/v1/uploads');
-    expect(new Uint8Array(upload?.bytes ?? [])).toEqual(new Uint8Array([1, 2, 3]));
-    expect(upload?.headers?.['Content-Type']).toBe('text/plain');
-    const opportunity = transport.requests.find((request) => request.path === '/v1/opportunities');
-    expect(JSON.parse(JSON.stringify(opportunity?.json)).uploadIds).toEqual(['demo-upload-001']);
+    // 固定一个末段是「0 开头 12 位数字」的 UUID：旧回退名「附件-<attachmentId>」会被座机脱敏正则误判。
+    const randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-056749417436' as `${string}-${string}-${string}-${string}-${string}`);
+    try {
+      renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
+      await screen.findByTestId('mock-badge');
+      fireEvent.click(screen.getByRole('button', { name: '手动添加商机' }));
+      fireEvent.change(screen.getByLabelText('商机名称'), { target: { value: '带附件商机' } });
+      const attachment = new File([new Uint8Array([1, 2, 3])], '13800138000-王主任-需求.txt', { type: 'text/plain' });
+      fireEvent.change(screen.getByLabelText('本地附件'), { target: { files: [attachment] } });
+      fireEvent.click(screen.getByRole('button', { name: '保存并本地评分' }));
+      await screen.findByRole('heading', { name: '带附件商机' }, { timeout: 10_000 });
+      const saved = store.snapshot().manual[0];
+      expect(saved.attachments[0].name).not.toContain('13800138000');
+      expect(saved.attachments[0].name).not.toContain('王主任');
+      expect(saved.attachments[0].name).toMatch(/^附件-.*\.txt$/);
+      expect(/\d/.test(saved.attachments[0].name)).toBe(false);
+      expect(saved.attachments[0].storagePath).toContain('personal/attachments/');
+      expect([...files.values()].join('')).toContain(btoa('\u0001\u0002\u0003'));
+      expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(false);
+      fireEvent.click(screen.getByRole('tab', { name: '本地附件' }));
+      expect(await screen.findByRole('button', { name: /下载/ }, { timeout: 10_000 })).toBeTruthy();
+      fireEvent.click(screen.getAllByRole('button', { name: '共享给团队' })[0]);
+      fireEvent.click(await screen.findByRole('button', { name: '确认共享' }, { timeout: 10_000 }));
+      await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/uploads')).toBe(true), { timeout: 10_000 });
+      const upload = transport.requests.find((request) => request.path === '/v1/uploads');
+      expect(new Uint8Array(upload?.bytes ?? [])).toEqual(new Uint8Array([1, 2, 3]));
+      expect(upload?.headers?.['Content-Type']).toBe('text/plain');
+      const opportunity = transport.requests.find((request) => request.path === '/v1/opportunities');
+      expect(JSON.parse(JSON.stringify(opportunity?.json)).uploadIds).toEqual(['demo-upload-001']);
+    } finally {
+      randomUUID.mockRestore();
+    }
   }, 30_000);
   it('pages through team tenders and stops when the server says there is no more', async () => {
     const transport = new TenderRadarMockTransport();

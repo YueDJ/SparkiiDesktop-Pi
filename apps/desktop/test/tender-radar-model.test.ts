@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TenderRadarClient, TenderRadarMockTransport, type Tender } from '../../../packages/connectors/src/tender-radar/index.js';
-import { buildViewSnapshot, formatWhen, safeFilename, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { attachmentName, buildViewSnapshot, containsContactData, formatWhen, openableInPlace, safeFilename, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
 import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
@@ -155,8 +155,24 @@ describe('connector fail-closed behavior', () => {
     expect(() => client.uploadAttachment({ filename: '13800138000-王主任.pdf', contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
       .toThrow('附件文件名无效');
     expect(transport.requests).toHaveLength(0);
+    // 旧回退名「附件-<attachmentId>」会把 UUID 里的 0 开头长数字串当座机号，被上传校验拒绝。
+    const attachmentId = 'file-056749417436-4a0a-9594-07935261638a';
+    const legacyFallback = `附件-${attachmentId}`;
+    expect(containsContactData(legacyFallback)).toBe(true);
+    expect(() => client.uploadAttachment({ filename: legacyFallback, contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
+      .toThrow('附件文件名无效');
+    const fallback = attachmentName('13800138000-王主任-需求.pdf', attachmentId);
+    expect(fallback).not.toBe(legacyFallback);
+    expect(fallback.endsWith('.pdf')).toBe(true);
+    expect(/\d/.test(fallback)).toBe(false);
+    expect(openableInPlace(fallback)).toBe(true);
+    expect(safeFilename(fallback)).toBe(fallback);
+    expect(containsContactData(fallback)).toBe(false);
+    await expect(client.uploadAttachment({ filename: fallback, contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
+      .resolves.toMatchObject({ uploadId: 'demo-upload-001' });
     await expect(client.uploadAttachment({ filename: 'neutral.bin', contentType: 'application/pdf', bytes: new Uint8Array([1]) }))
       .resolves.toMatchObject({ uploadId: 'demo-upload-001' });
+    expect(transport.requests.filter((request) => request.path === '/v1/uploads')).toHaveLength(2);
   });
   it('never falls back to mock after a live configuration failure', async () => {
     const request = vi.fn(async () => ({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'offline' } }));

@@ -41,7 +41,7 @@ import {
 } from './attachment-cache.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities,
+  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, attachmentName, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities,
   isPrivate, localExport, NEWS_PAGE_LIMIT, newsTickerState, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, unreadCount, usageForbidden,
   writeConfirmCopy,
   type AnnotationDraft, type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
@@ -168,9 +168,6 @@ function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<s
 }
 function sparkii(): SparkiiApi { return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi; }
 function id(prefix: string): string { return `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`; }
-function attachmentName(name: string, attachmentId: string): string {
-  return containsContactData(name) || /(?:\+?86[-\s]?)?1[3-9]\d{9}/.test(name) ? `附件-${attachmentId}` : name;
-}
 /** One save path for exports and attachments: sanitized name, no silent Chromium failures. */
 function saveBytes(name: string, bytes: Uint8Array, type = 'application/octet-stream'): void {
   const blob = new Blob([bytes.slice().buffer], { type });
