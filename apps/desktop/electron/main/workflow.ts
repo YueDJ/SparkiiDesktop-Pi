@@ -14,7 +14,7 @@ import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
-import { PLATFORM_PROVIDER_ID } from './platform-llm.js';
+import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -278,7 +278,9 @@ export async function selectModel(
   const settings = await loadSettings(rt.dataDir);
   assertBinding?.();
   const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
-  if (!platformTarget && rt.platformLlm?.blocksLocalFallback?.()) return null;
+  if (!platformTarget && rt.platformLlm?.blocksLocalFallback?.()) {
+    throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
+  }
   const chosen = override ?? rt.chatSessions?.get?.(sessionId)?.model ?? null;
   let provider: string;
   let modelId: string;
@@ -295,7 +297,7 @@ export async function selectModel(
       modelId = chosen;
     }
   } else {
-    const target = resolveModelTarget(settings, task);
+    const target = resolveModelTarget(settings, task, null, rt.platformLlm?.blocksLocalFallback?.() ?? false);
     if (!target) return null;
     provider = target.provider;
     modelId = target.modelId;
@@ -615,6 +617,7 @@ export async function runWorkflow(
   const settings = await loadSettings(rt.dataDir);
   const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
   const target = resolveSessionModel(settings, sessionModel ? { model: sessionModel } : null, platformTarget, rt.platformLlm?.blocksLocalFallback?.() ?? false);
+  if (!target && rt.platformLlm?.blocksLocalFallback?.()) throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
   if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
   const thinkingLevel = sessionThinking ?? resolveThinkingLevel(settings, { thinkingLevel: sessionThinking }, target);
   const tempKey = `new:${randomUUID()}`;

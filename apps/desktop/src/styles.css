@@ -667,7 +667,8 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
   left: 50%;
   bottom: 34px;
   transform: translateX(-50%);
-  z-index: 900;
+  /* 低于 shared feedback modal backdrop（60），D 弹窗打开时状态条不会浮在遮罩上 */
+  z-index: 50;
   display: flex;
   align-items: center;
   gap: 10px;

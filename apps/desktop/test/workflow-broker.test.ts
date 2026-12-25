@@ -1747,3 +1747,16 @@ describe('P0b broker state transport', () => {
     await expect(pending3).resolves.toMatchObject({ proposalId: 'p3', status: 'denied', cancelReason: 'task-revoked' });
   });
 });
+
+it('local_fallback=off blocks runWorkflow before allocating local provider/slot', async () => {
+  const { rt, getWindow, profileId } = makeHarness({ steps: [], timeoutMs: 1000 });
+  rt.platformLlm = {
+    activeModelTarget: () => null,
+    blocksLocalFallback: () => true,
+  };
+  const acquire = vi.spyOn(rt.pool, 'acquire');
+  const broker = createBroker(rt, getWindow);
+  await expect(runWf(rt, getWindow, { documents: [] }, broker, profileId))
+    .rejects.toThrow('管理员已关闭本地模型后备，请稍后重试或联系管理员');
+  expect(acquire).not.toHaveBeenCalled();
+});

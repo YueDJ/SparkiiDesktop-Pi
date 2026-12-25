@@ -808,6 +808,7 @@ export function SettingsView(props: SettingsViewProps) {
                 onChange={(next) => patchLlm({ defaultThinkingLevel: next })}
               />
             </SettingsRow>
+            {!localFallbackOff && (
             <SettingsRow label="任务路由" description="未指定的任务跟随默认模型。">
               <div className="settings-routes">
                 {ROUTE_TASKS.map(({ key, label }) => (
@@ -828,6 +829,7 @@ export function SettingsView(props: SettingsViewProps) {
                 ))}
               </div>
             </SettingsRow>
+            )}
           </SettingsSection>
 
           {showLocalControls && (

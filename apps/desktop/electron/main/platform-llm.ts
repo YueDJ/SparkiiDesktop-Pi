@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { LocalPlatformGatewayProxy } from './platform-gateway-proxy.js';
+import { PLATFORM_PROVIDER_ID } from './provider-catalog.js';
 import type {
   PlatformLlmCapability,
   PlatformLlmErrorView,
@@ -23,9 +24,10 @@ import type {
   PlatformStatusView,
 } from '../preload/api-types.js';
 
+export { PLATFORM_PROVIDER_ID };
 export const PLATFORM_LLM_KEY = 'platform.llmKey';
 export const PLATFORM_LLM_KEY_OWNER = 'platform.llmKeyOwner';
-export const PLATFORM_PROVIDER_ID = 'sparkii-gateway';
+export const LOCAL_FALLBACK_DISABLED_MESSAGE = '管理员已关闭本地模型后备，请稍后重试或联系管理员';
 
 const CAPABILITY_SET = new Set<PlatformLlmCapability>([
   'chat', 'toolCall', 'reasoning', 'thinking', 'vision', 'longContext',
@@ -70,6 +72,8 @@ export interface PlatformLlmOptions {
   now?: () => number;
   scheduler?: PlatformLlmScheduler;
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
+  /** 领取到平台 Key 时立即登记到隐私脱敏（logger/audit/error/chat-store）。 */
+  onSecret?: (secret: string) => void;
   onChange?: (view: PlatformLlmView) => void;
   requestTimeoutMs?: number;
   pingTimeoutMs?: number;
@@ -236,6 +240,15 @@ export class PlatformLlmController {
     });
   }
 
+  /** index 在 `platform.init()` 读取 keyring 票之后再调用：无票/未登录时清掉上次进程残留的旧 Key。 */
+  async syncInitialState(): Promise<void> {
+    const status = this.options.platform.status();
+    if (!this.options.platform.platformSessionExists()
+      || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked') {
+      await this.deleteStoredKey();
+    }
+  }
+
   close(): void {
     this.disposed = true;
     this.unsubscribe?.();
@@ -248,10 +261,20 @@ export class PlatformLlmController {
   }
 
   /** 账号切换/登出/失效时由 runtime 显式调用（也由 platform-status 订阅兜底）。 */
-  async onAccountChanged(previousAccountKey?: string, nextAccountKey?: string): Promise<void> {
-    if (previousAccountKey && previousAccountKey !== nextAccountKey) {
-      await this.clearForLogout();
+  async onAccountChanged(
+    changeOrPrevious?: { reason?: string; previousAccountKey?: string; nextAccountKey?: string } | string,
+    nextAccountKey?: string,
+  ): Promise<void> {
+    if (changeOrPrevious && typeof changeOrPrevious === 'object') {
+      const reason = changeOrPrevious.reason;
+      if (reason === 'logout' || reason === 'auth_failure'
+        || changeOrPrevious.previousAccountKey !== changeOrPrevious.nextAccountKey) {
+        await this.clearForLogout();
+      }
+      return;
     }
+    // 旧两参数形式：任何代际变化都清理。
+    if (changeOrPrevious !== nextAccountKey) await this.clearForLogout();
   }
 
   async clearForLogout(): Promise<void> {
@@ -260,9 +283,8 @@ export class PlatformLlmController {
     this.cancelRefreshTimer();
     this.refreshPromise = null;
     this.reloadPromise = null;
-    const proxy = this.proxy;
-    this.proxy = null;
-    void proxy?.close().catch(() => undefined);
+    // 不关闭 loopback proxy listener：401 session_revoked 等响应需要先写回客户端，
+    // 且 listener 本身不持有凭据（gatewayCredential 在非 A 时返回 null）。
     await this.deleteStoredKey();
     this.key = null;
     this.config = null;
@@ -309,22 +331,27 @@ export class PlatformLlmController {
   }
 
   /**
-   * 模型调用目标：A 态走平台网关；D/unavailable 且已有平台模型配置时仍指向平台代理
-   * （请求会如实失败，绝不自动切到本地）；用户手动选本地（localMode）或 C 态才走本地。
+   * 模型调用目标：A 态走平台网关；D 且未显式选本地时仍指向平台代理
+   * （请求会如实失败，绝不自动切到本地）；unavailable 不阻断本地（老服务端兼容），
+   * 用户手动选本地（localMode）或 C 态才走本地。
    */
   activeModelTarget(): { provider: string; modelId: string } | null {
     if (this.localMode) return null;
     const model = this.config?.model;
     if (!model) return null;
-    if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
+    if (this.state !== 'A' && this.state !== 'D') return null;
     if (this.owner && this.currentOwnerKey() && this.owner !== this.currentOwnerKey()) return null;
     return { provider: PLATFORM_PROVIDER_ID, modelId: model };
   }
 
-  /** 已登录平台态（含 B/D/unavailable）不允许模型解析自动回落到本地；只有 C 或用户手动 selection 才可本地。 */
+  /**
+   * 只有 B/D + `local_fallback=off` 阻断本地模型解析；A 态由平台目标覆盖，
+   * unavailable 不阻断本地（老服务端/`/client/llm` 短暂不可用时本地流程照常）。
+   */
   blocksLocalFallback(): boolean {
     if (this.localMode) return false;
-    return this.state === 'A' || this.state === 'B' || this.state === 'D' || this.state === 'unavailable';
+    if (this.state === 'B' || this.state === 'D') return this.localFallback() === 'off';
+    return false;
   }
 
   modelConfig(): {
@@ -360,11 +387,28 @@ export class PlatformLlmController {
   // ── 状态切换 ────────────────────────────────────────────────────────────
 
   private setUnavailable(code: string, message: string): void {
+    if (this.localMode) {
+      // D + 用户手动本地模式：刷新失败不得改变 D/localMode，也不停止恢复探活。
+      this.error = { code, message };
+      if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
+      this.emit();
+      return;
+    }
     this.state = 'unavailable';
     this.error = { code, message };
     this.localMode = false;
     this.cancelProbeTimer();
     this.emit();
+  }
+
+  private applyRefreshFailure(code: string, message: string): void {
+    if (this.state === 'D' || this.localMode) {
+      // 断连/本地模式下刷新失败只保留状态，恢复探活继续跑。
+      this.error = { code, message };
+      if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
+      return;
+    }
+    this.setUnavailable(code, message);
   }
 
   private setB(): void {
@@ -386,28 +430,28 @@ export class PlatformLlmController {
     this.disconnectId += 1;
     this.pingFailures = 0;
     this.pingSuccesses = 0;
+    // D 态暂停 5 分钟配置刷新，只做 30s 恢复探活。
+    this.cancelRefreshTimer();
     this.armProbe(this.recoveryIntervalMs);
     this.options.log?.('warn', 'platform_llm_disconnected', { disconnectId: this.disconnectId });
     this.emit();
   }
 
-  private recoverFromDisconnect(manual = false): void {
+  /**
+   * ping 达标后重新校验平台配置（bootstrap + `/client/llm`）再恢复；
+   * 失败保持 D/localMode，不清票、不登出。
+   */
+  private async recoverFromDisconnect(manual = false): Promise<void> {
     if (this.state !== 'D' && !this.localMode) return;
-    const hasConfig = Boolean(this.config);
-    this.localMode = false;
-    this.pingFailures = 0;
-    this.pingSuccesses = 0;
-    this.error = undefined;
-    if (hasConfig) {
-      this.state = 'A';
-    } else {
-      this.state = 'B';
+    const result = await this.options.platform.bootstrap();
+    if (result === 'auth' || result === 'no-session') {
+      await this.clearForLogout();
+      return;
     }
-    this.recoverySeq += 1;
-    if (this.state === 'A') this.armProbe(this.healthIntervalMs);
-    else this.cancelProbeTimer();
-    this.options.log?.('info', 'platform_llm_recovered', { manual, state: this.state });
-    this.emit();
+    const view = await this.refreshFromPlatform('manual', { allowWhileDisconnected: true });
+    if (view.state === 'A') {
+      this.options.log?.('info', 'platform_llm_recovered', { manual, state: view.state });
+    }
   }
 
   // ── 登出 / 账号代际 ─────────────────────────────────────────────────────
@@ -428,9 +472,19 @@ export class PlatformLlmController {
     try { await this.options.secrets.delete(PLATFORM_LLM_KEY_OWNER); } catch { /* best effort */ }
   }
 
+  private registerSecret(key: string): void {
+    if (!key) return;
+    try { this.options.onSecret?.(key); } catch (error) {
+      this.options.log?.('warn', 'platform_llm_secret_register_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async storeKey(key: string, owner: string): Promise<void> {
     this.key = key;
     this.owner = owner;
+    this.registerSecret(key);
     try {
       await this.options.secrets.set(PLATFORM_LLM_KEY, key);
       await this.options.secrets.set(PLATFORM_LLM_KEY_OWNER, owner);
@@ -452,6 +506,7 @@ export class PlatformLlmController {
         await this.deleteStoredKey();
         return null;
       }
+      this.registerSecret(storedKey);
       return storedKey;
     } catch {
       return null;
@@ -477,15 +532,17 @@ export class PlatformLlmController {
     this.lastPlatformSnapshot = snapshot;
     if (!this.options.platform.platformSessionExists()
       || status.state === 'loggedOut' || status.state === 'expired' || status.state === 'revoked') {
-      if (this.state !== 'C' || this.config || this.key) await this.clearForLogout();
+      // 无条件清理：即使内存中尚未加载过 key/config（新进程窗口），keyring 旧 Key/owner 也必须删。
+      await this.clearForLogout();
       return;
     }
     if (status.state === 'live' && status.managed) {
-      this.armRefreshTimer();
       const owner = this.currentOwnerKey();
       if (this.owner && owner && this.owner !== owner) {
         await this.clearForLogout();
       }
+      if (this.state === 'D' || this.localMode) return;
+      this.armRefreshTimer();
       await this.refreshFromPlatform('session');
     }
   }
@@ -495,6 +552,7 @@ export class PlatformLlmController {
   private armRefreshTimer(): void {
     if (this.disposed || this.refreshTimer) return;
     if (!this.options.platform.platformSessionExists()) return;
+    if (this.state === 'D' || this.localMode) return;
     this.refreshTimer = this.scheduler.setTimeout(() => {
       this.refreshTimer = null;
       void this.maintenanceTick();
@@ -513,6 +571,8 @@ export class PlatformLlmController {
       await this.clearForLogout();
       return;
     }
+    // D / 用户手动本地模式下暂停 5 分钟配置刷新，只做 30s 恢复探活。
+    if (this.state === 'D' || this.localMode) return;
     if (this.maintenancePromise) return this.maintenancePromise;
     this.maintenancePromise = (async () => {
       try {
@@ -521,15 +581,17 @@ export class PlatformLlmController {
           await this.clearForLogout();
           return;
         }
+        if (this.state === 'D' || this.localMode) return;
         await this.refreshFromPlatform('periodic');
       } catch (error) {
         this.options.log?.('warn', 'platform_llm_maintenance_failed', {
           error: error instanceof Error ? error.message : String(error),
         });
-        if (this.options.platform.platformSessionExists()) this.armRefreshTimer();
       } finally {
         this.maintenancePromise = null;
-        if (this.options.platform.platformSessionExists() && this.state !== 'C') this.armRefreshTimer();
+        if (this.options.platform.platformSessionExists() && this.state !== 'C' && this.state !== 'D' && !this.localMode) {
+          this.armRefreshTimer();
+        }
       }
     })();
     await this.maintenancePromise;
@@ -575,13 +637,20 @@ export class PlatformLlmController {
     }
   }
 
-  async refreshFromPlatform(source: 'session' | 'manual' | 'periodic' | 'reload' = 'manual'): Promise<PlatformLlmView> {
+  async refreshFromPlatform(
+    source: 'session' | 'manual' | 'periodic' | 'reload' = 'manual',
+    opts: { allowWhileDisconnected?: boolean } = {},
+  ): Promise<PlatformLlmView> {
     if (this.disposed) return this.view();
     if (!this.options.platform.platformSessionExists()) {
       await this.clearForLogout();
       return this.view();
     }
-    if (this.refreshPromise && source !== 'reload') return this.refreshPromise;
+    // D/localMode 下只允许显式恢复流程重拉配置；例行刷新不得把 D/localMode 改掉。
+    if (!opts.allowWhileDisconnected && (this.localMode || this.state === 'D') && source !== 'reload') {
+      return this.view();
+    }
+    if (this.refreshPromise && source !== 'reload' && !opts.allowWhileDisconnected) return this.refreshPromise;
     const generation = this.opGeneration;
     const task = (async () => {
       const platform = this.options.platform;
@@ -595,7 +664,7 @@ export class PlatformLlmController {
       const base = status.baseUrl?.trim().replace(/\/+$/, '');
       const ticket = platform.ticket();
       if (!base || !ticket) {
-        if (generation === this.opGeneration) this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        if (generation === this.opGeneration) this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试');
         return this.view();
       }
       const outcome = await this.sendPlatform(`${base}/api/v1/client/llm`, {
@@ -605,7 +674,7 @@ export class PlatformLlmController {
       });
       if (generation !== this.opGeneration) return this.view();
       if (outcome.kind !== 'ok') {
-        this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试');
         return this.view();
       }
       const envelope = obj(outcome.json);
@@ -638,7 +707,7 @@ export class PlatformLlmController {
         return this.view();
       }
       if (code !== 0) {
-        this.setUnavailable(
+        this.applyRefreshFailure(
           Number.isFinite(code) && code !== 0 ? `platform_code_${code}` : 'config_unavailable',
           '配置暂不可用，重试',
         );
@@ -649,17 +718,22 @@ export class PlatformLlmController {
         this.setB();
         return this.view();
       }
+      // 契约 P1：mode 必须是 gateway；旧 direct/未知 mode 不得静默当 A。
+      if (parsed.mode !== undefined && parsed.mode !== 'gateway') {
+        this.applyRefreshFailure('unsupported_mode', '配置暂不可用，重试');
+        return this.view();
+      }
       if (parsed.wire !== 'openai-completions') {
-        this.setUnavailable('unsupported_wire', '配置暂不可用，重试');
+        this.applyRefreshFailure('unsupported_wire', '配置暂不可用，重试');
         return this.view();
       }
       if (parsed.tokenSource === 'api_key' && !parsed.key) {
-        this.setUnavailable('invalid_llm_config', '配置暂不可用，重试');
+        this.applyRefreshFailure('invalid_llm_config', '配置暂不可用，重试');
         return this.view();
       }
       const owner = this.currentOwnerKey();
       if (!owner) {
-        this.setUnavailable('config_unavailable', '配置暂不可用，重试');
+        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试');
         return this.view();
       }
       if (parsed.tokenSource === 'api_key' && parsed.key) {
@@ -687,12 +761,8 @@ export class PlatformLlmController {
       this.localMode = false;
       this.pingFailures = 0;
       this.pingSuccesses = 0;
-      if (wasDisconnected) {
-        this.recoverySeq += 1;
-        this.emit();
-      } else {
-        this.emit();
-      }
+      if (wasDisconnected) this.recoverySeq += 1;
+      this.emit();
       this.armProbe(this.healthIntervalMs);
       this.armRefreshTimer();
       this.options.log?.('info', 'platform_llm_config_loaded', {
@@ -733,7 +803,10 @@ export class PlatformLlmController {
     capabilitiesDeclared: boolean;
     tokenSource: PlatformLlmTokenSource;
   } | null> {
-    if (!this.isActive() || !this.config) return null;
+    // A/D/unavailable 且非 localMode 都保留 loopback provider：D/unavailable 下请求由 proxy 回 503，
+    // 而不是把 provider 从 models.json 删掉导致 Pi 报 unknown model。
+    if (!this.config || this.localMode) return null;
+    if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
     if (!this.proxy) {
       this.proxy = new LocalPlatformGatewayProxy({
         authToken: this.proxyTokenValue,
@@ -795,9 +868,19 @@ export class PlatformLlmController {
     if (this.reloadPromise) return this.reloadPromise;
     const task = (async () => {
       const generation = this.opGeneration;
+      const beforeState = this.state;
+      const beforeError = this.error;
       const before = this.key;
       await this.refreshFromPlatform('reload');
       if (generation !== this.opGeneration) return null;
+      // 401 invalid_api_key 的刷新遇到网络/5xx：保持 A，不因重领失败自动切本地/判 D。
+      if (beforeState === 'A' && this.state === 'unavailable'
+        && (this.error?.code === 'config_unavailable' || this.error?.code?.startsWith('platform_code_'))) {
+        this.state = 'A';
+        this.error = beforeError;
+        this.emit();
+        return null;
+      }
       if (this.state !== 'A' || !this.config) return null;
       const cred = await this.gatewayCredential();
       if (!cred) return null;
@@ -896,7 +979,7 @@ export class PlatformLlmController {
         if (alive) {
           this.pingSuccesses += 1;
           if (this.pingSuccesses >= 2) {
-            this.recoverFromDisconnect();
+            await this.recoverFromDisconnect();
             return true;
           }
           this.armProbe(this.recoveryIntervalMs);
@@ -928,10 +1011,14 @@ export class PlatformLlmController {
       this.pingFailures = 0;
       this.pingSuccesses = 0;
       const alive = await this.probeNow();
-      if (alive && this.state === 'D') {
-        this.recoverFromDisconnect(true);
+      if (!alive) return { ok: false };
+      // §13.2：用户点重试也要重拉 bootstrap + `/client/llm`，不能只靠旧缓存回 A。
+      if ((this.state as PlatformLlmState) === 'D' || this.localMode) {
+        this.pingSuccesses = 0;
+        await this.recoverFromDisconnect(true);
       }
-      return { ok: alive };
+      const after = this.view();
+      return { ok: after.state === 'A' || after.state === 'B' };
     }
     const result = await this.options.platform.bootstrap();
     if (result === 'auth' || result === 'no-session') {
@@ -947,7 +1034,10 @@ export class PlatformLlmController {
     if (this.localFallback() === 'off') return { ok: false };
     if (!this.options.platform.platformSessionExists()) return { ok: false };
     if (this.state === 'C') return { ok: false };
+    // B(on) 本来就允许直接使用本地配置，无需特别 localMode；D 需手动选本地以避免自动切本地。
+    if (this.state === 'B') return { ok: true };
     this.localMode = true;
+    this.cancelRefreshTimer();
     this.emit();
     if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
     return { ok: true };

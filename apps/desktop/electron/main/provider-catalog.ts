@@ -28,18 +28,29 @@ export type ProviderKind = "builtin" | "custom";
  * （`main` 上原本没有任何保留名机制）。保存自定义服务商时拒绝这两个 id。
  */
 export const RESERVED_KNOWLEDGE_PROVIDER_IDS: readonly string[] = ["sparkiirag", "sparkiionto"];
+/** 平台托管模型在 Pi models.json 中的 provider id（保留名，不得由用户自定义 provider 占用）。 */
+export const PLATFORM_PROVIDER_ID = 'sparkii-gateway';
+export const RESERVED_PROVIDER_IDS: readonly string[] = [
+  ...RESERVED_KNOWLEDGE_PROVIDER_IDS,
+  PLATFORM_PROVIDER_ID,
+];
 
 export function isReservedKnowledgeProviderId(id: unknown): boolean {
   const text = String(id ?? "").trim();
   return RESERVED_KNOWLEDGE_PROVIDER_IDS.some((reserved) => text === reserved || text === `apiKey:${reserved}`);
 }
 
-/** 返回第一个与知识后端凭据命名冲突的服务商 id（没有则返回 null）。 */
+export function isReservedProviderId(id: unknown): boolean {
+  const text = String(id ?? "").trim();
+  return isReservedKnowledgeProviderId(text) || text === PLATFORM_PROVIDER_ID;
+}
+
+/** 返回第一个与知识后端凭据 / 平台 provider 命名冲突的服务商 id（没有则返回 null）。 */
 export function findReservedProviderConflict(providers: unknown): string | null {
   if (!Array.isArray(providers)) return null;
   for (const item of providers) {
     const id = (item ?? {}) as { id?: unknown };
-    if (isReservedKnowledgeProviderId(id.id)) return String(id.id);
+    if (isReservedProviderId(id.id)) return String(id.id);
   }
   return null;
 }

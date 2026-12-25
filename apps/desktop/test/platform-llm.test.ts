@@ -65,7 +65,7 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function makePlatform(initial: Partial<PlatformStatusView> = {}) {
+function makePlatform(initial: Partial<PlatformStatusView> = {}, initialTicket: string | null = 'spk_test_ticket') {
   const status: PlatformStatusView = {
     state: 'probing',
     baseUrl: 'https://rag.corp.com',
@@ -79,7 +79,7 @@ function makePlatform(initial: Partial<PlatformStatusView> = {}) {
     localFallback: 'on',
     ...initial,
   };
-  let ticket: string | null = 'spk_test_ticket';
+  let ticket: string | null = initialTicket;
   let owner = 'https://rag.corp.com|u-1';
   let bootstrapResult: 'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session' = 'ok';
   const listeners = new Set<(s: PlatformStatusView) => void>();
@@ -158,13 +158,15 @@ function makeLlmFetch(opts: {
 
 function makeHarness(opts: {
   platformStatus?: Partial<PlatformStatusView>;
+  initialTicket?: string | null;
+  onSecret?: (secret: string) => void;
   llm?: (call: number) => Response | Promise<Response>;
   ping?: () => Response | Promise<Response>;
   gateway?: (input: string, init: RequestInit) => Response | Promise<Response>;
   llmData?: Record<string, unknown>;
   secrets?: MemorySecrets;
 } = {}) {
-  const fakePlatform = makePlatform(opts.platformStatus);
+  const fakePlatform = makePlatform(opts.platformStatus, opts.initialTicket);
   const secrets = opts.secrets ?? new MemorySecrets();
   const scheduler = new FakeScheduler();
   const views: PlatformLlmView[] = [];
@@ -175,6 +177,7 @@ function makeHarness(opts: {
     clientVersion: '1.2.3',
     fetchImpl: fakeFetch.fetchImpl,
     scheduler,
+    ...(opts.onSecret ? { onSecret: opts.onSecret } : {}),
     onChange: (view) => views.push(view),
     requestTimeoutMs: 100,
     pingTimeoutMs: 50,
@@ -444,7 +447,8 @@ describe('platform llm state machine A/B/C/D', () => {
     expect(h.controller.view().state).toBe('D');
     // 不自动切本地：D 态未选择本地前仍指向平台模型（新请求会失败而不是悄悄走本地）
     expect(h.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
-    expect(h.controller.blocksLocalFallback()).toBe(true);
+    // D + local_fallback=on 由平台目标覆盖（不自动切本地），不靠 blocks 标志。
+    expect(h.controller.blocksLocalFallback()).toBe(false);
     const ok = await h.controller.useLocalModel();
     expect(ok.ok).toBe(true);
     expect(h.controller.view().localMode).toBe(true);
@@ -619,6 +623,26 @@ describe('gateway proxy and 401 reload-once semantics', () => {
     expect(h.controller.view().localMode).toBe(false);
   });
 
+  it('401 invalid_api_key reload network failure keeps A and does not switch local', async () => {
+    const h = makeHarness({
+      llm: (call) => call === 1 ? json({ code: 0, data: LLM_DATA }) : json({ code: 500, message: 'down' }, 500),
+      gateway: () => json({ error: { message: 'bad key', type: 'authentication_error', code: 'invalid_api_key' } }, 401),
+    });
+    await activate(h);
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(401);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.controller.activeModelTarget()).not.toBeNull();
+    expect(h.getTicket()).toBe('spk_test_ticket');
+  });
+
   it('401 invalid_api_key persists: reload called once total, error surfaced, no D/logout/local', async () => {
     const h = makeHarness({
       gateway: () => json({ error: { message: 'bad key', type: 'authentication_error', code: 'invalid_api_key' } }, 401),
@@ -700,5 +724,303 @@ describe('gateway proxy and 401 reload-once semantics', () => {
       rest += new TextDecoder().decode(value);
     }
     expect(rest).toContain('[DONE]');
+  });
+});
+
+describe('review BLOCK fixes', () => {
+  it('B1: D + localMode maintenance refresh failure keeps D/localMode and 30s recovery still reaches A+toast', async () => {
+    let alive = false;
+    let failLlm = false;
+    const h = makeHarness({
+      llm: () => failLlm ? json({ code: 500, message: 'boom' }, 500) : json({ code: 0, data: LLM_DATA }),
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+    });
+    await activate(h);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    expect((await h.controller.useLocalModel()).ok).toBe(true);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().localMode).toBe(true);
+    const llmCallsBefore = h.fetch.llmCalls;
+    failLlm = true;
+    // 5 分钟维护定时器不在 D/localMode 下刷新配置
+    await h.controller.maintenanceTick();
+    expect(h.fetch.llmCalls).toBe(llmCallsBefore);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.scheduler.delays()).toContain(30_000);
+    // 即便有一次刷新（如恢复路径）失败，也必须保持 D/localMode 与 30s 恢复探活
+    await h.controller.refreshFromPlatform('manual', { allowWhileDisconnected: true });
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.scheduler.delays()).toContain(30_000);
+    // 恢复探活连续 2 次成功 -> 重拉配置并回 A + toast
+    alive = true;
+    failLlm = false;
+    const beforeBootstrap = h.calls.bootstrap;
+    const beforeLlm = h.fetch.llmCalls;
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('D');
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.controller.view().recoverySeq).toBe(1);
+    expect(h.calls.bootstrap).toBeGreaterThan(beforeBootstrap);
+    expect(h.fetch.llmCalls).toBeGreaterThan(beforeLlm);
+  });
+
+  it('B3: D/unavailable keeps loopback provider; proxy returns 503 platform_unavailable, localMode removes provider', async () => {
+    let alive = false;
+    const h = makeHarness({
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+    });
+    await activate(h);
+    expect(await h.controller.proxyProvider()).not.toBeNull();
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    const providerD = await h.controller.proxyProvider();
+    expect(providerD).not.toBeNull();
+    expect(providerD?.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/llm\/v1$/);
+    expect(await h.controller.gatewayCredential()).toBeNull();
+    // 经 proxy 调用返回 503（不是 unknown model）
+    const handler = createGatewayProxyHandler({
+      authToken: 'local-token',
+      credential: async () => null,
+      onInvalidApiKey: async () => null,
+      onSessionInvalid: async (code) => h.controller.onGatewaySessionInvalid(code),
+      onModelNotConfigured: () => h.controller.onGatewayModelNotConfigured(),
+      fetchImpl: h.fetch.fetchImpl,
+    });
+    const res503 = await handler({
+      method: 'POST', url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(res503.status).toBe(503);
+    expect(String(res503.body)).toContain('platform_unavailable');
+    // unavailable（已有 config）仍保留 provider
+    await h.controller.refreshFromPlatform('manual', { allowWhileDisconnected: true });
+    let failLlm = false;
+    const h2 = makeHarness({ llm: () => failLlm ? json({ code: 500, message: 'down' }, 500) : json({ code: 0, data: LLM_DATA }) });
+    await activate(h2);
+    failLlm = true;
+    await h2.controller.refreshFromPlatform('manual');
+    expect(h2.controller.view().state).toBe('unavailable');
+    expect(await h2.controller.proxyProvider()).not.toBeNull();
+    // 用户显式本地模式移除平台 provider
+    await h.controller.useLocalModel();
+    expect(await h.controller.proxyProvider()).toBeNull();
+  });
+
+  it('B4: blocksLocalFallback only for B/D with local_fallback=off; unavailable/B(on) allow local', async () => {
+    const on = makeHarness();
+    await activate(on);
+    expect(on.controller.blocksLocalFallback()).toBe(false);
+    on.controller.onGatewayModelNotConfigured();
+    expect(on.controller.view().state).toBe('B');
+    expect(on.controller.blocksLocalFallback()).toBe(false);
+    // B(on) useLocalModel 返回 ok 但不需 localMode（本地已可用）
+    expect((await on.controller.useLocalModel()).ok).toBe(true);
+    expect(on.controller.view().localMode).toBe(false);
+
+    const off = makeHarness({ platformStatus: { localFallback: 'off' } });
+    await activate(off);
+    off.controller.onGatewayModelNotConfigured();
+    expect(off.controller.view().state).toBe('B');
+    expect(off.controller.blocksLocalFallback()).toBe(true);
+    expect((await off.controller.useLocalModel()).ok).toBe(false);
+    expect(off.controller.activeModelTarget()).toBeNull();
+
+    const unavailable = makeHarness({ llm: () => json({ code: 500 }, 500) });
+    await activate(unavailable);
+    expect(unavailable.controller.view().state).toBe('unavailable');
+    expect(unavailable.controller.blocksLocalFallback()).toBe(false);
+    expect(unavailable.controller.activeModelTarget()).toBeNull();
+
+    const dOn = makeHarness({ ping: () => new Response(null, { status: 500 }) });
+    await activate(dOn);
+    await dOn.controller.probeNow();
+    await dOn.scheduler.fireByDelay(2_000);
+    expect(dOn.controller.view().state).toBe('D');
+    expect(dOn.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
+    // 用户显式本地后 activeModelTarget=null（本地可用）
+    await dOn.controller.useLocalModel();
+    expect(dOn.controller.activeModelTarget()).toBeNull();
+
+    const dOff = makeHarness({ platformStatus: { localFallback: 'off' }, ping: () => new Response(null, { status: 500 }) });
+    await activate(dOff);
+    await dOff.controller.probeNow();
+    await dOff.scheduler.fireByDelay(2_000);
+    expect(dOff.controller.view().state).toBe('D');
+    expect(dOff.controller.blocksLocalFallback()).toBe(true);
+  });
+
+  it('B6: D retry re-pulls bootstrap + /client/llm and uses fresh base_url/model/key', async () => {
+    let alive = false;
+    let updated = false;
+    const newKey = 'sk-spk-cccccccccccccccccccccccccccccccc';
+    const h = makeHarness({
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+      llm: (call) => json({
+        code: 0,
+        data: updated ? {
+          ...LLM_DATA,
+          base_url: 'https://new.corp.com/api/v1/llm/v1',
+          model: 'new-model-ref',
+          key: newKey,
+        } : LLM_DATA,
+      }),
+    });
+    await activate(h);
+    expect(h.fetch.llmCalls).toBe(1);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    alive = true;
+    updated = true;
+    const beforeBootstrap = h.calls.bootstrap;
+    const retry = await h.controller.retry();
+    expect(retry.ok).toBe(true);
+    expect(h.calls.bootstrap).toBeGreaterThan(beforeBootstrap);
+    expect(h.fetch.llmCalls).toBe(2);
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().baseUrl).toBe('https://new.corp.com/api/v1/llm/v1');
+    expect(h.controller.view().model).toBe('new-model-ref');
+    expect(h.controller.view().recoverySeq).toBe(1);
+    expect(await h.secrets.get(PLATFORM_LLM_KEY)).toBe(newKey);
+  });
+
+  it('B7: stale key cleanup on log out/auth failure/account-change even when C/inactive', async () => {
+    const preseed = async () => {
+      const secrets = new MemorySecrets();
+      await secrets.set(PLATFORM_LLM_KEY, 'sk-spk-stale');
+      await secrets.set(PLATFORM_LLM_KEY_OWNER, 'https://rag.corp.com|u-old');
+      await secrets.set('apiKey.deepseek', 'sk-local');
+      return secrets;
+    };
+    // 1) 新进程 loggedOut 启动：start() 清 stale key
+    const secrets1 = await preseed();
+    const h1 = makeHarness({ secrets: secrets1, platformStatus: { state: 'loggedOut', managed: false }, initialTicket: null });
+    await h1.controller.clearForLogout();
+    await flush();
+    expect(await secrets1.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets1.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+    expect(await secrets1.get('apiKey.deepseek')).toBe('sk-local');
+
+    // 2) 未激活 C 态 + 账号变化 reason=logout（previous undefined）也清 keyring
+    const secrets2 = await preseed();
+    const h2 = makeHarness({ secrets: secrets2 });
+    await h2.controller.onAccountChanged({ reason: 'logout' });
+    expect(await secrets2.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets2.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+
+    // 3) 未激活 C 态 + auth_failure 也清
+    const secrets3 = await preseed();
+    const h3 = makeHarness({ secrets: secrets3 });
+    await h3.controller.onAccountChanged({ reason: 'auth_failure' });
+    expect(await secrets3.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets3.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+
+    // 4) platform-status 进入 expired 时无条件清（内存无 key/config、state C）
+    const secrets4 = await preseed();
+    const h4 = makeHarness({ secrets: secrets4 });
+    h4.platform.setStatus({ state: 'expired' });
+    await flush();
+    expect(h4.controller.view().state).toBe('C');
+    expect(await secrets4.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets4.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+  });
+
+  it('mode != gateway is not treated as A', async () => {
+    const h = makeHarness({ llmData: { mode: 'direct' } });
+    const view = await activate(h);
+    expect(view.state).not.toBe('A');
+    expect(view.state).toBe('unavailable');
+    expect(view.error?.code).toBe('unsupported_mode');
+  });
+
+  it('registers acquired key via onSecret without exposing it in view', async () => {
+    const seen: string[] = [];
+    const h = makeHarness({ onSecret: (secret) => seen.push(secret) });
+    const view = await activate(h);
+    expect(seen).toContain(LLM_DATA.key);
+    expect(JSON.stringify(view)).not.toContain(LLM_DATA.key);
+  });
+});
+
+describe('old server / local fallback compatibility', () => {
+  it.each([
+    ['empty gateway_base_url', { platformStatus: { gatewayBaseUrl: '' }, llm: undefined }, 'B'],
+    ['llm 404', { llm: () => json({ code: 404, message: 'not found' }, 404) }, 'unavailable'],
+    ['llm 5xx', { llm: () => json({ code: 500, message: 'down' }, 500) }, 'unavailable'],
+  ] as const)('%s: local fallback is allowed and platform ticket/settings remain', async (_name, opts, expectedState) => {
+    const h = makeHarness({ ...(opts as any), platformStatus: { ...(opts as any).platformStatus, localFallback: undefined } });
+    const view = await activate(h);
+    expect(view.state).toBe(expectedState);
+    expect(h.controller.blocksLocalFallback()).toBe(false);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    expect(h.getTicket()).toBe('spk_test_ticket');
+    expect(h.calls.authFailures).toEqual([]);
+    expect(h.controller.localFallback()).toBe('on');
+  });
+
+  it('token_source=session keeps local key/settings and uses session ticket; transient 5xx falls back to local', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set('apiKey.ollama', 'sk-local');
+    let fail = false;
+    const h = makeHarness({
+      secrets,
+      llmData: { token_source: 'session', key: undefined },
+      llm: () => fail
+        ? json({ code: 500 }, 500)
+        : json({ code: 0, data: { ...LLM_DATA, token_source: 'session', key: undefined } }),
+    });
+    const view = await activate(h);
+    expect(view.state).toBe('A');
+    expect(view.tokenSource).toBe('session');
+    expect(await secrets.get('apiKey.ollama')).toBe('sk-local');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await h.controller.gatewayCredential()).toEqual({
+      baseUrl: LLM_DATA.base_url, tokenSource: 'session', bearer: 'spk_test_ticket',
+    });
+    fail = true;
+    const after = await h.controller.refreshFromPlatform('manual');
+    expect(after.state).toBe('unavailable');
+    expect(h.controller.blocksLocalFallback()).toBe(false);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    expect(h.getTicket()).toBe('spk_test_ticket');
+    expect(await secrets.get('apiKey.ollama')).toBe('sk-local');
+  });
+});
+
+describe('loopback proxy session-invalid response timing', () => {
+  it('writes 401 JSON back before clearing credentials and keeps listener alive', async () => {
+    const h = makeHarness({
+      llmData: { token_source: 'session', key: undefined },
+      gateway: () => json({ error: { message: 'revoked', type: 'authentication_error', code: 'session_revoked' } }, 401),
+    });
+    await activate(h);
+    const provider = await h.controller.proxyProvider();
+    expect(provider).not.toBeNull();
+    const res = await fetch(`${provider!.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${provider!.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = await res.json() as { error?: { code?: string } };
+    expect(body.error?.code).toBe('session_revoked');
+    expect(h.controller.view().state).toBe('C');
+    // listener 仍在：下一次请求得到 503（凭据已清）而不是连接拒绝
+    const second = await fetch(`${provider!.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${provider!.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(second.status).toBe(503);
+    await h.controller.close();
   });
 });

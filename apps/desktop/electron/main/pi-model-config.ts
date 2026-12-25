@@ -11,6 +11,14 @@ export interface PiPlatformProviderConfig {
 }
 
 /**
+ * 平台未下发 `context_window`（缺失/0）时写进 Pi models.json 的哨兵值：
+ * 足够大以关闭 Pi 本地上下文压缩/超限判断（契约 §13.1.3：不判超限，由网关 400 invalid_max_tokens 兜），
+ * 界面侧的占比由 IPC 在 contextWindow<=0 时返回 null 隐藏。
+ */
+export const UNKNOWN_CONTEXT_WINDOW = 1_000_000_000;
+const PLATFORM_DEFAULT_MAX_TOKENS = 16_384;
+
+/**
  * 把自定义 provider（baseUrl + api 类型）写进 Pi agentDir 的 models.json。
  * 内置 provider 不落盘；API key 也不落盘，key 由 setRuntimeApiKey 注入。
  *
@@ -28,9 +36,11 @@ export async function writePiModelsConfig(
   );
   if (platform) {
     const caps = platform.capabilities ?? [];
-    const contextWindow = platform.contextWindow && platform.contextWindow > 0
+    const knownContextWindow = typeof platform.contextWindow === 'number'
+      && Number.isFinite(platform.contextWindow) && platform.contextWindow > 0
       ? platform.contextWindow
-      : 128_000;
+      : 0;
+    const contextWindow = knownContextWindow > 0 ? knownContextWindow : UNKNOWN_CONTEXT_WINDOW;
     entries[platform.id] = {
       name: 'Sparkii 平台模型',
       baseUrl: platform.baseUrl,
@@ -41,7 +51,9 @@ export async function writePiModelsConfig(
         reasoning: caps.includes('reasoning') || caps.includes('thinking'),
         input: caps.includes('vision') ? ['text', 'image'] : ['text'],
         contextWindow,
-        maxTokens: Math.min(16_384, contextWindow),
+        maxTokens: knownContextWindow > 0
+          ? Math.min(PLATFORM_DEFAULT_MAX_TOKENS, knownContextWindow)
+          : PLATFORM_DEFAULT_MAX_TOKENS,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       }],
     };

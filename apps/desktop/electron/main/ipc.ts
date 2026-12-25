@@ -85,7 +85,7 @@ import {
   type GroundingTurn,
 } from './rag-grounding.js';
 import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId, type ProviderApi } from './provider-catalog.js';
-import { PLATFORM_PROVIDER_ID } from './platform-llm.js';
+import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';
@@ -419,6 +419,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const broker = createBroker(rt, getWindow);
   const platformModelTarget = () => rt.platformLlm?.activeModelTarget?.() ?? null;
   const platformBlocksLocal = () => rt.platformLlm?.blocksLocalFallback?.() ?? false;
+  const platformRoutingBlocked = (): boolean => !platformModelTarget() && platformBlocksLocal();
   const platformContextHidden = (): boolean => {
     if (!rt.platformLlm?.activeModelTarget?.()) return false;
     return (rt.platformLlm.view?.()?.contextWindow ?? 0) <= 0;
@@ -3242,6 +3243,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     sessionId: string | null,
     context: DraftPromptContext,
   ): Promise<{ open: Awaited<ReturnType<typeof ensureOpenSession>>; sessionId: string; workspacePath: string | undefined }> {
+    // local_fallback=off 的 B/D：不得创建/打开会话后回落到本地 provider。
+    if (platformRoutingBlocked()) throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
     if (sessionId) {
       cancelIdleRelease(sessionId);
       const open = await ensureOpenSession(sessionId);
@@ -3259,8 +3262,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       assertOpenBinding(sessionId, open);
       const platformTarget = platformModelTarget();
       const target = rec?.model
-        ? resolveSessionModel(settings, rec, platformTarget)
-        : resolveSessionModel(settings, null, platformTarget);
+        ? resolveSessionModel(settings, rec, platformTarget, platformBlocksLocal())
+        : resolveSessionModel(settings, null, platformTarget, platformBlocksLocal());
       if (target) {
         const applied = appliedModelBySession.get(sessionId);
         if (!applied || applied.provider !== target.provider || applied.modelId !== target.modelId) {
@@ -3296,8 +3299,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
     const platformTarget = platformModelTarget();
     const target = context.model
-      ? resolveSessionModel(settings, { model: context.model }, platformTarget)
-      : resolveSessionModel(settings, null, platformTarget);
+      ? resolveSessionModel(settings, { model: context.model }, platformTarget, platformBlocksLocal())
+      : resolveSessionModel(settings, null, platformTarget, platformBlocksLocal());
+    if (!target && platformRoutingBlocked()) throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
     if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
     const thinkingLevel = context.thinkingLevel ?? resolveThinkingLevel(settings, null, target);
     const tempKey = `new:${randomUUID()}`;
@@ -4918,7 +4922,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     assertBinding();
     const platformTarget = platformModelTarget();
     const target = resolveModelTarget(settings, 'title', platformTarget, platformBlocksLocal()) ?? resolveModelTarget(settings, 'default', platformTarget, platformBlocksLocal());
-    if (!target) return { ok: false };
+    if (!target) {
+      return platformRoutingBlocked()
+        ? { ok: false, error: LOCAL_FALLBACK_DISABLED_MESSAGE }
+        : { ok: false };
+    }
     if (target.provider === PLATFORM_PROVIDER_ID) {
       const key = await rt.keyFor(target.provider);
       if (key) await open.slot.client.send({ type: 'set_api_key', provider: target.provider, apiKey: key });
@@ -4943,6 +4951,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     };
     const settings = await loadSettings(rt.dataDir);
     assertBinding();
+    if (platformRoutingBlocked()) throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
     const target = resolveSessionModel(settings, { model }, platformModelTarget(), platformBlocksLocal());
     if (open) {
       assertBinding();
@@ -5360,10 +5369,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const settings = await loadSettings(rt.dataDir);
     const platformTarget = platformModelTarget();
     const platformConfig = platformTarget ? rt.platformLlm?.modelConfig?.() : null;
+    const optionsRequirements = agentId
+      ? (rt.agentOf(agentId).manifest.modelRequirements ?? { requires: ['chat'] })
+      : { requires: ['chat'] };
     if (platformTarget && platformConfig) {
-      const requirements = agentId
-        ? (rt.agentOf(agentId).manifest.modelRequirements ?? { requires: ['chat'] })
-        : { requires: ['chat'] };
+      const requirements = optionsRequirements;
       const capabilities = (platformConfig.capabilities ?? ['chat']) as ModelCapability[];
       const declared = platformConfig.capabilitiesDeclared;
       const descriptor = {
@@ -5387,6 +5397,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         modelCompatibility: compatibility.map(({ modelId, compatible: ok, missing, missingPreferred, registered }) => ({
           modelId, compatible: ok, missing, missingPreferred, registered,
         })),
+      };
+    }
+    // 平台目标存在但配置暂不可用，或 local_fallback=off 的 B/D：不探测本地 provider。
+    if ((platformTarget && !platformConfig) || platformRoutingBlocked()) {
+      return {
+        defaultModel: null,
+        models: [],
+        provider: platformTarget ? PLATFORM_PROVIDER_ID : '',
+        supportsImages: false,
+        modelRequirements: optionsRequirements,
+        compatibleModels: [],
+        incompatibleModels: [],
+        modelCompatibility: [],
+        fallbackBlocked: platformRoutingBlocked(),
+        ...(platformRoutingBlocked() ? { error: LOCAL_FALLBACK_DISABLED_MESSAGE } : {}),
       };
     }
     const providerId = settings.activeProviderId ?? 'deepseek';
@@ -6064,12 +6089,22 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   });
   ipcMain.handle('sparkii:getSettings', async () => {
     const settings = await loadSettings(rt.dataDir);
-    const { rag: _storedRag, sparkiionto: _storedOnto, documentParse: _storedDp, ...rest } = settings;
-    const apiKey = settings.activeProviderId ? await rt.keyFor(settings.activeProviderId) : null;
+    const {
+      rag: _storedRag,
+      sparkiionto: _storedOnto,
+      documentParse: _storedDp,
+      activeProviderId: rawActiveProviderId,
+      providers: rawProviders,
+      ...rest
+    } = settings;
+    const platformActive = rawActiveProviderId === PLATFORM_PROVIDER_ID;
+    const apiKey = rawActiveProviderId && !platformActive ? await rt.keyFor(rawActiveProviderId) : null;
     const ragKey = await rt.keyFor('sparkiirag');
     const ontoToken = await rt.knowledgeToken('sparkiionto');
     return {
       ...rest,
+      ...(rawActiveProviderId && !platformActive ? { activeProviderId: rawActiveProviderId } : {}),
+      ...(rawProviders ? { providers: rawProviders.filter((p) => p?.id !== PLATFORM_PROVIDER_ID) } : {}),
       ...(apiKey ? { apiKey } : {}),
       rag: { ...ragFromSettings(settings), hasApiKey: Boolean(ragKey) },
       // 绝不回传 token：只回 hasToken。
@@ -6089,7 +6124,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!resp.success) throw new Error(resp.error ?? 'list_providers failed');
       return (resp.data ?? []) as PiProviderInfo[];
     });
-    return buildProviderList(runtimeProviders, settings.providers ?? []);
+    return buildProviderList(runtimeProviders, (settings.providers ?? []).filter((p) => p?.id !== PLATFORM_PROVIDER_ID));
   });
   ipcMain.handle('sparkii:saveSettings', async (_e, settings: unknown) => {
     const s = settings as AppSettings & {
@@ -6098,12 +6133,18 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       sparkiionto?: unknown;
       documentParse?: unknown;
     };
-    // 唯一持久化自定义服务商的路径：知识后端的凭据 id 是保留名，撞名会让 keyFor 读到知识凭据。
+    // 唯一持久化自定义服务商的路径：知识后端凭据/平台 provider id 都是保留名。
     const conflict = findReservedProviderConflict(s.providers);
     if (conflict) {
       return {
         ok: false,
-        error: `自定义服务商 id "${conflict}" 是知识后端保留名（sparkiirag / sparkiionto），请改用其它 id`,
+        error: `自定义服务商 id "${conflict}" 是保留名（sparkiirag / sparkiionto / ${PLATFORM_PROVIDER_ID}），请改用其它 id`,
+      };
+    }
+    if (s.activeProviderId === PLATFORM_PROVIDER_ID) {
+      return {
+        ok: false,
+        error: `服务商 id "${PLATFORM_PROVIDER_ID}" 是平台保留名，不能在本机配置`,
       };
     }
     const { apiKey, rag: _dropRag, sparkiionto: _dropOnto, documentParse: _dropDp, ...rest } = s;

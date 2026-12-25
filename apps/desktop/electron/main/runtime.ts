@@ -463,7 +463,7 @@ export async function assemble(opts: {
       const current = runtimeRef.current;
       if (!current) return;
       // 平台模型 Key 按账号代际绑定：换号/登出/失效必须先清旧 Key 与模型缓存。
-      await current.platformLlm?.onAccountChanged(change.previousAccountKey, change.nextAccountKey).catch(() => undefined);
+      await current.platformLlm?.onAccountChanged(change).catch(() => undefined);
       // Abort in-flight external requests/ETag reuse immediately on account switch/logout/auth failure.
       current.externalServices?.abortAllOperations();
       current.externalServices?.clearRadarEtagCache();
@@ -496,6 +496,15 @@ export async function assemble(opts: {
     platform,
     secrets: keyring,
     clientVersion: opts.version ?? '0.0.0',
+    onSecret: (secret: string) => {
+      try {
+        const logger = opts.logger as unknown as { registerSecret?: (texts: string[]) => void } | undefined;
+        logger?.registerSecret?.([secret]);
+      } catch { /* 脱敏登记失败不阻断登录 */ }
+      try { audit.redactTexts([secret]); } catch { /* best effort */ }
+      try { errors.redactTexts([secret]); } catch { /* best effort */ }
+      try { chatSessions.registerRedactions([secret]); } catch { /* best effort */ }
+    },
     ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
     onChange: (view) => {
       platform.setPlatformLlm(view);

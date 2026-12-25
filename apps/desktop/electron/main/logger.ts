@@ -58,6 +58,7 @@ export class Logger {
   private scrubCredentials(text: string): string {
     const marker = this.redactionMarker();
     return text
+      .replace(/sk-spk-[A-Za-z0-9_-]+/g, marker)
       .replace(/spk_[A-Za-z0-9_-]+/g, marker)
       .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, (_match, prefix: string) => `${prefix}${marker}`);
   }
@@ -166,6 +167,19 @@ export class Logger {
     }
     this.rewrite(lines.map((line) => this.redactLine(line)));
   }
+  /** 登记全局隐私 secret（如平台模型 Key），并回填已有日志。 */
+  registerSecret(texts: string[]): void {
+    const values = texts.filter((text) => typeof text === 'string' && text.length > 0);
+    if (!values.length) return;
+    this.redactions.register(values);
+    let existing: string;
+    try { existing = readFileSync(this.file(), 'utf8'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    this.rewrite(physicalLines(existing).filter((line) => Boolean(line)).map((line) => this.redactLine(line)));
+  }
+
   redactSession(sessionId: string, texts: string[]): void {
     this.redactions.register(texts);
     let existing: string;

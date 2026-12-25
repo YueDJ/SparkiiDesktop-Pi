@@ -539,3 +539,26 @@ describe('Logger credential shapes', () => {
     expect(await logger.export()).not.toContain('spk_');
   });
 });
+
+describe('Logger platform secret protection', () => {
+  it('scrubs sk-spk-* credentials by shape and registerSecret redacts existing/future logs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'log-sk-spk-'));
+    const path = join(dir, 'sparkii.log.jsonl');
+    const platformKey = 'sk-spk-testkey0123456789abcdefghijklmnopqrstuv';
+    const logger = new Logger(dir, false);
+    await logger.log({ level: 'info', msg: `key ${platformKey}`, ctx: { authorization: `Bearer ${platformKey}` } });
+    const scrubbed = readFileSync(path, 'utf8');
+    expect(scrubbed).not.toContain(platformKey);
+    expect(scrubbed).toContain('[已删除]');
+
+    const customSecret = 'PLATFORM_CUSTOM_SECRET_42';
+    const beforeExisting = JSON.stringify({ level: 'info', msg: `earlier ${customSecret}`, ctx: { detail: customSecret } });
+    writeFileSync(path, `${scrubbed}${beforeExisting}\n`, 'utf8');
+    logger.registerSecret([customSecret]);
+    await logger.log({ level: 'info', msg: `later ${customSecret}`, ctx: { detail: customSecret } });
+    const output = readFileSync(path, 'utf8');
+    expect(output).not.toContain(customSecret);
+    expect(output).not.toContain(platformKey);
+    expect(await logger.export()).not.toContain(customSecret);
+  });
+});

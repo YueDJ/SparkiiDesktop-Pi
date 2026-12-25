@@ -856,6 +856,7 @@ function AppShell() {
     }
     openSettings('llm');
   };
+  const dismissRecoveryToast = useCallback(() => setRecoveryToast(false), []);
 
   /**
    * surface 里的「打开某条会话」有两种语义，壳层必须分开：
@@ -1090,7 +1091,7 @@ function AppShell() {
         onUseLocal={() => void useLocalModel()}
         onClose={() => { if (disconnectId !== undefined) setDismissedDisconnectId(disconnectId); }}
       />
-      <PlatformLlmRecoveryToast show={recoveryToast} onDismiss={() => setRecoveryToast(false)} />
+      <PlatformLlmRecoveryToast show={recoveryToast} onDismiss={dismissRecoveryToast} />
     </>
   );
 }

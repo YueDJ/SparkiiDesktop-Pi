@@ -108,6 +108,7 @@ describe('SettingsView platform model B / D / unavailable states', () => {
     expect(screen.queryByTestId('platform-configure-local')).toBeNull();
     expect(screen.queryByTestId('provider-select')).toBeNull();
     expect(screen.queryByTestId('default-model-select')).toBeNull();
+    expect(screen.queryByTestId('route-select-chat')).toBeNull();
   });
 
   it('local_fallback missing defaults to on', async () => {
@@ -136,6 +137,8 @@ describe('SettingsView platform model B / D / unavailable states', () => {
     expect(screen.getByTestId('platform-llm-fallback-off').textContent).toBe('管理员已关闭本地模型后备，请稍后重试或联系管理员');
     expect(screen.queryByTestId('platform-configure-local')).toBeNull();
     expect(screen.getByTestId('platform-llm-retry')).toBeTruthy();
+    expect(screen.queryByTestId('route-select-chat')).toBeNull();
+    expect(screen.queryByTestId('provider-select')).toBeNull();
   });
 
   it('network/5xx unavailable shows "配置暂不可用，重试" and retry button', async () => {

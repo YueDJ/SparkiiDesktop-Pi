@@ -21,7 +21,8 @@ import { registerIpc } from '../electron/main/ipc.js';
 import { buildAgentSaddle } from '../electron/main/saddle.js';
 import { listUserSkills } from '../electron/main/skill-library.js';
 import { resetGrantedDocumentPaths } from '../electron/main/document-bytes.js';
-import { selectModel } from '../electron/main/workflow.js';
+import { selectModel, sendPromptForSession } from '../electron/main/workflow.js';
+import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID } from '../electron/main/platform-llm.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { createTrustedDirStore } from '../electron/main/security/trusted-dirs.js';
 import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
@@ -12315,5 +12316,132 @@ describe('platform llm getModelOptions in A state', () => {
     const declared = await handlers.get('sparkii:getModelOptions')!(null, 'contract-review') as any;
     expect(declared.supportsImages).toBe(true);
     expect(declared.modelCompatibility[0]).toMatchObject({ modelId: 'qwen3:4b', registered: true });
+  });
+});
+
+describe('platform llm local fallback enforcement and platform provider id', () => {
+  it('local_fallback=off blocks createSession/promptSession/setChatModel/completeText/selectModel/getModelOptions without touching local provider', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-platform-off-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({
+      activeProviderId: 'ollama',
+      providers: [{ id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' }],
+      defaultModel: 'local-model',
+    }), 'utf8');
+    const client = new FakeHandle(async (command: any) => {
+      if (command.type === 'get_state') return { success: true, data: { sessionId: 's1', sessionFile: null } };
+      return { success: true };
+    });
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client,
+      keyFor: async (id) => id === 'ollama' ? 'sk-local' : null,
+      chatSession: { profileId: 'contract-review', workspacePath: dataDir, workspaceKind: 'user', model: null, piSessionFile: null } as any,
+    });
+    (rt as any).platformLlm = {
+      activeModelTarget: () => null,
+      blocksLocalFallback: () => true,
+      view: () => ({ state: 'B', localMode: false }),
+      modelConfig: () => null,
+    };
+    const handlers = await registeredHandlers();
+    const opts = await handlers.get('sparkii:getModelOptions')!(null, 'contract-review') as any;
+    expect(opts.models).toEqual([]);
+    expect(opts.error).toBe(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    expect(opts.fallbackBlocked).toBe(true);
+    expect((rt.pool.acquire as any)).not.toHaveBeenCalled();
+
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, { profileId: 'contract-review' })))
+      .rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:promptSession')!(null, null, 'hi', undefined, undefined, { profileId: 'contract-review' })))
+      .rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    await expect(selectModel(rt as any, 'chat', 's1')).rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:setChatModel')!(null, 's1', null)))
+      .rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    const complete = await handlers.get('sparkii:completeText')!(null, 's1', 'hi') as any;
+    expect(complete).toEqual({ ok: false, error: LOCAL_FALLBACK_DISABLED_MESSAGE });
+    const sentCommands = (client.send as any).mock.calls.map((call: any[]) => call[0]);
+    expect(sentCommands.some((cmd: any) => ['set_model', 'set_api_key', 'prompt', 'complete'].includes(cmd?.type))).toBe(false);
+  });
+
+  it('local chat still runs in B/unavailable (local_fallback=on / old server) using local provider+key', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-platform-local-'));
+    dirs.push(dataDir);
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({
+      activeProviderId: 'ollama',
+      providers: [{ id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' }],
+      defaultModel: 'local-model',
+    }), 'utf8');
+    const listeners = new Set<(event: any) => void>();
+    const sent: any[] = [];
+    const client = {
+      send: async (command: any) => { sent.push(command); return { success: true }; },
+      onEvent: (cb: (event: any) => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+    };
+    const rt: any = {
+      dataDir,
+      platformLlm: {
+        activeModelTarget: () => null,
+        blocksLocalFallback: () => false,
+        view: () => ({ state: 'unavailable', localMode: false }),
+        modelConfig: () => null,
+      },
+      chatSessions: { get: () => null },
+      pool: { get: () => client, getBinding: () => ({ client, lease: 1 }) },
+      keyFor: async (id: string) => id === 'ollama' ? 'sk-local' : null,
+      promptTurn: async ({ onPromptId }: any) => {
+        onPromptId?.('p1');
+        for (const listener of [...listeners]) {
+          listener({ type: 'message_update', message: { role: 'assistant', content: [{ type: 'text', text: 'local ok' }] } });
+          listener({ type: 'agent_end' });
+        }
+        return { promptId: 'p1' };
+      },
+    };
+    const reply = await sendPromptForSession(rt, 'hi', 'chat', 's1');
+    expect(reply).toBe('local ok');
+    expect(sent).toContainEqual({ type: 'set_model', provider: 'ollama', modelId: 'local-model' });
+    expect(sent).toContainEqual({ type: 'set_api_key', provider: 'ollama', apiKey: 'sk-local' });
+    expect(sent.some((cmd) => cmd.provider === PLATFORM_PROVIDER_ID)).toBe(false);
+  });
+
+  it('reserves sparkii-gateway in saveSettings and never returns loopback token from getSettings', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-platform-id-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    await writeFile(join(dataDir, 'settings.json'), JSON.stringify({
+      activeProviderId: PLATFORM_PROVIDER_ID,
+      providers: [
+        { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' },
+        { id: PLATFORM_PROVIDER_ID, name: 'tampered', baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions' },
+      ],
+    }), 'utf8');
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client: new FakeHandle(),
+      keyFor: async (id) => id === PLATFORM_PROVIDER_ID ? 'loopback-proxy-token' : id === 'ollama' ? 'sk-local' : null,
+    });
+    const handlers = await registeredHandlers();
+    const settings = await handlers.get('sparkii:getSettings')!(null) as any;
+    expect(settings.activeProviderId).toBeUndefined();
+    expect(JSON.stringify(settings)).not.toContain('loopback-proxy-token');
+    expect(settings.providers).toEqual([
+      { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' },
+    ]);
+    const save = handlers.get('sparkii:saveSettings')!;
+    const conflict = await save(null, {
+      activeProviderId: 'ollama',
+      providers: [{ id: PLATFORM_PROVIDER_ID, name: 'fake', baseUrl: 'http://x/v1', api: 'openai-completions' }],
+    }) as { ok: boolean; error?: string };
+    expect(conflict.ok).toBe(false);
+    expect(conflict.error).toMatch(/保留名/);
+    const activeConflict = await save(null, {
+      activeProviderId: PLATFORM_PROVIDER_ID,
+      providers: [{ id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' }],
+      apiKey: 'x',
+    }) as { ok: boolean; error?: string };
+    expect(activeConflict.ok).toBe(false);
+    expect(activeConflict.error).toMatch(/平台保留名/);
   });
 });
