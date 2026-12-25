@@ -331,6 +331,9 @@ export function RadarOpportunityDetail({
       setValidationError(null);
       if (pending.kind === 'result') setResultDraft('');
       onNotice?.(pending.kind === 'archive' ? '已归档' : '已更新');
+      // 写成功只重新拉时间线（不重读详情/不覆盖回包字段）：新事件来自服务端，旧时间线在刷新期间保留。
+      // loadTimeline 用递增 epoch 丢弃迟到的旧响应，写成功与手动刷新/初始加载并发也不会用旧结果覆盖新结果。
+      void loadTimeline();
     } catch (reason) {
       if (!mountedRef.current) return;
       const err = reason instanceof TenderRadarError ? reason : undefined;

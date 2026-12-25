@@ -504,6 +504,24 @@ describe('P2 CRM-A main · write backfill/conflict/delete/cache boundaries', () 
     expect((row.payload as Record<string, unknown>).claim).toBeUndefined();
   });
 
+  it('DELETE claim clears cached claim and followUp ownerName/ownerUserId so no owner residual remains', async () => {
+    const f = fixture({ fetch: () => json({ released: true, revision: 6 }) });
+    f.lifecycle.upsertTenderFromDetail('user-A', baseTender({
+      revision: 5,
+      claim: { userId: 'u1', userName: '张三', claimedAt: '2026-12-24T18:00:00+08:00' },
+      followUp: { status: 'following', ownerUserId: 'u1', ownerName: '张三', updatedAt: '2026-12-24T18:00:00+08:00' },
+    }));
+    const row = f.lifecycle.applyWriteResponse('user-A', 'T-1', { released: true, revision: 6 }, 'tender.release');
+    expect(row?.revision).toBe(6);
+    const payload = row?.payload as Record<string, unknown> & { followUp?: Record<string, unknown> };
+    expect(payload.claim).toBeUndefined();
+    expect(payload.followUp).toMatchObject({ status: 'following' });
+    expect(payload.followUp).not.toHaveProperty('ownerUserId');
+    expect(payload.followUp).not.toHaveProperty('ownerName');
+    expect(payload).not.toHaveProperty('ownerId');
+    expect(payload).not.toHaveProperty('ownerName');
+  });
+
   it('428 PRECONDITION_REQUIRED with opportunity current merges current then auto-refreshes tender detail once (200) with no If-None-Match and no write replay', async () => {
     const f = fixture({
       fetch: (req) => {

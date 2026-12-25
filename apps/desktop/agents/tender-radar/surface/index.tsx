@@ -51,7 +51,7 @@ import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
 import { radarCapabilityGates, type RadarCapabilitySnapshotLike } from './capability-gates.js';
 import {
-  applyWriteLifecycle, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
+  applyWriteLifecycle, clearReleasedOwner, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
   type ConflictAction, type ConflictCardState,
 } from './conflict.js';
 import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, sortSessionsRecentFirst, type LastContext } from './session-history.js';
@@ -2472,8 +2472,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       if (action === 'release') {
         const result = await apiRef.current.client.releaseClaim(item.id, requestOptions);
         if (accountGen !== storeRef.current.accountGeneration()) return;
-        const { claim: _claim, ...rest } = item;
-        updateItem(applyWriteLifecycle(rest, result as unknown as TenderWriteLifecycle));
+        updateItem(applyWriteLifecycle(clearReleasedOwner(item), result as unknown as TenderWriteLifecycle));
       } else {
         const result = await apiRef.current.client.claimTender(item.id, requestOptions);
         if (accountGen !== storeRef.current.accountGeneration()) return;
