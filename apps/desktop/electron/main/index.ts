@@ -308,6 +308,7 @@ app.whenReady().then(async () => {
   await rt.platform.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });
+  await rt.platformLlm?.syncInitialState().catch(() => undefined);
   await rt.contractConfig?.init().catch((e) => {
     void logger.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
   });
