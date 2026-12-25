@@ -13,6 +13,7 @@ import { evaluateContract } from '../shared/contract-review/engine/evaluate.js';
 import { recheckReviewItems } from '../shared/contract-review/evidence/recheck.js';
 import { buildDeterministicReviewItem } from '../shared/contract-review/engine/review-item.js';
 import { runTemplateCheck } from '../shared/contract-review/template/check.js';
+import { alignTemplateClauses } from '../shared/contract-review/template/model.js';
 import { parseReviewPackage } from '../shared/contract-review/result/schema.js';
 import {
   editableModelFromStructure,
@@ -267,6 +268,15 @@ describe('BLOCK 1: unlocated missing-clause findings stay visible instead of sil
       items: [{ ...baseUnlocated, escalation: { required: false } }],
     });
     expect(parseReviewPackage(noEscalation).kind).toBe('invalid');
+    const nonEmptyEvidence = makeResult({
+      items: [{
+        ...baseUnlocated,
+        evidence: baseUnlocated.evidence.map((entry) => (
+          entry.kind === 'contract' ? { ...entry, quote: '甲方应按期付款。' } : entry
+        )),
+      }],
+    });
+    expect(parseReviewPackage(nonEmptyEvidence).kind).toBe('invalid');
     // 导出计划不会把 unlocated 当可替换原文
     const cleanStructure = structureFromText('第1条 付款\n甲方应按期付款。\n第2条 交付\n乙方应按期交付。');
     const model = editableModelFromStructure(cleanStructure);
@@ -564,5 +574,141 @@ describe('BLOCK 3 + cross-page clause continuation', () => {
       pages: [{ page: 1, charStart: 0, charEnd: 30 }],
     };
     expect(splitClauses(legacy)).toEqual([]);
+  });
+});
+
+describe('final review BLOCKs: half-tail body seal wording + non-OCR source isolation', () => {
+  it('does not treat body seal obligations in second half as signature markers', () => {
+    const preamble = Array.from({ length: 8 }, (_, index) => (
+      `第${index + 1}条 条款${index + 1}\n乙方应按合同约定履行第${index + 1}项义务。`
+    )).join('\n');
+    const text = [
+      preamble,
+      '乙方应加盖公章',
+      '双方应在报价文件上加盖公章',
+      '甲方（盖章）后生效。',
+      '双方确认其他事项继续有效。',
+    ].join('\n');
+    const structure = structureFromText(text);
+    const tail = signatureTailAnchor(structure);
+    expect(tail).not.toBeNull();
+    expect(tail!.quote).toBe('双方确认其他事项继续有效。');
+    expect(tail!.quote).not.toContain('加盖公章');
+    expect(tail!.quote).not.toContain('后生效');
+  });
+
+  it('keeps non-OCR DOCX/PDF/txt weak footer-like table quotes and signature fallback intact', () => {
+    const effective = effectiveForProcurement();
+    const rule = effective.rules.find((item) => item.id === 'party-001')!;
+    const checkPointId = rule.checkPoints[0]!.id;
+    for (const quote of ['1/2', '- 3 -', 'Page 2 of 5']) {
+      const structure = structureFromText(`第1条 内容\n${quote}\n正文。`);
+      const llm = recheckReviewItems({
+        structure,
+        effectiveRules: effective,
+        deterministicFindings: [],
+        llmDrafts: [{ ruleId: 'party-001', quote, rationale: 'non-OCR table quote' }],
+        lawHits: [],
+      });
+      expect(llm.items, quote).toHaveLength(1);
+      expect(llm.items[0]!.quote).toBe(quote);
+      expect(llm.items[0]!.anchor.verified).toBe(true);
+
+      const start = structure.text.indexOf(quote);
+      const det = buildDeterministicReviewItem({
+        rule,
+        checkPointId,
+        quote,
+        anchor: { charStart: start, charEnd: start + quote.length, verified: true, confidence: 'exact' },
+        rationale: 'non-OCR deterministic quote',
+      });
+      const deterministic = recheckReviewItems({
+        structure,
+        effectiveRules: effective,
+        deterministicFindings: [det],
+        lawHits: [],
+      });
+      expect(deterministic.items, quote).toHaveLength(1);
+      expect(deterministic.items[0]!.quote).toBe(quote);
+
+      const trailing = structureFromText(`第1条 内容\n正文。\n${quote}`);
+      const tail = signatureTailAnchor(trailing);
+      expect(tail, quote).not.toBeNull();
+      expect(tail!.quote, quote).toBe(quote);
+    }
+
+    const multi = structureFromText('第1条 内容\n1/2\n正文。');
+    const out = recheckReviewItems({
+      structure: multi,
+      effectiveRules: effective,
+      deterministicFindings: [],
+      llmDrafts: [{ ruleId: 'party-001', quote: '第1条 内容\n1/2', rationale: 'non-OCR multiline' }],
+      lawHits: [],
+    });
+    expect(out.items).toHaveLength(1);
+    expect(out.items[0]!.quote).toContain('1/2');
+  });
+
+  it('requires multiple same-rule unlocated items to match draft clause identity before merging', () => {
+    const effective = effectiveForProcurement();
+    const rule = effective.rules.find((item) => item.id === 'party-001')!;
+    const checkPointId = rule.checkPoints[0]!.id;
+    const structure = structureFromText('第1条 内容\n甲方应按期付款。\n第2条 其他\n正文。');
+    const det1 = buildDeterministicReviewItem({
+      rule,
+      checkPointId,
+      quote: '',
+      anchor: { charStart: 0, charEnd: 0, verified: false },
+      rationale: '缺项1',
+      details: { anchorStatus: 'unlocated', clauseNo: 1 },
+    });
+    const det2 = buildDeterministicReviewItem({
+      rule,
+      checkPointId,
+      quote: '',
+      anchor: { charStart: 0, charEnd: 0, verified: false },
+      rationale: '缺项2',
+      details: { anchorStatus: 'unlocated', clauseNo: 2 },
+    });
+    const out = recheckReviewItems({
+      structure,
+      effectiveRules: effective,
+      deterministicFindings: [det1, det2],
+      llmDrafts: [{
+        ruleId: 'party-001',
+        checkpointRef: checkPointId,
+        quote: '甲方应按期付款。',
+        anchor: { clauseNo: '2' },
+        rationale: '定位第2项',
+      }],
+      lawHits: [],
+    });
+    expect(out.items).toHaveLength(2);
+    const stillUnlocated = out.items.filter((item) => item.unlocated === true);
+    expect(stillUnlocated).toHaveLength(1);
+    expect(stillUnlocated[0]!.details?.clauseNo).toBe(1);
+    const located = out.items.find((item) => item.unlocated !== true)!;
+    expect(located.quote).toBe('甲方应按期付款。');
+    expect(located.details?.clauseNo).toBe(2);
+    expect(located.source).toBe('deterministic+llm');
+  });
+});
+
+describe('template alignment numbering alias preference', () => {
+  it('prefers 第N条 over independent bracket （N） when both parse to the same number', () => {
+    const structure = structureFromText('（一）第一项\n（二）第二项\n第2条 第二条内容');
+    const clauses = splitClauses(structure);
+    const template = templateModelFromWire({
+      template_id: 'tpl_rank',
+      template_access: 'ok',
+      version: '2026.12',
+      comparison_enabled: true,
+      document_name: '编号别名测试模板',
+      clauses: [{ clause_no: 2, text: '第二条内容', locked: true, fillable: false, fillable_fields: [] }],
+      locked_clauses: [{ clause_no: 2, title: '第二条' }],
+      fillable_fields: [],
+    });
+    const alignment = alignTemplateClauses(structure, template, clauses);
+    expect(alignment[0]!.contractClause?.clauseNo).toBe('第2条');
   });
 });

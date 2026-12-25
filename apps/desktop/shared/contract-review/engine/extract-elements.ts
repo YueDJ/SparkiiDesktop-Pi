@@ -438,9 +438,10 @@ function linesCoveredByBlocks(structure: DocumentStructure, lines: LineInfo[]): 
   return out;
 }
 
-const SIGNATURE_STRONG_RE = /(?:盖章|签章|签字|公章|合同专用章|签名|捺印|指印)/;
 const SIGNATURE_PARTY_RE = /^(?:甲方|乙方|买方|卖方|供方|需方|供应商|采购方|采购人|发包方|承包方|委托方|受托方|需求方|投标人|招标人)\s*(?:[（(][^）)]{0,12}[）)])?\s*[:：].*$/;
-const SIGNATURE_PARTY_SEAL_RE = /^(?:甲方|乙方|买方|卖方|供方|需方|供应商|采购方|采购人|发包方|承包方|委托方|受托方|需求方|投标人|招标人)\s*[（(]\s*(?:盖章|签章|公章|签字|签名)\s*[）)]\s*[:：]?.*$/;
+const SIGNATURE_PARTY_SEAL_RE = /^(?:甲方|乙方|买方|卖方|供方|需方|供应商|采购方|采购人|发包方|承包方|委托方|受托方|需求方|投标人|招标人)\s*[（(]\s*(?:盖章|签章|公章|签字|签名)\s*[）)]\s*(?:[:：].*)?$/;
+const SIGNATURE_SEAL_LABEL_RE = /^(?:[（(]\s*)?(?:盖章|签章|签字|公章|合同专用章|签名|捺印|指印)(?:\s*[）)])?\s*(?:[:：].*)?$/;
+const SIGNATURE_ROLE_RE = /^(?:法定代表人|授权代表|委托代理人|经办人|联系人|签署人|签字人)\s*(?:[（(][^）)]{0,12}[）)])?\s*[:：].*$/;
 const SIGNATURE_DATE_RE = /^(?:签订时间|签订日期|签署日期|签约日期|签约时间|日期)\s*(?:[:：].*)?$/;
 
 function looksLikeClauseBodyLine(line: string): boolean {
@@ -450,10 +451,13 @@ function looksLikeClauseBodyLine(line: string): boolean {
   if (line.length > 40) return true;
   if (/(?:本合同|本协议|合同|条款).{0,16}(?:生效|违约|责任|约定)/.test(line)) return true;
   if (/盖章.{0,8}生效|生效.{0,8}盖章/.test(line)) return true;
+  const explicitSignatureShape = SIGNATURE_PARTY_SEAL_RE.test(line)
+    || SIGNATURE_PARTY_RE.test(line)
+    || SIGNATURE_SEAL_LABEL_RE.test(line)
+    || SIGNATURE_ROLE_RE.test(line);
+  if (!explicitSignatureShape && /(?:应当|应|须|必须|不得|禁止|加盖|生效|确认|报价|投标|文件|条款|本合同|本协议|合同约定)/.test(line)) return true;
   // 句末标点通常是条款正文；但真实签署行（甲方（盖章）：…。）仍按签署标签识别。
-  if (/[。！？；;]$/.test(line)
-    && !SIGNATURE_PARTY_SEAL_RE.test(line)
-    && !SIGNATURE_PARTY_RE.test(line)) return true;
+  if (/[。！？；;]$/.test(line) && !explicitSignatureShape) return true;
   return false;
 }
 
@@ -471,10 +475,12 @@ function isInSignatureRegion(
 function isStrongSignatureMarkerLine(text: string): boolean {
   const line = text.trim();
   if (!line || isOcrNoiseLine(line)) return false;
-  if (SIGNATURE_PARTY_SEAL_RE.test(line)) return true;
   if (looksLikeClauseBodyLine(line)) return false;
+  if (SIGNATURE_PARTY_SEAL_RE.test(line)) return true;
   if (SIGNATURE_PARTY_RE.test(line)) return true;
-  return SIGNATURE_STRONG_RE.test(line);
+  if (SIGNATURE_SEAL_LABEL_RE.test(line)) return true;
+  if (SIGNATURE_ROLE_RE.test(line)) return true;
+  return false;
 }
 
 /** 首部“甲方：公司名”类型声明不能用宽松文末区；带公司名的裸声明只接受严格末尾 25%。 */
@@ -488,7 +494,7 @@ function isSignatureMarkerLineInRegion(
   const trimmed = line.text.trim();
   const start = line.trimStart;
   if (start >= text.length * 0.75) return true;
-  const hasSeal = SIGNATURE_STRONG_RE.test(trimmed) || SIGNATURE_PARTY_SEAL_RE.test(trimmed);
+  const hasSeal = SIGNATURE_PARTY_SEAL_RE.test(trimmed) || SIGNATURE_SEAL_LABEL_RE.test(trimmed) || SIGNATURE_ROLE_RE.test(trimmed);
   // 盖章/签字行可位于合同后半段（常见：签署区后还有附件/报价单），不要求落在最后 25%。
   if (hasSeal && start >= text.length * 0.5) return true;
   if (!isInSignatureRegion(line, index, lines, text)) return false;
@@ -586,14 +592,14 @@ export function signatureTailAnchor(
       endIndex = i;
     }
     const ev = makeEvidence(structure, clauses, lines[markerIndex]!.trimStart, lines[endIndex]!.trimEnd);
-    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote, noiseOptions)) return ev;
+    if (ev.quote.trim().length > 0 && (!ocr || !isOcrNoiseQuote(ev.quote, noiseOptions))) return ev;
   }
 
   // 2) 无签署区标记：最后一条真实条款正文行（已排除水印/页眉页脚/页标题），不取全文最后一行。
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]!;
     const ev = makeEvidence(structure, clauses, line.trimStart, line.trimEnd);
-    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote, noiseOptions)) return ev;
+    if (ev.quote.trim().length > 0 && (!ocr || !isOcrNoiseQuote(ev.quote, noiseOptions))) return ev;
   }
   return null;
 }

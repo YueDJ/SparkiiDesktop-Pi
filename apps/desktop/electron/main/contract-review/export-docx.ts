@@ -272,8 +272,19 @@ function quoteDisplay(item: ReviewItem): string {
   return item.unlocated === true || !item.quote.trim() ? UNLOCATED_QUOTE_TEXT : item.quote;
 }
 
-function unlocatedItemCount(items: readonly ReviewItem[]): number {
-  return items.filter((item) => item.unlocated === true || !item.quote.trim()).length;
+function isUnlocatedItem(item: ReviewItem): boolean {
+  return item.unlocated === true || !item.quote.trim();
+}
+
+function unlocatedItemCount(
+  items: readonly ReviewItem[],
+  decisions?: ReviewDecisionsFile | null,
+): number {
+  return items.filter((item) => {
+    if (!isUnlocatedItem(item)) return false;
+    if (decisions && resolveDecisionForItem(item, decisions).status === 'ignored') return false;
+    return true;
+  }).length;
 }
 
 export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<ContractExportDocxOutput> {
@@ -451,7 +462,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
   });
   let buffer = await Packer.toBuffer(doc);
   buffer = await stripCommentsParts(buffer);
-  const unlocatedCount = unlocatedItemCount(result.items);
+  const unlocatedCount = unlocatedItemCount(result.items, decisions);
   const warnings = unlocatedCount > 0
     ? [`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`]
     : [];
@@ -622,13 +633,14 @@ async function buildEditableDocx(
   if (comments.length === 0) buffer = await stripCommentsParts(buffer);
 
   const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
+  const unappliedAcceptedNonUnlocated = unappliedAccepted.filter((entry) => !isUnlocatedItem(entry.item));
   const warnings: string[] = [];
-  const unlocatedCount = unlocatedItemCount(input.result.items);
+  const unlocatedCount = unlocatedItemCount(input.result.items, input.decisions);
   if (unlocatedCount > 0) {
     warnings.push(`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`);
   }
-  if (unappliedAccepted.length > 0) {
-    warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`);
+  if (unappliedAcceptedNonUnlocated.length > 0) {
+    warnings.push(`有 ${unappliedAcceptedNonUnlocated.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`);
   }
   return { buffer, warnings, unappliedCount: unappliedAccepted.length };
 }

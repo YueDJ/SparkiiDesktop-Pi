@@ -12,6 +12,7 @@
 import type { DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
 import {
   getOcrNoiseOptions,
+  isOcrDocumentStructure,
   prepareOcrQuote,
   type OcrNoiseFilterOptions,
 } from '../../../../../packages/connectors/src/document/ocr-noise.js';
@@ -243,8 +244,8 @@ function locateQuote(
 ): LocatedQuote | null {
   const noiseOptions = noiseOptionsOverride ?? getOcrNoiseOptions(structure);
   let quote = typeof rawQuote === 'string' ? rawQuote : '';
-  // 水印/页眉页脚/OCR 页标题黑名单：确定性噪声行拒绝；纯弱页脚拒绝；正文+弱页脚剥离弱行后再回查。
-  {
+  // 仅 OCR 结构应用水印/页眉页脚 quote 黑名单；非 OCR（DOCX/PDF/txt）合法表格/正文引用不受影响。
+  if (isOcrDocumentStructure(structure)) {
     const prepared = prepareOcrQuote(quote, noiseOptions);
     if (prepared.rejected) return null;
     quote = prepared.quote;
@@ -562,6 +563,7 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
   };
 
   const noiseOptions = input.ocrNoiseOptions ?? getOcrNoiseOptions(structure);
+  const ocrSource = isOcrDocumentStructure(structure);
 
   // ---- 1) 确定性发现：锁规则值 + 回查原文 + 规则/法条证据 ----
   for (const rawItem of input.deterministicFindings ?? []) {
@@ -575,12 +577,14 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
     const explicitUnlocated = rawItem.unlocated === true && !(rawItem.quote ?? '').trim();
     let expectedQuote = rawItem.quote ?? '';
     if (!explicitUnlocated) {
-      const prepared = prepareOcrQuote(expectedQuote, noiseOptions);
-      if (prepared.rejected) {
-        diagnostics.droppedUnverified += 1;
-        continue;
+      if (ocrSource) {
+        const prepared = prepareOcrQuote(expectedQuote, noiseOptions);
+        if (prepared.rejected) {
+          diagnostics.droppedUnverified += 1;
+          continue;
+        }
+        expectedQuote = prepared.quote;
       }
-      expectedQuote = prepared.quote;
       if (!normalizeForMatch(expectedQuote)) {
         diagnostics.droppedUnverified += 1;
         continue;
@@ -776,11 +780,34 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
 
     // 2a) 与确定性发现同规则同 anchor（或同 quote / 位置重叠）→ 合并为 deterministic+llm，
     //     保留确定性级/档/proposedText/fallback/anchor，仅补 rationale/证据/法条。
-    const mergeTarget = deterministicItems.find((det) => det.ruleId === rule.id
-      && (det.checkPointId === checkPointId || !det.checkPointId)
-      && (det.unlocated === true
-        || normalizeForMatch(det.quote) === normalizeForMatch(located.quote)
+    const sameRuleCheckpoint = (det: ReviewItem): boolean => det.ruleId === rule.id
+      && (det.checkPointId === checkPointId || !det.checkPointId);
+    let mergeTarget = deterministicItems.find((det) => sameRuleCheckpoint(det)
+      && det.unlocated !== true
+      && (normalizeForMatch(det.quote) === normalizeForMatch(located.quote)
         || samePosition(det.anchor, located.anchor)));
+    if (!mergeTarget) {
+      const unlocatedCandidates = deterministicItems.filter((det) => sameRuleCheckpoint(det) && det.unlocated === true);
+      if (unlocatedCandidates.length === 1) {
+        mergeTarget = unlocatedCandidates[0];
+      } else if (unlocatedCandidates.length > 1) {
+        // 多个同 rule/checkpoint 的未定位缺项（如模板多锁定条款缺失）：按缺项标识匹配，
+        // 匹配不到时保留独立 LLM 项，不把 A 条款 quote 误挂到首个 B 条款 unlocated 项。
+        const draftRecord = draft as Record<string, unknown>;
+        const draftDetails = asRecord(draftRecord.details) ?? {};
+        const draftAnchor = asRecord(draft.anchor) ?? {};
+        const draftClauseNo = typeof draftAnchor.clauseNo === 'string' ? draftAnchor.clauseNo : undefined;
+        const draftKey = typeof draftRecord.key === 'string'
+          ? draftRecord.key
+          : (typeof draftDetails.key === 'string' ? draftDetails.key : undefined);
+        mergeTarget = unlocatedCandidates.find((det) => {
+          const details = det.details ?? {};
+          if (draftClauseNo && String(details.clauseNo ?? '') === draftClauseNo) return true;
+          if (draftKey && String(details.key ?? '') === draftKey) return true;
+          return false;
+        });
+      }
+    }
     if (mergeTarget) {
       const targetIndex = items.indexOf(mergeTarget);
       if (targetIndex >= 0) {

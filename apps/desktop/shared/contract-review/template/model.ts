@@ -43,6 +43,15 @@ export function alignTemplateClauses(
   clauses: EngineClause[] = splitClauses(structure),
 ): TemplateClauseAlignment[] {
   const byNumber = new Map<number, EngineClause>();
+  const clauseRank = (clauseNo?: string): number => {
+    if (!clauseNo) return 0;
+    if (/^第[一二三四五六七八九十百千零〇两0-9]+条/.test(clauseNo)) return 4;
+    if (/^\d+[.、]?$/.test(clauseNo)) return 3;
+    if (/^\d+(?:\.\d+)+/.test(clauseNo)) return 2;
+    if (/^[一二三四五六七八九十]+[、.．]/.test(clauseNo)) return 1;
+    if (/^[（(]/.test(clauseNo)) return 0;
+    return 1;
+  };
   // 只合并相邻且 clauseNo 完全相同的续条（OCR 跨页/噪声 gap 断条）；
   // 不把不同编号体系（如 1. 与 第1条、或误识别的（二））按数字硬并。
   let cursor = 0;
@@ -60,10 +69,13 @@ export function alignTemplateClauses(
       if (parseClauseNumber(next.clauseNo) !== no) break;
       end += 1;
     }
-    if (!byNumber.has(no)) {
-      byNumber.set(no, end > cursor + 1
-        ? { ...first, text: clauses.slice(cursor, end).map((clause) => clause.text).join('\n') }
-        : first);
+    const candidate = end > cursor + 1
+      ? { ...first, text: clauses.slice(cursor, end).map((clause) => clause.text).join('\n') }
+      : first;
+    const existing = byNumber.get(no);
+    // 编号别名冲突（如独立 bracket（二） 与 第2条 都解析为 2）时优先 第N条/顶层数字。
+    if (!existing || clauseRank(candidate.clauseNo) > clauseRank(existing.clauseNo)) {
+      byNumber.set(no, candidate);
     }
     cursor = end;
   }

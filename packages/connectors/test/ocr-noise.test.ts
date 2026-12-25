@@ -76,6 +76,8 @@ describe('OCR noise detection (watermark/header/footer/page heading)', () => {
     expect(isOcrNoiseLine('扫描全能王。')).toBe(true);
     expect(isOcrNoiseLine('3亿人都在用的扫描App。')).toBe(true);
     expect(isOcrNoiseLine('Created with Adobe Scan')).toBe(true);
+    expect(isOcrNoiseLine('扫描全能王导出')).toBe(true);
+    expect(isOcrNoiseLine('扫描全能王分享')).toBe(true);
     expect(isOcrNoiseLine('正文说明不得使用扫描全能王。')).toBe(false);
   });
 });
@@ -231,6 +233,25 @@ describe('OCR noise filtering content-protection regressions (BLOCK 3)', () => {
     expect(texts).toContain('2/5');
     // 冒号页眉在 5/5 页重复命中 -> 剔除
     expect(texts.some((text) => text.startsWith('公司名称：'))).toBe(false);
+  });
+
+  it('keeps repeated form/signature field lines at page edges', () => {
+    const markdown = [
+      '# 第 1 页',
+      '第一条 内容',
+      '正文一。',
+      '签字：',
+      '日期：',
+      '# 第 2 页',
+      '第二条 内容',
+      '正文二。',
+      '签字：',
+      '日期：',
+    ].join('\n');
+    const built = buildOcrStructure(markdown);
+    const texts = built.structure.blocks.map((block) => block.text);
+    expect(texts).toContain('签字：');
+    expect(texts).toContain('日期：');
   });
 
   it('does not rebuild noise clauses from legacy persisted OCR empty-block structure', () => {

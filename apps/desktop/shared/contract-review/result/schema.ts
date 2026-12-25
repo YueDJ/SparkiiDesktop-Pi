@@ -231,6 +231,10 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
   if (unlocated === true && quote.length > 0) {
     fail(`${path}.quote`, 'unlocated 项不得携带原文引用');
   }
+  if (unlocated === true
+    && evidence.some((entry) => entry.kind === 'contract' && entry.quote.length > 0)) {
+    fail(`${path}.evidence`, 'unlocated 项的合同证据 quote 必须为空');
+  }
   let details: Record<string, unknown> | undefined;
   if (rec.details !== undefined) {
     const rawDetails = requireRecord(rec.details, `${path}.details`);

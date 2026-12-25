@@ -205,7 +205,7 @@ function watermarkRemainder(line: string, options: OcrNoiseFilterOptions): { mat
   // 去除常见品牌/扫描工具前后缀（仅 ASCII 品牌缩写或已知水印词缀；任意中文正文会保留下来）
   let remainder = work
     .replace(/(?:createdwith|app|scan|scanner|camscanner|adobe|microsoft|office|lens|pdf|pro|hd)/g, '')
-    .replace(/(?:由|扫描|生成|提供|技术支持|出品|水印|专业版|免费版|cs)/g, '');
+    .replace(/(?:由|扫描|生成|提供|技术支持|导出|分享|下载|官网|软件|出品|水印|专业版|免费版|cs)/g, '');
   // 允许 1-4 位纯 ASCII/数字品牌标识（如 CS、V1）
   if (/^[a-z0-9]{1,4}$/.test(remainder)) remainder = '';
   return { matched: true, remainder };
@@ -319,6 +319,8 @@ export function isRunningHeaderFooterCandidate(rawLine: string): boolean {
   if (/\d{4}\s*[年\-/.]\s*\d{1,2}/.test(line)) return false;
   // 带句子标点的行默认不当可重复页边行（避免误删跨页重复正文/说明句）
   if (/[。；;]/.test(line)) return false;
+  // 签署/日期/金额/表单字段行即使跨页重复也可能是合法表单项，不当页眉页脚删除。
+  if (/^(?:签字|签名|日期|签订日期|签署日期|金额|合计|项目名称|甲方|乙方|供应商|采购方|联系人|电话)\s*[:：]/.test(line)) return false;
   if (/(?:序号|采购内容|采购类型|采购预算|金额|数量|单价|备注|合计|税率|含税总价|不含税总价|规格型号)/.test(line)) return false;
   return true;
 }
