@@ -62,6 +62,8 @@ export interface ProjectSource {
   kind: 'tender-radar';
   /** 商机 id（雷达侧的 `targetTenderId`）：判重的键。 */
   targetTenderId: string;
+  /** P2 additive: 来源机会 id；判重仍只看 targetTenderId。 */
+  opportunityId?: string;
   /** 导入时刻（毫秒）：同一商机有多份时取最新的一份。 */
   importedAt: number;
   /** 平台 userId；缺省/空视为 `'local'`（待认领）。 */
@@ -247,12 +249,16 @@ export function normalizeSource(value: unknown): ProjectSource | undefined {
   const accountId = typeof record.accountId === 'string' && record.accountId.trim()
     ? record.accountId.trim()
     : undefined;
+  const opportunityId = typeof record.opportunityId === 'string' && record.opportunityId.trim()
+    ? record.opportunityId.trim()
+    : undefined;
   const snapshot = normalizeSourceSnapshot(record.snapshot);
   return {
     kind: 'tender-radar',
     targetTenderId,
     importedAt,
     ...(accountId !== undefined ? { accountId } : {}),
+    ...(opportunityId !== undefined ? { opportunityId } : {}),
     ...(snapshot !== undefined ? { snapshot } : {}),
   };
 }

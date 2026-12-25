@@ -847,6 +847,8 @@ export interface SparkiiApi {
     agentId: string;
     targetTenderId: string;
     source?: 'renderer' | 'tool';
+    /** P2 additive: 机会详情导入时携带的机会 id（判重仍只看 targetTenderId）。 */
+    opportunityId?: string;
     /** F4 的「新建一份」：显式新建第二份，跳过“已导入就复用”的判重（旧的不删）。 */
     force?: boolean;
   }): Promise<BidImportCommandResult>;

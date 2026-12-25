@@ -8,6 +8,9 @@ import { TenderRadarError, buildTenderSearchQuery, formatIfMatch, hasTenderServe
 import type { AnalysisStatus, AnnotationImportResult, NewsDetailItem, NewsItem, Tender, TenderConflictCurrent, TenderWriteLifecycle, Usage } from '@sparkii/connectors';
 import { Icon } from './components/icons.js';
 import { RadarList, type RadarCounts, type RadarFacets, type RemovedRow } from './components/radar-list.js';
+import { RadarOpportunities } from './components/radar-opportunities.js';
+import { RadarOpportunityDetail } from './components/radar-opportunity-detail.js';
+import { RadarAccounts } from './components/radar-accounts.js';
 import { RadarDetail, type AttachmentBytes, type AttachmentCopy, type DetailActions } from './components/radar-detail.js';
 import { TenderForbiddenPanel, TenderRemovedPanel } from './components/radar-state-panels.js';
 import { RadarAnnotations } from './components/radar-annotations.js';
@@ -38,7 +41,7 @@ import {
 } from './attachment-cache.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
+  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities,
   isPrivate, localExport, NEWS_PAGE_LIMIT, newsTickerState, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, unreadCount, usageForbidden,
   writeConfirmCopy,
   type AnnotationDraft, type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
@@ -468,6 +471,16 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   useEffect(() => { privacyRef.current = privacy; }, [privacy]);
   const [notice, setNotice] = useState<string | null>(null);
   const [listForbidden, setListForbidden] = useState(false);
+  const [crmTab, setCrmTab] = useState<'opportunities' | 'announcements' | 'accounts'>('announcements');
+  const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [crmEpoch, setCrmEpoch] = useState(0);
+  const [bidLookups, setBidLookups] = useState<Record<string, BidImportLookup>>({});
+  const [oppBidBusy, setOppBidBusy] = useState(false);
+  const [oppBidError, setOppBidError] = useState<string | null>(null);
+  const probedOppBidsRef = useRef<Set<string>>(new Set());
+  const oppBidInFlightRef = useRef(false);
+  const crmDefaultAppliedRef = useRef(false);
   const mounted = useRef(true);
   const reloadRef = useRef<(() => void) | null>(null);
   const settingsReloadRef = useRef<(() => void) | null>(null);
@@ -595,6 +608,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setFilters((current) => ({ ...DEFAULT_FILTERS, scope: current.scope, sort: current.sort, archiveState: 'active' }));
     taskRuntimeRef.current?.store.resetForAccountSwitch();
     resetNewsForInactive();
+    setSelectedOpportunityId(null);
+    setSelectedAccountId(null);
+    setBidLookups({});
+    setOppBidError(null);
+    setOppBidBusy(false);
+    probedOppBidsRef.current.clear();
+    setCrmEpoch((value) => value + 1);
     if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', normalizedCode ? { code: normalizedCode } : {});
   }, [invokeLocalAction, resetNewsForInactive]);
   useEffect(() => {
@@ -716,6 +736,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setUsage(null);
         setUsageAccess('unread');
         resetNewsForInactive();
+        setSelectedOpportunityId(null);
+        setSelectedAccountId(null);
+        setBidLookups({});
+        setOppBidError(null);
+        setOppBidBusy(false);
+        probedOppBidsRef.current.clear();
+        crmDefaultAppliedRef.current = false;
+        setCrmTab('announcements');
+        setCrmEpoch((value) => value + 1);
         setSettingsError(null);
         setAnnotationCapabilities(DISABLED_ANNOTATION_CAPABILITIES);
         taskRuntimeRef.current?.store.resetForAccountSwitch();
@@ -2757,11 +2786,15 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const bidImporter = useMemo(() => createBidImporter({
     // PR-2：**一个**命令（主进程）做完全部事，渲染层不再预检、不再自己拼 promptContext。
     // `ok:true` 只在 `project.json` 落盘之后回来；失败已在主进程回滚（`residue` 带回残留）。
-    importTender: async (targetTenderId, _action, force) => {
+    importTender: async (targetTenderId, _action, force, opportunityId) => {
       const command = platformApi().bidImportTender;
       if (typeof command !== 'function') return { ok: false, code: 'UNAVAILABLE' };
       // `force` 只来自 F4 的「新建一份」：显式新建第二份，旧的那份不删。
-      return command({ agentId: BID_IMPORT_AGENT, targetTenderId, source: 'renderer', ...(force ? { force: true } : {}) });
+      return command({
+        agentId: BID_IMPORT_AGENT, targetTenderId, source: 'renderer',
+        ...(opportunityId ? { opportunityId } : {}),
+        ...(force ? { force: true } : {}),
+      });
     },
     openSession: (sessionId) => platformApi().openAgentSession?.(BID_IMPORT_AGENT, sessionId),
     // 持久判重：surface 重挂载（Map 冷）后靠它认出「这条商机已经导入过」。
@@ -2803,6 +2836,97 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       ? 'expired'
       : platformStatus?.state === 'probing' ? 'unconfirmed' : accountIdentity;
   identityRef.current = effectiveIdentity;
+  const crmActive = crmEnabled && effectiveIdentity === 'confirmed';
+  const crmEffectiveTab = crmActive ? (crmDefaultAppliedRef.current ? crmTab : 'opportunities') : 'announcements';
+  useEffect(() => {
+    if (!crmActive) {
+      crmDefaultAppliedRef.current = false;
+      setCrmTab('announcements');
+      setSelectedOpportunityId(null);
+      setSelectedAccountId(null);
+      return;
+    }
+    if (!crmDefaultAppliedRef.current) {
+      crmDefaultAppliedRef.current = true;
+      setCrmTab('opportunities');
+    }
+  }, [crmActive]);
+  const openOpportunityById = useCallback((opportunityId: string) => {
+    crmDefaultAppliedRef.current = true;
+    setSelectedOpportunityId(opportunityId);
+    setCrmTab('opportunities');
+  }, []);
+  const openAccountById = useCallback((accountId: string) => {
+    crmDefaultAppliedRef.current = true;
+    setSelectedAccountId(accountId);
+    setCrmTab('accounts');
+  }, []);
+  const openTenderFromOpportunity = useCallback((tenderId: string) => {
+    const existing = itemsRef.current.find((row) => !isPrivate(row) && row.id === tenderId);
+    if (existing) { setCrmTab('announcements'); openItem(existing); return; }
+    void (async () => {
+      try {
+        const fresh = await apiRef.current.client.getTender(tenderId);
+        if (!mounted.current) return;
+        setItems((current) => current.some((row) => row.id === tenderId) ? current : [...current, fresh]);
+        setCrmTab('announcements');
+        openItem(fresh);
+      } catch (reason) {
+        if (mounted.current) setOperationError(describeError(reason));
+      }
+    })();
+  }, [openItem]);
+  const probeOppBids = useCallback((tenderIds: string[]) => {
+    const missing = tenderIds.filter((id) => !probedOppBidsRef.current.has(id));
+    if (!missing.length) return;
+    for (const id of missing) probedOppBidsRef.current.add(id);
+    void bidImporter.probeMany(missing).then(async (hits) => {
+      if (!mounted.current) return;
+      const resolved: Array<[string, BidImportLookup]> = [...hits.entries()];
+      if (resolved.length === 0 && missing.length === 1) {
+        const single = await bidImporter.probe(missing[0]!);
+        if (single) resolved.push([missing[0]!, single]);
+      }
+      if (!mounted.current || resolved.length === 0) return;
+      setBidLookups((current) => {
+        const next = { ...current };
+        for (const [target, hit] of resolved) next[target] = hit;
+        return next;
+      });
+    }).catch(() => undefined);
+  }, [bidImporter]);
+  const importOpportunityTender = useCallback(async (tenderId: string) => {
+    const opportunityId = selectedOpportunityId;
+    if (!opportunityId || oppBidInFlightRef.current) return;
+    if (offline) {
+      setOppBidError('当前离线，联网后才能提交');
+      return;
+    }
+    oppBidInFlightRef.current = true;
+    setOppBidBusy(true);
+    setOppBidError(null);
+    try {
+      const result = await bidImporter.importOnce(tenderId, { opportunityId });
+      if (!mounted.current) return;
+      if (!result.ok) {
+        const detail = result.failure?.detail ? `：${result.failure.detail}` : '';
+        setOppBidError(`${result.failure?.message ?? '导入没有完成'}${detail}`);
+        return;
+      }
+      setBidLookups((current) => ({
+        ...current,
+        [tenderId]: { ...(current[tenderId] ?? {}), sessionId: result.sessionId },
+      }));
+    } catch (reason) {
+      if (mounted.current) setOppBidError(describeError(reason));
+    } finally {
+      oppBidInFlightRef.current = false;
+      if (mounted.current) setOppBidBusy(false);
+    }
+  }, [bidImporter, offline, selectedOpportunityId]);
+  const openOppBidProject = useCallback((tenderId: string) => {
+    void bidImporter.openImported(tenderId);
+  }, [bidImporter]);
   useEffect(() => {
     if (!modeLabel || !capabilityLoaded || !platformStatusResolved) return;
     if (effectiveIdentity !== 'confirmed') {
@@ -2905,7 +3029,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     const refreshLookup = () => {
       bidImporter.clearCache();
       probedTargetsRef.current.clear();
+      probedOppBidsRef.current.clear();
       setImportedRows({});
+      setBidLookups({});
     };
     const offProject = api.on?.('project-changed', () => refreshLookup());
     const offAccount = api.on?.('radar-cache-changed', (payload) => {
@@ -3247,7 +3373,54 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       />
     </div> : null}
     <div className="radar-workspace"><div className="radar-content">
-      {view === 'list' || (!selected && !detailForbidden) ? <RadarList
+      {crmActive ? <div className="crm-nav" role="tablist" aria-label="招标雷达导航" data-testid="crm-nav">
+        <button type="button" role="tab" aria-selected={crmEffectiveTab === 'opportunities'} className={`seg ${crmEffectiveTab === 'opportunities' ? 'active' : ''}`} data-testid="crm-nav-opportunities" onClick={() => { crmDefaultAppliedRef.current = true; setCrmTab('opportunities'); setSelectedOpportunityId(null); }}>机会</button>
+        <button type="button" role="tab" aria-selected={crmEffectiveTab === 'announcements'} className={`seg ${crmEffectiveTab === 'announcements' ? 'active' : ''}`} data-testid="crm-nav-announcements" onClick={() => { crmDefaultAppliedRef.current = true; setCrmTab('announcements'); setSelectedOpportunityId(null); }}>公告</button>
+        <button type="button" role="tab" aria-selected={crmEffectiveTab === 'accounts'} className={`seg ${crmEffectiveTab === 'accounts' ? 'active' : ''}`} data-testid="crm-nav-accounts" onClick={() => { crmDefaultAppliedRef.current = true; setCrmTab('accounts'); setSelectedAccountId(null); }}>客户</button>
+      </div> : null}
+      {crmActive && crmEffectiveTab === 'opportunities' ? (selectedOpportunityId
+        ? <RadarOpportunityDetail
+          key={`${crmEpoch}:${selectedOpportunityId}`}
+          client={apiRef.current.client}
+          opportunityId={selectedOpportunityId}
+          offline={offline}
+          bidLookups={bidLookups}
+          bidBusy={oppBidBusy}
+          bidError={oppBidError}
+          onProbeBids={probeOppBids}
+          onImportTender={(tenderId) => { void importOpportunityTender(tenderId); }}
+          onOpenBidProject={openOppBidProject}
+          onDismissBidError={() => setOppBidError(null)}
+          onBack={() => setSelectedOpportunityId(null)}
+          onOpenAccount={openAccountById}
+          onOpenTender={openTenderFromOpportunity}
+          localContactAvailable={(tenderId) => { const contact = storeRef.current.contactFor(tenderId); return Boolean(contact?.name || contact?.phone); }}
+          onDeleteLocalContact={(ownerId) => { void deleteLocalContact(ownerId); }}
+          onForbidden={(code) => applyForbiddenUiState(code)}
+          onNotice={setNotice}
+        />
+        : <RadarOpportunities
+          key={crmEpoch}
+          client={apiRef.current.client}
+          forbidden={listForbidden || detailForbidden}
+          offline={offline}
+          onOpenOpportunity={openOpportunityById}
+          onViewAnnouncements={() => setCrmTab('announcements')}
+          onForbidden={(code) => applyForbiddenUiState(code)}
+          onNotice={setNotice}
+        />)
+        : crmActive && crmEffectiveTab === 'accounts' ? <RadarAccounts
+          key={crmEpoch}
+          client={apiRef.current.client}
+          selectedAccountId={selectedAccountId}
+          forbidden={listForbidden || detailForbidden}
+          offline={offline}
+          onSelectAccount={setSelectedAccountId}
+          onOpenOpportunity={openOpportunityById}
+          onForbidden={(code) => applyForbiddenUiState(code)}
+          onNotice={setNotice}
+        />
+        : (view === 'list' || (!selected && !detailForbidden) ? <RadarList
         items={visibleItems} facets={facets} counts={counts}
         hasMore={searchActive ? searchHasMore : hasMore}
         serverTotal={searchActive ? undefined : serverTotal}
@@ -3267,6 +3440,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         offline={offline} onRefresh={() => void load()} onOpen={openItem} onManual={() => setManualOpen(true)} onNotice={setNotice} selectedId={lastViewedId}
         imported={importedRows} onOpenImported={openImportedRow}
         removed={removedRows} removedRowIds={removedRowIds} onAcknowledgeRemoved={acknowledgeRemoved}
+        crmEnabled={crmActive}
+        onOpenOpportunity={openOpportunityById}
       /> : <>
         <button className="back-btn" onClick={() => { setView('list'); clearSelected(); setDetailError(null); setDetailForbidden(false); setDetailRemoved(null); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
         {degradedImported && selected && selectedLocalImported ? <ImportedProjectFallback projectName={selectedLocalImported.projectName} snapshot={selectedLocalImported.snapshot} importedAt={selectedLocalImported.importedAt} error={detailError} onOpen={() => openImportedRow(selected)} />
@@ -3280,8 +3455,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
               onBack={() => { setView('list'); clearSelected(); setDetailRemoved(null); if (contextMode === 'tender') { setContextMode('list'); recordLastContext('list'); } }}
               {...(selected && selectedLocalImported ? { projectName: selectedLocalImported.projectName, onOpenImported: () => openImportedRow(selected) } : {})}
             />
-              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} annotationPanel={annotationPanel} offline={offline} lifecycleEnabled={lifecycleEnabled} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
-      </>}
+              : selected ? <RadarDetail item={selected} items={visibleItems} notes={selectedNotes} analysis={analysis} progress={null} task={selectedTaskView} generating={selectedId ? submittingIds.has(selectedId) : false} busy={busy} error={detailError} attachmentWarning={attachmentWarning} attachmentCacheRevision={attachmentCacheRevision} onDismissAttachmentWarning={() => setAttachmentWarning(null)} onError={setDetailError} onSelect={openItem} actions={detailActions} localContactAvailable={localContactAvailable} onRefreshDetail={() => setDetailRevision((revision) => revision + 1)} onRetryHydrate={() => { if (selectedId) taskSupervisor.retryHydrate(selectedId); }} bidSlot={bidSlot} quota={dailyQuota(usage, usageAccess)} bidImported={bidImported} annotationPanel={annotationPanel} offline={offline} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmActive} onDismissError={() => setDetailError(null)} onReadForbidden={(code) => applyForbiddenUiState(code)} /> : null}
+      </>)}
     </div>
     {/* 收起态不用 display:none：面板继续参与布局，聊天里的滚动/测量（自动贴底、消息高度）
         才不会因为开关而失真。可见性交给 CSS 的 visibility + 位移，交互交给 inert。 */}

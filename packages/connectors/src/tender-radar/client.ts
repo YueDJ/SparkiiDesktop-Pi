@@ -9,6 +9,9 @@ import {
   normalizeContactConflictCurrent,
   normalizeOpportunityConflictCurrent,
   normalizeStageList,
+  type AccountList,
+  type AccountListQuery,
+  type AccountObject,
   type Analysis,
   type AnalysisExport,
   type AnalysisFeedback,
@@ -22,6 +25,10 @@ import {
   type AnnotationUpdateInput,
   type AnnotationWriteResult,
   type AnalysisProgress,
+  type Contact,
+  type ContactList,
+  type ContactListQuery,
+  type ContactWriteInput,
   type CreateAnalysisInput,
   type CreateAnalysisResult,
   type CurrentUser,
@@ -30,6 +37,13 @@ import {
   type NewsItem,
   type NewsListQuery,
   type NewsPage,
+  type OpportunityArchiveWriteInput,
+  type OpportunityDetail,
+  type OpportunityList,
+  type OpportunityListQuery,
+  type OpportunityStageWriteInput,
+  type OpportunityWriteOptions,
+  type OpportunityWriteResult,
   type P2TenderWriteAdditive,
   type ProductCard,
   type SharedOpportunityInput,
@@ -66,8 +80,11 @@ import {
 } from './types.js';
 import { containsContactData } from './redaction.js';
 import {
+  normalizeAccountList, normalizeAccountObject,
   normalizeAnnotation, normalizeAnnotationImportResult, normalizeAnnotationList,
+  normalizeContactList, normalizeContactWriteResult,
   normalizeCurrentUser, normalizeDocument, normalizeNewsDetail, normalizeNewsLegacy, normalizeNewsPage,
+  normalizeOpportunityDetail, normalizeOpportunityList, normalizeOpportunityWriteResult,
   normalizeSimilarCases, normalizeSimilarCasesPage, normalizeTender, normalizeTenderDelta, normalizeTenderList,
   normalizeTimeline, normalizeUsage,
 } from './normalize.js';
@@ -272,6 +289,61 @@ function tenderWriteAdditive(raw: unknown): P2TenderWriteAdditive {
   }
   if (typeof source.creditCodeMissing === 'boolean') additive.creditCodeMissing = source.creditCodeMissing;
   return additive;
+}
+
+function crmCodePoints(value: string): number {
+  return [...value].length;
+}
+
+/** Shared P2 `q` pre-check (contract v1.3 §6.1.1/§6.3.0; spec §3.2 table). */
+function crmSearchQuery(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') throw new TenderRadarError('VALIDATION_ERROR', '搜索关键词不能超过 128 字');
+  const trimmed = raw.trim();
+  if (crmCodePoints(raw) > 128 || crmCodePoints(trimmed) > 128) {
+    throw new TenderRadarError('VALIDATION_ERROR', '搜索关键词不能超过 128 字');
+  }
+  return trimmed ? trimmed : undefined;
+}
+
+function crmLimit(value: unknown, fallback?: number): number | undefined {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 100) {
+    throw new TenderRadarError('VALIDATION_ERROR', '每页条数需为 1–100 的整数');
+  }
+  return value;
+}
+
+function crmAccountIdQuery(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') throw new TenderRadarError('VALIDATION_ERROR', '客户筛选无效');
+  const trimmed = raw.trim();
+  if (!trimmed || crmCodePoints(raw) > 64 || crmCodePoints(trimmed) > 64) {
+    throw new TenderRadarError('VALIDATION_ERROR', '客户筛选无效');
+  }
+  return trimmed;
+}
+
+function requiredWriteOptions(options: OpportunityWriteOptions | undefined, method = 'opportunity write'): OpportunityWriteOptions {
+  if (!options || typeof options !== 'object') throw new TenderRadarError('VALIDATION_ERROR', `${method} requires ifMatch and idempotencyKey`);
+  if (typeof options.ifMatch !== 'string' || !isValidIfMatch(options.ifMatch)) {
+    throw new TenderRadarError('VALIDATION_ERROR', 'If-Match must be W/"<revision>"');
+  }
+  if (typeof options.idempotencyKey !== 'string' || !isValidIdempotencyKey(options.idempotencyKey)) {
+    throw new TenderRadarError('VALIDATION_ERROR', 'Idempotency-Key must be 1..128 characters');
+  }
+  return options;
+}
+
+const CONTACT_WRITE_KEYS = ['name', 'title', 'phone', 'email', 'wechat', 'isPrimary', 'note'] as const;
+
+function contactWriteBody(input: ContactWriteInput): Record<string, unknown> {
+  const source = record(input);
+  const body: Record<string, unknown> = {};
+  for (const key of CONTACT_WRITE_KEYS) {
+    if (source[key] !== undefined) body[key] = source[key];
+  }
+  return body;
 }
 
 const NEWS_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -651,6 +723,166 @@ export class TenderRadarClient {
   getNewsConditional(id: string, options: TenderRadarRequestOptions = {}): Promise<TenderRadarConditionalRead<NewsDetailItem>> {
     const encoded = this.id(id);
     return this.conditionalRead('news', `detail:${encoded}`, this.read(`/v1/news/${encoded}`, options), normalizeNewsDetail, options);
+  }
+
+  /* ------------------------ P2 CRM-A endpoints ------------------------ */
+
+  listOpportunities(query: OpportunityListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<OpportunityList> {
+    let wireQuery: Record<string, string | number | boolean | undefined>;
+    try {
+      const wire: Record<string, string | number | boolean | undefined> = {};
+      if (query.scope !== undefined) {
+        if (query.scope !== 'active' && query.scope !== 'archived' && query.scope !== 'all') {
+          throw new TenderRadarError('VALIDATION_ERROR', 'scope must be active, archived or all');
+        }
+        wire.scope = query.scope;
+      }
+      if (query.stage !== undefined) {
+        const raw = String(query.stage);
+        const parts = raw.split(',');
+        if (!parts.length || parts.some((part) => !isStage(part))) {
+          throw new TenderRadarError('VALIDATION_ERROR', 'stage must be one of lead, following, bidding, submitted, won, lost');
+        }
+        wire.stage = parts.join(',');
+      }
+      const accountId = crmAccountIdQuery(query.accountId);
+      if (accountId !== undefined) wire.accountId = accountId;
+      const q = crmSearchQuery(query.q);
+      if (q !== undefined) wire.q = q;
+      if (query.mine !== undefined) {
+        if (query.mine !== 0 && query.mine !== 1) throw new TenderRadarError('VALIDATION_ERROR', 'mine must be 0 or 1');
+        wire.mine = query.mine;
+      }
+      if (query.from !== undefined) {
+        if (typeof query.from !== 'string' || !query.from.trim()) throw new TenderRadarError('VALIDATION_ERROR', 'from must be a non-empty string');
+        wire.from = query.from;
+      }
+      if (query.to !== undefined) {
+        if (typeof query.to !== 'string' || !query.to.trim()) throw new TenderRadarError('VALIDATION_ERROR', 'to must be a non-empty string');
+        wire.to = query.to;
+      }
+      const limit = crmLimit(query.limit);
+      if (limit !== undefined) wire.limit = limit;
+      if (typeof query.cursor === 'string' && query.cursor) wire.cursor = query.cursor;
+      wireQuery = wire;
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>({ ...this.read('/v1/opportunities', options), query: wireQuery })
+      .then(normalizeOpportunityList);
+  }
+
+  getOpportunity(id: string, options: TenderRadarRequestOptions = {}): Promise<OpportunityDetail> {
+    return this.request<unknown>(this.read(`/v1/opportunities/${this.id(id)}`, options))
+      .then(normalizeOpportunityDetail);
+  }
+
+  getOpportunityTimeline(id: string, options: TenderRadarRequestOptions = {}): Promise<TenderTimelineItem[]> {
+    return this.request<unknown>(this.read(`/v1/opportunities/${this.id(id)}/timeline`, options))
+      .then(normalizeTimeline);
+  }
+
+  updateOpportunityStage(id: string, body: OpportunityStageWriteInput, options: OpportunityWriteOptions): Promise<OpportunityWriteResult> {
+    let request: TenderRadarTransportRequest;
+    try {
+      const writeOptions = requiredWriteOptions(options, 'opportunity.stage');
+      const source = record(body);
+      if (!isStage(source.stage)) throw new TenderRadarError('VALIDATION_ERROR', 'stage must be one of lead, following, bidding, submitted, won, lost');
+      if (source.paused !== undefined && typeof source.paused !== 'boolean') throw new TenderRadarError('VALIDATION_ERROR', 'paused must be a boolean');
+      if (source.note !== undefined && typeof source.note !== 'string') throw new TenderRadarError('VALIDATION_ERROR', 'note must be a string');
+      const json: Record<string, unknown> = { stage: source.stage };
+      if (source.paused !== undefined) json.paused = source.paused;
+      if (source.note !== undefined) json.note = source.note;
+      request = {
+        ...this.writeRequest(`/v1/opportunities/${this.id(id)}/stage`, writeOptions),
+        method: 'PUT',
+        json,
+      };
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>(request).then(normalizeOpportunityWriteResult);
+  }
+
+  archiveOpportunity(id: string, body: OpportunityArchiveWriteInput = {}, options: OpportunityWriteOptions): Promise<OpportunityWriteResult> {
+    let request: TenderRadarTransportRequest;
+    try {
+      const writeOptions = requiredWriteOptions(options, 'opportunity.archive');
+      const source = record(body);
+      const json: Record<string, unknown> = {};
+      if (source.reason !== undefined) {
+        if (source.reason !== 'manual_abandoned') throw new TenderRadarError('VALIDATION_ERROR', 'reason must be manual_abandoned');
+        json.reason = source.reason;
+      }
+      request = {
+        ...this.writeRequest(`/v1/opportunities/${this.id(id)}/archive`, writeOptions),
+        method: 'POST',
+        json,
+      };
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>(request).then(normalizeOpportunityWriteResult);
+  }
+
+  listAccounts(query: AccountListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<AccountList> {
+    let wireQuery: Record<string, string | number | boolean | undefined>;
+    try {
+      const wire: Record<string, string | number | boolean | undefined> = {};
+      const q = crmSearchQuery(query.q);
+      if (q !== undefined) wire.q = q;
+      const limit = crmLimit(query.limit);
+      if (limit !== undefined) wire.limit = limit;
+      if (typeof query.cursor === 'string' && query.cursor) wire.cursor = query.cursor;
+      wireQuery = wire;
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>({ ...this.read('/v1/accounts', options), query: wireQuery })
+      .then(normalizeAccountList);
+  }
+
+  getAccount(id: string, options: TenderRadarRequestOptions = {}): Promise<AccountObject> {
+    return this.request<unknown>(this.read(`/v1/accounts/${this.id(id)}`, options))
+      .then(normalizeAccountObject);
+  }
+
+  listAccountContacts(accountId: string, query: ContactListQuery = {}, options: TenderRadarRequestOptions = {}): Promise<ContactList> {
+    let wireQuery: Record<string, string | number | boolean | undefined>;
+    try {
+      const limit = crmLimit(query.limit, 50)!;
+      const wire: Record<string, string | number | boolean | undefined> = { limit };
+      if (typeof query.cursor === 'string' && query.cursor) wire.cursor = query.cursor;
+      wireQuery = wire;
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>({ ...this.read(`/v1/accounts/${this.id(accountId)}/contacts`, options), query: wireQuery })
+      .then(normalizeContactList);
+  }
+
+  createAccountContact(accountId: string, input: ContactWriteInput, options: OpportunityWriteOptions): Promise<Contact> {
+    let request: TenderRadarTransportRequest;
+    try {
+      const writeOptions = requiredWriteOptions(options, 'account.contact.create');
+      request = {
+        ...this.writeRequest(`/v1/accounts/${this.id(accountId)}/contacts`, writeOptions),
+        method: 'POST',
+        json: contactWriteBody(input),
+      };
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>(request).then((raw) => {
+      const contact = normalizeContactWriteResult(raw);
+      if (!contact) throw new TenderRadarError('INTERNAL_ERROR', 'invalid contact response');
+      return contact;
+    });
+  }
+
+  updateContact(contactId: string, input: ContactWriteInput, options: OpportunityWriteOptions): Promise<Contact> {
+    let request: TenderRadarTransportRequest;
+    try {
+      const writeOptions = requiredWriteOptions(options, 'contact.update');
+      request = {
+        ...this.writeRequest(`/v1/contacts/${this.id(contactId)}`, writeOptions),
+        method: 'PATCH',
+        json: contactWriteBody(input),
+      };
+    } catch (error) { return Promise.reject(error); }
+    return this.request<unknown>(request).then((raw) => {
+      const contact = normalizeContactWriteResult(raw);
+      if (!contact) throw new TenderRadarError('INTERNAL_ERROR', 'invalid contact response');
+      return contact;
+    });
   }
 
   getDigest(options: TenderRadarRequestOptions = {}): Promise<Digest> {

@@ -200,12 +200,57 @@ export function resolveDecisionForItem(item: ReviewItem, decisions: ReviewDecisi
   };
 }
 
+/** 原文锚点降级（未验证/模糊/多处匹配）——UI 与导出共用的纯判定。 */
+export function isAnchorDegraded(item: ReviewItem): boolean {
+  const anchor = item.anchor;
+  return anchor?.verified === false || anchor?.ambiguous === true || anchor?.confidence === 'fuzzy';
+}
+
+/** 规则的人类可读标题（不暴露 reviewPointId/ruleId）。 */
+export function ruleLabelOf(item: ReviewItem): string {
+  const ruleEvidence = item.evidence?.find((ev) => ev.kind === 'rule');
+  if (ruleEvidence && ruleEvidence.kind === 'rule' && ruleEvidence.title?.trim()) return ruleEvidence.title.trim();
+  return '合同审查规则';
+}
+
+const INTERNAL_DATE_KEY_LABELS: Record<string, string> = {
+  sign_date: '签订日期',
+  effective_date: '生效日期',
+  start_date: '开始日期',
+  delivery_date: '交付日期',
+  acceptance_date: '验收日期',
+  warranty_end: '质保期截止',
+};
+
+/**
+ * 导出边界清洗 rationale（仅限已知内部标识，绝不无差别替换 snake_case）：
+ * - 旧结果 clause.presence 的 `缺失条款主题「<topic>」` 内部 key → 规则标题；
+ * - 旧结果 date-order 的内部日期键（sign_date/effective_date/...）→ 中文日期名；
+ * - 其余合法正文术语/主体名（如 acme_corp / service_level_agreement）原样保留。
+ */
+export function sanitizeUserFacingRationale(item: ReviewItem): string {
+  const raw = typeof item.rationale === 'string' ? item.rationale : '';
+  if (!raw) return '';
+  const label = ruleLabelOf(item);
+  let out = raw;
+  // clause.presence 旧结果："缺失条款主题「<internal_topic>」…"；只清洗该模式捕获到的 topic key（含同句重复引用）
+  const topicMatch = /缺失条款主题「([a-z][a-z0-9]*(?:_[a-z0-9]+)+)」/.exec(out);
+  if (topicMatch?.[1]) {
+    const key = topicMatch[1];
+    out = out.replaceAll(`「${key}」`, `「${label}」`);
+  }
+  // date-order 已知内部日期键 → 中文标签（其余未知 snake_case 不动）
+  out = out.replace(/\b(sign_date|effective_date|start_date|delivery_date|acceptance_date|warranty_end)\b/g, (key) => INTERNAL_DATE_KEY_LABELS[key] ?? key);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** 面向用户的人类可读依据：法规名 + 条号 + 版本 + 片段；不输出 entryId/checksum 等内部标识。 */
 export function legalBasisInline(item: ReviewItem): string {
   if (item.legalBasisStatus === 'not_found' || !item.legalBasisRefs || item.legalBasisRefs.length === 0) {
     return '未在法规库找到对应依据';
   }
   return item.legalBasisRefs
-    .map((ref) => `《${ref.lawName}》${ref.articleNo}（v${ref.version}）[entryId=${ref.entryId}, checksum=${ref.checksum}]：${ref.quote}`)
+    .map((ref) => `《${ref.lawName}》${ref.articleNo}（v${ref.version}）：${ref.quote}`)
     .join('；');
 }
 
@@ -218,9 +263,9 @@ export function formatExportCommentText(
   const parts: string[] = [];
   if (mode === 'accepted') parts.push(decision.edited ? '已采纳修改（用户编辑）' : '已采纳修改');
   if (decision.needsLegal || mode === 'legal') parts.push('需法务确认');
-  parts.push(`级别：${severityLabel(item.severity)}（${item.severity}）`);
-  parts.push(`档位：${negotiationTierLabel(tier)}（${tier}）`);
-  parts.push(`理由：${item.rationale}`);
+  parts.push(`级别：${severityLabel(item.severity)}`);
+  parts.push(`档位：${negotiationTierLabel(tier)}`);
+  parts.push(`理由：${sanitizeUserFacingRationale(item)}`);
   const basis = legalBasisInline(item);
   if (basis) parts.push(`依据：${basis}`);
   return parts.join('；');
@@ -351,7 +396,11 @@ export function planEditableDoc(
     const plan = ensureUnit(unit.id);
     const overlapsReplacement = plan.replacements.some((r) => located.start < r.end && located.end > r.start);
     const overlapsComment = plan.comments.some((c) => located.start < c.end && located.end > c.start);
-    if (overlapsReplacement || overlapsComment) continue;
+    if (overlapsReplacement || overlapsComment) {
+      // 重绝不静默丢弃：记录进附录并在导出 warnings 说明，避免需法务项无声消失。
+      unapplied.push({ item, decision, reason: 'overlap' });
+      continue;
+    }
     const commentId = addComment(item, decision, 'legal');
     plan.comments.push({
       start: located.start,
@@ -448,6 +497,12 @@ export function renderUnitTokens(
   }
   pushToken(tokens, { type: 'text', text: text.slice(cursor) });
   return tokens;
+}
+
+/** 导出时按当前结构实际定位该 item 的 quote（UI/测试/告警共用同一 locate 判定）。 */
+export function isQuoteLocatedInModel(model: EditableDocModel, item: ReviewItem): boolean {
+  if (!item.quote) return false;
+  return locateQuote(item.quote, item.anchor, model.units) !== null;
 }
 
 /** 清洁版应用后的纯文本（测试/预期等式用）。 */
