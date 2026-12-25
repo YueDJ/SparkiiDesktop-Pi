@@ -51,6 +51,7 @@ export function FindingDetail(props: FindingDetailProps) {
           <span className="cr-tag">{formatTier(decision.chosenTier ?? item.negotiationTier)}</span>
           {accepted ? <span className="cr-tag cr-tag--ok">已采纳</span> : null}
           {ignored ? <span className="cr-tag">已忽略</span> : null}
+          {item.unlocated || !item.quote.trim() ? <span className="cr-tag cr-tag--accent">原文未定位</span> : null}
           {item.needsConfirm ? <span className="cr-tag cr-tag--accent">需人工确认</span> : null}
           <span className="cr-dhead-meta">
             {item.anchor?.clauseNo ? `${item.anchor.clauseNo} · ` : ''}
@@ -75,8 +76,13 @@ export function FindingDetail(props: FindingDetailProps) {
             <button type="button" className="cr-icon-btn" aria-label="关闭错误提示" onClick={onCloseError}>×</button>
           </div>
         ) : null}
+        {item.unlocated || !item.quote.trim() ? (
+          <div className="cr-inline-note cr-warn-text" data-testid="unlocated-notice">
+            原文未定位：未找到可引用的真实签署区/正文上下文，本条不参与原文替换，请人工核对合同原文。
+          </div>
+        ) : null}
         <div className="cr-dsec">
-          <div className="cr-dquote"><b>原文</b> · {item.quote}</div>
+          <div className="cr-dquote"><b>原文</b> · {item.quote || '原文未定位（缺少可引用原文，请人工核对）'}</div>
         </div>
         <div className="cr-dsec">
           <div className="cr-dlabel"><span>为什么</span></div>

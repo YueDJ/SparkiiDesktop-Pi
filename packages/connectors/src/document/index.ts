@@ -37,6 +37,26 @@ export {
   parseDocxWithStructure,
 } from './structure.js';
 export type { BuildPdfStructureInput, StructureBuildResult } from './structure.js';
+export {
+  DEFAULT_OCR_HEADER_FOOTER_PATTERNS,
+  DEFAULT_OCR_WATERMARK_BLACKLIST,
+  DEFAULT_OCR_WATERMARK_PATTERNS,
+  detectRepeatedEdgeNoise,
+  getOcrNoiseOptions,
+  isOcrDeterministicNoiseLine,
+  isOcrDocumentStructure,
+  isOcrHeaderFooterLine,
+  isOcrNoiseLine,
+  isOcrNoiseQuote,
+  isOcrPageHeadingLine,
+  isOcrWatermarkLine,
+  isOcrWeakHeaderFooterLine,
+  OCR_STRUCTURE_PARSER_VERSION,
+  parseOcrPageHeadingLine,
+  prepareOcrQuote,
+  registerOcrNoiseOptions,
+} from './ocr-noise.js';
+export type { OcrNoiseFilterOptions, PreparedOcrQuote, RepeatedEdgeNoise } from './ocr-noise.js';
 
 export interface ParseDocumentOptions {
   /** 仅当为 true 时附带 ParsedDocument.structure；默认不计算（输出逐字不变）。 */

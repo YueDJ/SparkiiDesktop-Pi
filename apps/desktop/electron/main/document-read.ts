@@ -19,6 +19,7 @@ import {
   type PdfPageText,
   type ToolImage,
   type ToolResult,
+  type OcrNoiseFilterOptions,
 } from '@sparkii/connectors';
 import {
   DOCUMENT_PARSE_DISK_FULL,
@@ -62,6 +63,8 @@ export type DocumentReadContext = {
   agentDisplayName?: string;
   supportsVision?: boolean;
   imageLimits?: DocumentReadImageLimits;
+  /** 可选：OCR 水印/页眉页脚可配置黑名单（未提供时用 connector 默认规则） */
+  ocrNoiseFilter?: OcrNoiseFilterOptions;
 };
 
 export type RenderPagesJob = Pick<
@@ -86,6 +89,8 @@ export type ExecuteDocumentReadDeps = {
   needsRenderRuntime?: () => boolean;
   probePdf?: (path: string) => Promise<ProbePdfResult>;
   lowQualityThreshold?: number;
+  /** 可选：OCR 水印/页眉页脚可配置黑名单/模式（优先于 ctx.ocrNoiseFilter） */
+  ocrNoiseFilter?: OcrNoiseFilterOptions;
   log?: (entry: { fileName?: string; engine?: string; code?: string; error?: string }) => void;
 };
 
@@ -264,11 +269,15 @@ function attachStructure(
   };
 }
 
-function attachOcrStructure(result: ToolResult, includeStructure: boolean): ToolResult {
+function attachOcrStructure(
+  result: ToolResult,
+  includeStructure: boolean,
+  noiseOptions?: OcrNoiseFilterOptions,
+): ToolResult {
   if (!includeStructure || !result.ok) return result;
   const data = result.data as ParsedDocument | undefined;
   if (!data || typeof data.text !== 'string') return result;
-  const built = buildOcrStructure(data.text);
+  const built = buildOcrStructure(data.text, noiseOptions ?? {});
   return { ...result, data: attachStructure(data, built.structure, built.warnings) };
 }
 
@@ -491,7 +500,7 @@ async function runVision(
       ),
     };
     if (args.includeStructure === true) {
-      const built = buildOcrStructure(text);
+      const built = buildOcrStructure(text, deps.ocrNoiseFilter ?? ctx.ocrNoiseFilter ?? {});
       return { ok: true, data: attachStructure(data, built.structure, built.warnings), images };
     }
     return { ok: true, data, images };
@@ -531,6 +540,7 @@ export async function executeDocumentRead(
   const lowQualityThreshold = deps?.lowQualityThreshold ?? DEFAULT_LOW_QUALITY_THRESHOLD;
 
   try {
+    const ocrNoiseOptions = deps?.ocrNoiseFilter ?? ctx.ocrNoiseFilter;
     let probed: ProbePdfResult | null = null;
     let textLayer: string | null = '';
     let pageCount = 1;
@@ -583,7 +593,7 @@ export async function executeDocumentRead(
                 ...data,
                 meta: { ...data.meta, warnings: ['本地文字识别置信度较低，且未能生成页图；请核对原文。'] },
               },
-            }, includeStructure);
+            }, includeStructure, ocrNoiseOptions);
           }
           // 无 vision：保留 OCR 文本不丢弃，但必须给模型/用户明确低质量警告。
           const data = ocr.result.data as ParsedDocument;
@@ -596,9 +606,9 @@ export async function executeDocumentRead(
                 warnings: [...(data.meta.warnings ?? []), '本地文字识别置信度较低，请核对原文并谨慎引用。'],
               },
             },
-          }, includeStructure);
+          }, includeStructure, ocrNoiseOptions);
         }
-        return attachOcrStructure(ocr.result, includeStructure);
+        return attachOcrStructure(ocr.result, includeStructure, ocrNoiseOptions);
       }
       if (ocr.kind === 'empty') {
         if (supportsVision) {

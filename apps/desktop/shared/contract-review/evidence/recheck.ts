@@ -10,6 +10,12 @@
  * - 知识引用仅接受本次检索 KnowledgeChunk（重写 documentName/quote 等）。
  */
 import type { DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
+import {
+  getOcrNoiseOptions,
+  isOcrDocumentStructure,
+  prepareOcrQuote,
+  type OcrNoiseFilterOptions,
+} from '../../../../../packages/connectors/src/document/ocr-noise.js';
 import type {
   Anchor,
   DiagnosticsSummary,
@@ -77,6 +83,8 @@ export interface RecheckInput {
   knowledgeChunks?: readonly RecheckKnowledgeChunk[];
   diagnostics?: Partial<DiagnosticsSummary>;
   maxLlmProposedTextRatio?: number;
+  /** 可选：覆盖 structure 上注册的 OCR 噪声过滤配置（用于测试/持久化结构恢复后透传） */
+  ocrNoiseOptions?: OcrNoiseFilterOptions;
 }
 
 export interface RecheckOutput {
@@ -232,8 +240,16 @@ function locateQuote(
   clauses: ClauseRange[],
   rawQuote: string,
   hint?: { clauseNo?: string; page?: number; paragraph?: number },
+  noiseOptionsOverride?: OcrNoiseFilterOptions,
 ): LocatedQuote | null {
-  const quote = typeof rawQuote === 'string' ? rawQuote : '';
+  const noiseOptions = noiseOptionsOverride ?? getOcrNoiseOptions(structure);
+  let quote = typeof rawQuote === 'string' ? rawQuote : '';
+  // 仅 OCR 结构应用水印/页眉页脚 quote 黑名单；非 OCR（DOCX/PDF/txt）合法表格/正文引用不受影响。
+  if (isOcrDocumentStructure(structure)) {
+    const prepared = prepareOcrQuote(quote, noiseOptions);
+    if (prepared.rejected) return null;
+    quote = prepared.quote;
+  }
   const needle = normalizeForMatch(quote);
   if (!needle) return null;
   const hay = normalizeForMatchWithMap(structure.text);
@@ -546,6 +562,9 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
     return id;
   };
 
+  const noiseOptions = input.ocrNoiseOptions ?? getOcrNoiseOptions(structure);
+  const ocrSource = isOcrDocumentStructure(structure);
+
   // ---- 1) 确定性发现：锁规则值 + 回查原文 + 规则/法条证据 ----
   for (const rawItem of input.deterministicFindings ?? []) {
     const rule = rawItem.ruleId ? ruleById.get(rawItem.ruleId) : undefined;
@@ -555,13 +574,38 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       continue;
     }
     const checkPoint = rule?.checkPoints.find((cp) => cp.id === rawItem.checkPointId);
+    const explicitUnlocated = rawItem.unlocated === true && !(rawItem.quote ?? '').trim();
+    let expectedQuote = rawItem.quote ?? '';
+    if (!explicitUnlocated) {
+      if (ocrSource) {
+        const prepared = prepareOcrQuote(expectedQuote, noiseOptions);
+        if (prepared.rejected) {
+          diagnostics.droppedUnverified += 1;
+          continue;
+        }
+        expectedQuote = prepared.quote;
+      }
+      if (!normalizeForMatch(expectedQuote)) {
+        diagnostics.droppedUnverified += 1;
+        continue;
+      }
+    }
     // 确定性项优先采信引擎已有 anchor（若其 slice 与 quote 归一化一致），避免同文多处误判。
     let located: LocatedQuote | null = null;
-    if (rawItem.anchor && Number.isFinite(rawItem.anchor.charStart) && Number.isFinite(rawItem.anchor.charEnd)) {
+    if (explicitUnlocated) {
+      // BLOCK 1：未定位的确定性缺失条款 finding 必须保留为明确 unlocated 结果项，不能静默丢弃。
+      located = {
+        quote: '',
+        anchor: { charStart: 0, charEnd: 0, verified: false },
+        degraded: true,
+        fuzzy: false,
+      };
+    }
+    if (!located && rawItem.anchor && Number.isFinite(rawItem.anchor.charStart) && Number.isFinite(rawItem.anchor.charEnd)) {
       const start = Math.max(0, Math.min(structure.text.length, rawItem.anchor.charStart));
       const end = Math.max(start, Math.min(structure.text.length, rawItem.anchor.charEnd));
       const slice = structure.text.slice(start, end);
-      if (normalizeForMatch(slice) === normalizeForMatch(rawItem.quote)) {
+      if (normalizeForMatch(slice) === normalizeForMatch(expectedQuote)) {
         const anchor = fillAnchorContext(structure, clauses, {
           ...rawItem.anchor,
           charStart: start,
@@ -573,7 +617,7 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       }
     }
     if (!located) {
-      located = locateQuote(structure, clauses, rawItem.quote, rawItem.anchor);
+      located = locateQuote(structure, clauses, expectedQuote, rawItem.anchor, noiseOptions);
     }
     if (!located) {
       // 确定性异常：丢弃并计数（测试覆盖不应发生）。
@@ -611,7 +655,17 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       rawItem.evidence.filter((entry) => entry.kind !== 'contract' && entry.kind !== 'rule' && entry.kind !== 'law'),
     );
     const itemId = allocateId(rawItem.reviewPointId);
-    const needsConfirm = needsConfirmFor(ruleSeverity, located.anchor);
+    const needsConfirm = explicitUnlocated || needsConfirmFor(ruleSeverity, located.anchor);
+    const escalation = explicitUnlocated
+      ? {
+          required: true,
+          reason: rawItem.escalation?.reason || '原文未定位（无可用签署区/正文上下文），需人工核对合同原文',
+          ...(rawItem.escalation?.targets ? { targets: rawItem.escalation.targets } : {}),
+        }
+      : escalationFor(needsConfirm, ruleSeverity, located.anchor, rawItem.escalation);
+    const details = rawItem.details !== undefined
+      ? { ...rawItem.details, ...(explicitUnlocated ? { anchorStatus: 'unlocated' } : {}) }
+      : (explicitUnlocated ? { anchorStatus: 'unlocated' } : undefined);
     const item: ReviewItem = {
       reviewPointId: itemId,
       ...(rawItem.ruleId ? { ruleId: rawItem.ruleId } : {}),
@@ -621,6 +675,8 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       negotiationTier: ruleTier,
       anchor: located.anchor,
       quote: located.quote,
+      ...(explicitUnlocated ? { unlocated: true } : {}),
+      ...(details !== undefined ? { details } : {}),
       rationale: rawItem.rationale ?? '',
       legalBasisStatus: legalBasisRefs.length > 0 ? 'found' : 'not_found',
       legalBasisRefs,
@@ -629,7 +685,7 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       confidence: clampConfidence(rawItem.confidence, 0.95),
       needsConfirm,
       legalConfirmDefault,
-      escalation: escalationFor(needsConfirm, ruleSeverity, located.anchor, rawItem.escalation),
+      escalation,
       evidence,
       source: 'deterministic',
     };
@@ -665,7 +721,7 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
           ...(typeof hintAnchor.paragraph === 'number' ? { paragraph: hintAnchor.paragraph } : {}),
         }
       : undefined;
-    const located = locateQuote(structure, clauses, quoteRaw, hint);
+    const located = locateQuote(structure, clauses, quoteRaw, hint, noiseOptions);
     if (!located) {
       diagnostics.droppedUnverified += 1;
       continue;
@@ -724,12 +780,38 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
 
     // 2a) 与确定性发现同规则同 anchor（或同 quote / 位置重叠）→ 合并为 deterministic+llm，
     //     保留确定性级/档/proposedText/fallback/anchor，仅补 rationale/证据/法条。
-    const mergeTarget = deterministicItems.find((det) => det.ruleId === rule.id
-      && (det.checkPointId === checkPointId || !det.checkPointId)
-      && (normalizeForMatch(det.quote) === normalizeForMatch(located.quote) || samePosition(det.anchor, located.anchor)));
+    const sameRuleCheckpoint = (det: ReviewItem): boolean => det.ruleId === rule.id
+      && (det.checkPointId === checkPointId || !det.checkPointId);
+    let mergeTarget = deterministicItems.find((det) => sameRuleCheckpoint(det)
+      && det.unlocated !== true
+      && (normalizeForMatch(det.quote) === normalizeForMatch(located.quote)
+        || samePosition(det.anchor, located.anchor)));
+    if (!mergeTarget) {
+      const unlocatedCandidates = deterministicItems.filter((det) => sameRuleCheckpoint(det) && det.unlocated === true);
+      if (unlocatedCandidates.length === 1) {
+        mergeTarget = unlocatedCandidates[0];
+      } else if (unlocatedCandidates.length > 1) {
+        // 多个同 rule/checkpoint 的未定位缺项（如模板多锁定条款缺失）：按缺项标识匹配，
+        // 匹配不到时保留独立 LLM 项，不把 A 条款 quote 误挂到首个 B 条款 unlocated 项。
+        const draftRecord = draft as Record<string, unknown>;
+        const draftDetails = asRecord(draftRecord.details) ?? {};
+        const draftAnchor = asRecord(draft.anchor) ?? {};
+        const draftClauseNo = typeof draftAnchor.clauseNo === 'string' ? draftAnchor.clauseNo : undefined;
+        const draftKey = typeof draftRecord.key === 'string'
+          ? draftRecord.key
+          : (typeof draftDetails.key === 'string' ? draftDetails.key : undefined);
+        mergeTarget = unlocatedCandidates.find((det) => {
+          const details = det.details ?? {};
+          if (draftClauseNo && String(details.clauseNo ?? '') === draftClauseNo) return true;
+          if (draftKey && String(details.key ?? '') === draftKey) return true;
+          return false;
+        });
+      }
+    }
     if (mergeTarget) {
       const targetIndex = items.indexOf(mergeTarget);
       if (targetIndex >= 0) {
+        const mergingUnlocated = mergeTarget.unlocated === true;
         const mergedRationale = (() => {
           const base = mergeTarget.rationale.trim();
           const extra = rationale.trim();
@@ -745,9 +827,19 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
         const mergedRefs = [...refMap.values()];
         const mergedText = mergeTarget.proposedText.trim().length > 0
           ? mergeTarget.proposedText
-          : proposalFromRule(rule, typeof draft.proposedText === 'string' ? draft.proposedText : undefined, mergeTarget.quote.length, maxRatio);
+          : proposalFromRule(rule, typeof draft.proposedText === 'string' ? draft.proposedText : undefined, (mergingUnlocated ? located.quote.length : mergeTarget.quote.length), maxRatio);
+        const mergedAnchor = mergingUnlocated ? located.anchor : mergeTarget.anchor;
+        const mergedQuote = mergingUnlocated ? located.quote : mergeTarget.quote;
+        const mergedNeedsConfirm = mergingUnlocated
+          ? needsConfirmFor(rule.severity, mergedAnchor)
+          : needsConfirmFor(rule.severity, mergeTarget.anchor);
+        const mergedBase: ReviewItem = { ...mergeTarget };
+        if (mergingUnlocated) delete mergedBase.unlocated;
         const merged: ReviewItem = {
-          ...mergeTarget,
+          ...mergedBase,
+          anchor: mergedAnchor,
+          quote: mergedQuote,
+          ...(mergingUnlocated ? { details: { ...(mergeTarget.details ?? {}), anchorStatus: 'located' } } : {}),
           rationale: mergedRationale,
           proposedText: mergedText,
           fallbackTexts: mergeTarget.fallbackTexts,
@@ -756,9 +848,16 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
           legalBasisStatus: mergedRefs.length > 0 ? 'found' : 'not_found',
           legalBasisRefs: mergedRefs,
           confidence: Math.max(mergeTarget.confidence, withLaw.confidence),
-          needsConfirm: needsConfirmFor(rule.severity, mergeTarget.anchor),
-          escalation: escalationFor(needsConfirmFor(rule.severity, mergeTarget.anchor), rule.severity, mergeTarget.anchor, mergeTarget.escalation),
-          evidence: mergeEvidence(mergeTarget.evidence, withLaw.evidence),
+          needsConfirm: mergedNeedsConfirm,
+          escalation: mergingUnlocated
+            ? escalationFor(mergedNeedsConfirm, rule.severity, mergedAnchor)
+            : escalationFor(mergedNeedsConfirm, rule.severity, mergeTarget.anchor, mergeTarget.escalation),
+          evidence: mergeEvidence(
+            mergingUnlocated
+              ? mergeTarget.evidence.filter((entry) => !(entry.kind === 'contract' && !entry.quote.trim()))
+              : mergeTarget.evidence,
+            withLaw.evidence,
+          ),
           source: 'deterministic+llm',
         };
         const mergedWithLaw = withLawEvidence(merged);

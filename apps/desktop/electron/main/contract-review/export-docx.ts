@@ -464,6 +464,27 @@ function templateEvaluatedHeaderLines(result: ReviewResultPackage): string[] {
   return [`模板：${name}（版本 ${version}）`];
 }
 
+const UNLOCATED_QUOTE_TEXT = '原文未定位（缺少可引用原文，请人工核对合同原文）';
+
+function quoteDisplay(item: ReviewItem): string {
+  return item.unlocated === true || !item.quote.trim() ? UNLOCATED_QUOTE_TEXT : item.quote;
+}
+
+function isUnlocatedItem(item: ReviewItem): boolean {
+  return item.unlocated === true || !item.quote.trim();
+}
+
+function unlocatedItemCount(
+  items: readonly ReviewItem[],
+  decisions?: ReviewDecisionsFile | null,
+): number {
+  return items.filter((item) => {
+    if (!isUnlocatedItem(item)) return false;
+    if (decisions && resolveDecisionForItem(item, decisions).status === 'ignored') return false;
+    return true;
+  }).length;
+}
+
 export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<ContractExportDocxOutput> {
   const { result, decisions, snapshot } = input;
   const children: Array<Paragraph | Table> = [];
@@ -551,7 +572,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
         anchor.page ? `第 ${anchor.page} 页` : '',
         anchor.paragraph !== undefined ? `段落 ${anchor.paragraph}` : '',
       ].filter(Boolean).join('，');
-      children.push(paragraph(`原文引用：${item.quote}${anchorBits ? `（${anchorBits}）` : ''}`));
+      children.push(paragraph(`原文引用：${quoteDisplay(item)}${anchorBits ? `（${anchorBits}）` : ''}`));
       children.push(paragraph(`为什么：${sanitizeUserFacingRationale(item)}`));
       const statusLabel = STATUS_LABELS[decision.status] ?? decision.status;
       let suggestionLabel = '建议改法';
@@ -599,7 +620,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
     children.push(paragraph('无。'));
   } else {
     for (const item of ignoredItems) {
-      children.push(paragraph(`- ${itemTitleLine(item)}；原文：${item.quote}`));
+      children.push(paragraph(`- ${itemTitleLine(item)}；原文：${quoteDisplay(item)}`));
     }
   }
 
@@ -639,7 +660,11 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
   });
   let buffer = await Packer.toBuffer(doc);
   buffer = await stripCommentsParts(buffer);
-  return { buffer, warnings: [], unappliedCount: 0 };
+  const unlocatedCount = unlocatedItemCount(result.items, decisions);
+  const warnings = unlocatedCount > 0
+    ? [`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`]
+    : [];
+  return { buffer, warnings, unappliedCount: 0 };
 }
 
 interface RenderState {
@@ -802,7 +827,7 @@ function appendixBlocks(plan: EditablePlan, state: RenderState): Array<Paragraph
       : item.proposedText;
     const reasonText = reason === 'overlap' ? '原文位置与其它修改重叠' : '未能回查定位原文位置';
     out.push(paragraph(
-      `${itemTitleLine(item)}：${reasonText}；原文：${item.quote}；建议改法：${text}`,
+      `${itemTitleLine(item)}：${reasonText}；原文：${quoteDisplay(item)}；建议改法：${text}`,
       { size: META_SIZE },
     ));
     // 保持 state 参数在签名中使用，避免未来扩展时遗漏。
@@ -866,11 +891,17 @@ async function buildEditableDocx(
   const pendingNonLegalUnlocated = resolvedItems.filter((entry) =>
     entry.decision.status === 'pending'
     && entry.decision.needsLegal !== true
+    && !isUnlocatedItem(entry.item)
     && !isQuoteLocatedInModel(model, entry.item),
   ).length;
   const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
+  const unappliedAcceptedNonUnlocated = unappliedAccepted.filter((entry) => !isUnlocatedItem(entry.item));
   const unappliedLegal = plan.unapplied.filter((entry) => entry.decision.status !== 'accepted' && entry.decision.needsLegal);
   const warnings: string[] = [];
+  const unlocatedCount = unlocatedItemCount(input.result.items, input.decisions);
+  if (unlocatedCount > 0) {
+    warnings.push(`有 ${unlocatedCount} 条发现原文未定位（未生成原文引用），请人工核对合同原文`);
+  }
   const legalLocatedCount = Math.max(0, pendingLegalCount - unappliedLegal.length);
   if (acceptedCount === 0) {
     if (pendingLegalCount > 0) {
@@ -898,8 +929,8 @@ async function buildEditableDocx(
       warnings.push(`有 ${pendingLegalCount} 项需法务确认事项，修订版已以批注标出，请法务确认后再定稿。`);
     }
   }
-  if (unappliedAccepted.length > 0) {
-    warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用（原文无法定位或与其他修改重叠），请查看文末「未自动应用的建议」`);
+  if (unappliedAcceptedNonUnlocated.length > 0) {
+    warnings.push(`有 ${unappliedAcceptedNonUnlocated.length} 项已采纳建议未能自动应用（原文无法定位或与其他修改重叠），请查看文末「未自动应用的建议」`);
   }
   if (pendingNonLegalUnlocated > 0) {
     warnings.push(`另有 ${pendingNonLegalUnlocated} 项待复核建议未能定位到原文，未自动应用（仅保留原合同正文）。`);

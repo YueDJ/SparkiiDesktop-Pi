@@ -224,13 +224,35 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
   }
   const confidence = requireNumber(rec.confidence, `${path}.confidence`);
   if (confidence < 0 || confidence > 1) fail(`${path}.confidence`, '必须在 0..1 之间');
+  const unlocated = rec.unlocated === undefined
+    ? undefined
+    : requireBoolean(rec.unlocated, `${path}.unlocated`);
+  const quote = requireString(rec.quote, `${path}.quote`, { allowEmpty: unlocated === true });
+  if (unlocated === true && quote.length > 0) {
+    fail(`${path}.quote`, 'unlocated 项不得携带原文引用');
+  }
+  if (unlocated === true
+    && evidence.some((entry) => entry.kind === 'contract' && entry.quote.length > 0)) {
+    fail(`${path}.evidence`, 'unlocated 项的合同证据 quote 必须为空');
+  }
+  let details: Record<string, unknown> | undefined;
+  if (rec.details !== undefined) {
+    const rawDetails = requireRecord(rec.details, `${path}.details`);
+    try {
+      details = JSON.parse(JSON.stringify(rawDetails)) as Record<string, unknown>;
+    } catch {
+      fail(`${path}.details`, '必须是可 JSON 序列化对象');
+    }
+  }
   const out: ReviewItem = {
     reviewPointId: requireString(rec.reviewPointId, `${path}.reviewPointId`),
     category: requireEnum<ReviewCategory>(rec.category, `${path}.category`, CATEGORIES),
     severity: requireEnum<Severity>(rec.severity, `${path}.severity`, SEVERITIES),
     negotiationTier: requireEnum<NegotiationTier>(rec.negotiationTier, `${path}.negotiationTier`, TIERS),
     anchor: validateAnchor(rec.anchor, `${path}.anchor`),
-    quote: requireString(rec.quote, `${path}.quote`),
+    quote,
+    ...(unlocated === true ? { unlocated: true } : {}),
+    ...(details !== undefined ? { details } : {}),
     rationale: requireString(rec.rationale, `${path}.rationale`, { allowEmpty: true }),
     legalBasisStatus,
     legalBasisRefs,
@@ -243,6 +265,9 @@ function validateReviewItem(raw: unknown, path: string): ReviewItem {
     evidence,
     source: requireEnum<ReviewItem['source']>(rec.source, `${path}.source`, SOURCES),
   };
+  if (unlocated === true && (out.needsConfirm !== true || out.escalation.required !== true)) {
+    fail(`${path}.unlocated`, 'unlocated 项必须 needsConfirm=true 且 escalation.required=true');
+  }
   if (rec.ruleId !== undefined) out.ruleId = requireString(rec.ruleId, `${path}.ruleId`);
   if (rec.checkPointId !== undefined) out.checkPointId = requireString(rec.checkPointId, `${path}.checkPointId`, { allowEmpty: true });
   return out;

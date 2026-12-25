@@ -58,12 +58,13 @@ export interface DeterministicItemInput {
 }
 
 export function buildDeterministicReviewItem(input: DeterministicItemInput): ReviewItem {
-  const { rule, checkPointId, quote, anchor, rationale } = input;
+  const { rule, checkPointId, quote, anchor, rationale, details } = input;
   const slot = SLOT_FOR_TIER[rule.defaultTier];
   const proposedText = rule.revisions[slot] ?? '';
   const fallbackTexts = fallbackTextsForTier(rule.revisions, rule.defaultTier);
+  const unlocated = quote.trim().length === 0 && anchor.verified === false;
   const anchorDegraded = anchor.verified === false || anchor.ambiguous === true || anchor.confidence === 'fuzzy';
-  const needsConfirm = rule.severity === 'low' || anchorDegraded;
+  const needsConfirm = unlocated || rule.severity === 'low' || anchorDegraded;
   const legalConfirmDefault = rule.defaultTier === 'legal_confirm';
   const reviewPointId = `rule:${rule.id}#${checkPointId}${input.reviewPointIdSuffix ? `#${input.reviewPointIdSuffix}` : ''}`;
   return {
@@ -75,6 +76,8 @@ export function buildDeterministicReviewItem(input: DeterministicItemInput): Rev
     negotiationTier: rule.defaultTier,
     anchor,
     quote,
+    ...(unlocated ? { unlocated: true } : {}),
+    ...(details !== undefined ? { details } : {}),
     rationale,
     legalBasisStatus: 'not_found',
     legalBasisRefs: [],
@@ -86,7 +89,13 @@ export function buildDeterministicReviewItem(input: DeterministicItemInput): Rev
     escalation: {
       required: needsConfirm,
       ...(needsConfirm
-        ? { reason: rule.severity === 'low' ? '规则严重度为「需确认」' : '原文锚点需人工确认' }
+        ? {
+            reason: unlocated
+              ? '原文未定位（无可用签署区/正文上下文），需人工核对合同原文'
+              : rule.severity === 'low'
+                ? '规则严重度为「需确认」'
+                : '原文锚点需人工确认',
+          }
         : {}),
     },
     evidence: [
