@@ -168,8 +168,13 @@ function patchOpportunityWithTasks(item: Opportunity, entries: Readonly<Record<s
 }
 function sparkii(): SparkiiApi { return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi; }
 function id(prefix: string): string { return `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`; }
-function attachmentName(name: string, attachmentId: string): string {
-  return containsContactData(name) || /(?:\+?86[-\s]?)?1[3-9]\d{9}/.test(name) ? `附件-${attachmentId}` : name;
+export function attachmentName(name: string, attachmentId: string): string {
+  if (!containsContactData(name) && !/(?:\+?86[-\s]?)?1[3-9]\d{9}/.test(name)) return name;
+  // 脱敏回退名不能带原始数字：随机 UUID 约有 0.2% 概率出现形如手机号的 11 位数字串，
+  // 若原样拼进文件名，uploadAttachment 会对脱敏后的名字再跑一次联系人校验并拒掉自己。
+  // 把 0-9 单射映射成字母（不改 a-f），保持唯一性同时保证没有任何数字。
+  const digitFreeId = attachmentId.replace(/\d/g, (digit) => 'ghijklmnop'[Number(digit)]!);
+  return `附件-${digitFreeId}`;
 }
 /** One save path for exports and attachments: sanitized name, no silent Chromium failures. */
 function saveBytes(name: string, bytes: Uint8Array, type = 'application/octet-stream'): void {
