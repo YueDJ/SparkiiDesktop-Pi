@@ -137,6 +137,7 @@ describe('UpdateDialog', () => {
 
   it('tampered：只提供关闭，不出现任何安装/下载入口', async () => {
     render(<UpdateDialog open state={stateOver({ stateTampered: true })} api={makeApi()} onClose={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('本地 update-state 校验失败');
     expect(screen.getByRole('alert').textContent).toContain('需手动恢复');
     expect(screen.queryByRole('button', { name: '立即下载' })).toBe(null);
     expect(screen.queryByRole('button', { name: '立即安装并重启' })).toBe(null);

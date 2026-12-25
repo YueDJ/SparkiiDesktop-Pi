@@ -228,7 +228,7 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
       <SettingsPageHeader title="软件更新" />
 
       {tampered && (
-        <div className="settings-update-alert" role="alert">更新状态异常，需手动恢复</div>
+        <div className="settings-update-alert" role="alert">本地 update-state 校验失败，需手动恢复</div>
       )}
       {/* §7.5「重启后失败给明确提示 + 重试 / 回滚入口」：只有 Main 侧确认上次安装未收尾才显示。 */}
       {!tampered && state?.phase === 'error' && state.errorCode === 'INSTALL_FAILED' && (
@@ -483,7 +483,7 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
         dirty={dirty && !tampered}
         saving={busy}
         status={message}
-        error={tampered ? '更新状态异常，需手动恢复' : ''}
+        error={tampered ? '本地 update-state 校验失败，需手动恢复' : ''}
         onSave={requestSave}
         saveTestId="update-baseurl-save"
       />

@@ -227,6 +227,35 @@ describe('service 与镜像的联动（删档重放的现场行为）', () => {
     expect(calls.some((c) => String(c[0].payloadSummary).includes('STATE_MAC_BROKEN')), JSON.stringify(calls)).toBe(true);
   });
 
+  it('item332: unpackaged startupScan reports NOT_READY without verify-failed; packaged broken MAC still reports STATE_TAMPERED', async () => {
+    await plantMacBroken();
+    // 成对断言 ①：未打包 dev 启动不进入 verify-failed 路径，不写审计、不抬 tamper。
+    const devAudit = { append: vi.fn(async () => ({})) };
+    const devLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const devSvc = initUpdateService(deps(keyringStub(), {
+      audit: devAudit, logger: devLogger, isPackaged: false,
+    }));
+    await devSvc.startupScan();
+    const devState = await devSvc.getState();
+    expect(devState.errorCode).toBe('NOT_READY');
+    expect(devState.stateTampered).toBe(false);
+    const devCalls = devAudit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(devCalls.some((c) => c[0].action === 'update.verify-failed')).toBe(false);
+    expect(devAudit.append).not.toHaveBeenCalled();
+    expect((devLogger.warn as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => String(c[0]).includes('[update.verify-failed]'))).toBe(false);
+    // 成对断言 ②：打包版且 state MAC 真的坏了，必须仍然拒绝并留痕 STATE_TAMPERED/STATE_MAC_BROKEN。
+    const audit = { append: vi.fn(async () => ({})) };
+    const svc = initUpdateService(deps(keyringStub(), { audit, isPackaged: true }));
+    await svc.startupScan();
+    const st = await svc.getState();
+    expect(st.errorCode).toBe('STATE_TAMPERED');
+    expect(st.stateTampered).toBe(true);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((c) => c[0].action === 'update.verify-failed'
+      && String(c[0].payloadSummary).includes('STATE_MAC_BROKEN')), JSON.stringify(calls)).toBe(true);
+  });
+
   it('重建状态文件时写盘失败 ⇒ 结构化拒绝而不是把异常抛出（R4 · Minor-3：抛错会打断装配）', async () => {
     const kr = keyringStub({ [SEQ_MIRROR_KEY_NAME]: JSON.stringify({ sequence: 18, nonce: 'n-18', version: '0.3.0' }) });
     const mirror = createSeqMirror(kr);

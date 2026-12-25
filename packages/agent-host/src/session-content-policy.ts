@@ -14,6 +14,22 @@ export const TRUNCATION_MARKER_RE = /\[truncated: totalBytes=(\d+), sha256=([0-9
 const TTL_MS = SESSION_CONTENT_TTL_DAYS * 24 * 60 * 60 * 1000;
 const LEGACY_APPROVAL_TYPES = new Set(['approval_required', 'approval_resolved']);
 
+/**
+ * Pi 原生 write/edit 工具的 toolResult 是纯文本确认（不含文件正文），例如：
+ *  - write（Pi <=0.84）：`Successfully wrote 123 bytes to C:/ws/a.txt`
+ *  - write（Pi 1.11）：`Successfully wrote to C:/ws/a.txt`
+ *  - edit：`Successfully replaced 2 block(s) in C:/ws/a.txt.`
+ * 它们不是 JSON；如果按「旧格式解析失败」处理，会把每条正常结果都改写成
+ * serialize-error 占位并刷告警/错误记录（item 332 的日志风暴根因）。
+ * 只放行这些明确的成功确认形态（单行、无正文），其余不可解析文本仍按旧语义替换。
+ */
+const PI_WRITE_ACK_RE = /^Successfully wrote(?: \d+ bytes)? to [^\r\n]+$/;
+const PI_EDIT_ACK_RE = /^Successfully replaced \d+ block\(s\) in [^\r\n]+\.?$/;
+
+function isSafeWriteEditAcknowledgement(text: string): boolean {
+  return PI_WRITE_ACK_RE.test(text) || PI_EDIT_ACK_RE.test(text);
+}
+
 export interface SessionContentPolicyError {
   code: 'serialize-error';
   message: string;
@@ -278,6 +294,7 @@ function scrubToolResultMessage(message: Record<string, unknown>, expired: boole
       }
       let parsed: unknown;
       try { parsed = JSON.parse(part.text); } catch {
+        if (isSafeWriteEditAcknowledgement(part.text)) return part;
         changed = true;
         errors.push({ code: 'serialize-error', message: 'write/edit toolResult 不是合法 JSON' });
         return { ...part, text: markerText };

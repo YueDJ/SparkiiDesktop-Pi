@@ -55,11 +55,30 @@ describe('resolveUpdateHmacKey（§6.3 第 4 条）', () => {
     await expect(resolveUpdateHmacKey(kr)).rejects.toThrow(/could not be persisted|safeStorage/);
   });
 
-  it('存了非十六进制的脏值 → 重新生成而不是拿来用', async () => {
+  it('item332: key 存在但值不可解析 → 保留旧值并抛可观测错误，绝不静默换钥', async () => {
     const kr = fakeKeyring({ [UPDATE_HMAC_KEY_NAME]: 'not-hex-at-all' });
-    const secret = await resolveUpdateHmacKey(kr);
-    expect(secret.length).toBe(32);
-    expect(/^[0-9a-f]{64}$/.test(kr.store.get(UPDATE_HMAC_KEY_NAME) ?? '')).toBe(true);
+    const set = vi.fn(async (name: string, value: string) => { kr.store.set(name, value); });
+    await expect(resolveUpdateHmacKey({ ...kr, set })).rejects.toThrow(/unreadable or corrupt|refusing to overwrite/);
+    expect(set).not.toHaveBeenCalled();
+    expect(kr.store.get(UPDATE_HMAC_KEY_NAME)).toBe('not-hex-at-all');
+  });
+
+  it('item332: keyring.get 抛错（存在但读取/解密失败）→ 不生成新 key、不写 keyring', async () => {
+    const set = vi.fn(async () => {});
+    await expect(resolveUpdateHmacKey({
+      get: async () => { throw new Error('keyring decrypt failed for update-hmacKey: bad cipher'); },
+      set,
+    })).rejects.toThrow(/decrypt failed/);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('item332: keyring.get 返回空串（存在但损坏）→ 不当作首次安装、不生成新 key', async () => {
+    const set = vi.fn(async () => {});
+    await expect(resolveUpdateHmacKey({
+      get: async () => '',
+      set,
+    })).rejects.toThrow(/unreadable or corrupt|refusing to overwrite/);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it('随机性：两次全新装配的密钥不同', async () => {
@@ -161,7 +180,19 @@ describe('createUpdateAuditSink（§7.9 verify-failed 镜像到 errors）', () =
     const pushed = errors.append.mock.calls[0][0] as Record<string, unknown>;
     expect(pushed.source).toBe('update');
     expect(String(pushed.message)).toContain('SIGNATURE_INVALID');
+    expect(String(pushed.message)).toContain('更新清单验签失败');
     expect(String(pushed.id)).toBe('update-verify-failed-1700000000000');
+  });
+
+  it('item332: STATE_TAMPERED/STATE_MAC_BROKEN 镜像文案说清是本地 update-state 校验失败，不写成清单验签失败', async () => {
+    const audit = { append: vi.fn(async () => ({})) };
+    const errors = { append: vi.fn() };
+    const sink = createUpdateAuditSink(audit, errors, () => 1_700_000_000_000);
+    await sink.append(rec('update.verify-failed', JSON.stringify({ reason: 'STATE_TAMPERED', subreason: 'STATE_MAC_BROKEN' })));
+    const pushed = errors.append.mock.calls[0][0] as Record<string, unknown>;
+    expect(String(pushed.message)).toContain('本地 update-state 校验失败');
+    expect(String(pushed.message)).toContain('STATE_MAC_BROKEN');
+    expect(String(pushed.message)).not.toContain('清单验签失败');
   });
 
   it('普通 update.* 事件（有新版 / 下载完成）绝不进 errors —— 更新提示不是错误（§7.5）', async () => {

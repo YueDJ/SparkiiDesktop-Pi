@@ -279,7 +279,7 @@ export function createConnectorActionExecutor(deps: {
       catch { return ownerTerminal(action, canonical); }
     };
     let canonicalPathForRecheck = '';
-    let boundSnapshot: { exists: boolean; identity?: string; parentIdentity?: string; scope: string; highRiskReason?: string } | undefined;
+    let boundSnapshot: { exists: boolean; identity?: string; parentIdentity?: string; scope: string; highRiskReason?: string } | undefined = undefined;
     const recheckTarget = async (action: SecurityAction, canonical: Proposal, authorization: ExecutionAuthorization): Promise<ConnectorExportResult | null> => {
       try {
         const classified = await deps.authorizeTarget(canonicalPathForRecheck, request.grant);

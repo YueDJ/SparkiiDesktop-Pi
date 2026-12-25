@@ -195,6 +195,12 @@ export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOption
   });
 }
 
+function summarizePolicyErrors(errors: SessionContentPolicyError[]): string {
+  const counts = new Map<string, number>();
+  for (const error of errors) counts.set(error.message, (counts.get(error.message) ?? 0) + 1);
+  return [...counts.entries()].map(([message, count]) => `${message}×${count}`).join('; ');
+}
+
 export async function scrubSessionFileBestEffort(
   path: string,
   options: {
@@ -204,9 +210,17 @@ export async function scrubSessionFileBestEffort(
     registerError?: (rec: { message: string; source: string }) => void;
   } = {},
 ): Promise<void> {
-  const reportPolicyError = (error: SessionContentPolicyError): void => {
-    options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
-    options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+  const policyErrors: SessionContentPolicyError[] = [];
+  const reportPolicyError = (error: SessionContentPolicyError): void => { policyErrors.push(error); };
+  const reportPolicySummary = (): void => {
+    if (policyErrors.length === 0) return;
+    options.log?.('warn', 'session content serialization failed', {
+      path,
+      files: 1,
+      entries: policyErrors.length,
+      code: 'serialize-error',
+      detail: summarizePolicyErrors(policyErrors),
+    });
   };
   try {
     const result = await (options.scrubFile
@@ -214,14 +228,34 @@ export async function scrubSessionFileBestEffort(
         ...(options.now !== undefined ? { now: options.now } : {}),
         onPolicyError: reportPolicyError,
       })))(path);
-    if (result.ok) return;
+    reportPolicySummary();
+    if (result.ok) {
+      if (policyErrors.length > 0) {
+        options.registerError?.({
+          message: `会话内容序列化失败：${policyErrors.length} 条 entry（1 个文件）`,
+          source: 'session-content-policy',
+        });
+      }
+      return;
+    }
     const error = result.error ?? 'unknown';
     options.log?.('warn', 'session content scrub failed before read', { path, error });
-    options.registerError?.({ message: `会话内容清扫失败：${error}`, source: 'knowledge-scrub.open' });
+    options.registerError?.({
+      message: policyErrors.length > 0
+        ? `会话内容清扫失败：${error}（另有 ${policyErrors.length} 条 entry 序列化失败）`
+        : `会话内容清扫失败：${error}`,
+      source: 'knowledge-scrub.open',
+    });
   } catch (error) {
+    reportPolicySummary();
     const message = error instanceof Error ? error.message : String(error);
     options.log?.('warn', 'session content scrub failed before read', { path, error: message });
-    options.registerError?.({ message: `会话内容清扫失败：${message}`, source: 'knowledge-scrub.open' });
+    options.registerError?.({
+      message: policyErrors.length > 0
+        ? `会话内容清扫失败：${message}（另有 ${policyErrors.length} 条 entry 序列化失败）`
+        : `会话内容清扫失败：${message}`,
+      source: 'knowledge-scrub.open',
+    });
   }
 }
 
@@ -260,12 +294,14 @@ export class KnowledgeScrubber {
   async sweep(): Promise<SweepResult> {
     const files = [...new Set((await Promise.all(this.options.dirs.map((dir) => listJsonl(dir)))).flat())];
     const result: SweepResult = { scanned: files.length, scrubbed: 0, failed: [] };
+    const policyErrors: SessionContentPolicyError[] = [];
+    const policyErrorFiles = new Set<string>();
     const scrubFile = this.options.scrubFile
       ?? ((path: string) => scrubKnowledgeSessionFile(path, {
         ...(this.options.now ? { now: this.options.now() } : {}),
         onPolicyError: (error) => {
-          this.options.log?.('warn', 'session content serialization failed', { path, code: error.code, error: error.message });
-          this.options.registerError?.({ message: `会话内容序列化失败：${error.message}`, source: 'session-content-policy' });
+          policyErrors.push(error);
+          policyErrorFiles.add(path);
         },
       }));
     for (const file of files) {
@@ -273,13 +309,33 @@ export class KnowledgeScrubber {
       if (!one.ok) {
         result.failed.push({ path: file, error: one.error ?? 'unknown' });
         this.options.log?.('warn', 'knowledge session scrub failed', { path: file, error: one.error });
-        this.options.registerError?.({
-          message: `会话知识正文清扫失败：${one.error ?? 'unknown'}`,
-          source: 'knowledge-scrub.sweep',
-        });
       } else if (one.changed) {
         result.scrubbed += 1;
       }
+    }
+    const entries = policyErrors.length;
+    const filesWithPolicyErrors = policyErrorFiles.size;
+    if (entries > 0) {
+      this.options.log?.('warn', 'session content serialization failed', {
+        files: filesWithPolicyErrors,
+        entries,
+        failed: result.failed.length,
+        detail: summarizePolicyErrors(policyErrors),
+      });
+    }
+    if (entries > 0 || result.failed.length > 0) {
+      const parts: string[] = [];
+      if (entries > 0) {
+        parts.push(`会话内容序列化失败：${entries} 条 entry（${filesWithPolicyErrors} 个文件）`);
+      }
+      if (result.failed.length > 0) {
+        const first = result.failed[0]!;
+        parts.push(`会话知识正文清扫失败：${result.failed.length} 个文件（首个 ${first.path}: ${first.error}）`);
+      }
+      this.options.registerError?.({
+        message: parts.join('；'),
+        source: result.failed.length > 0 ? 'knowledge-scrub.sweep' : 'session-content-policy',
+      });
     }
     this.last = { at: Date.now(), result };
     return result;

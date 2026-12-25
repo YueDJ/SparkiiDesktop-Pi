@@ -123,6 +123,37 @@ describe('write/edit reference redaction', () => {
     expect(again.value).toEqual(out.value);
   });
 
+  it('item332: Pi native write/edit plain-text acknowledgements are not treated as serialization failures', () => {
+    for (const [toolName, text] of [
+      ['write', 'Successfully wrote to C:/ws/a.txt'],
+      ['write', 'Successfully wrote 123 bytes to C:/ws/a.txt'],
+      ['edit', 'Successfully replaced 2 block(s) in C:/ws/a.txt.'],
+    ] as const) {
+      const entry = toolResult(toolName, text);
+      const out = redactSessionEntryForPersistence(entry, NOW);
+      expect(out.changed, text).toBe(false);
+      expect(out.errors, text).toBeUndefined();
+      expect(out.value, text).toBe(entry);
+    }
+  });
+
+  it('item332: legacy/unrecognized plain-text write/edit toolResults are still replaced by the marker', () => {
+    for (const [toolName, text] of [
+      ['write', 'LEGACY_WRITE_BODY_SECRET'],
+      ['edit', 'Successfully replaced 1 block(s) in C:/ws/a.txt.\nRAW_EDIT_BODY_SECRET'],
+    ] as const) {
+      const out = redactSessionEntryForPersistence(toolResult(toolName, text), NOW);
+      expect(out.changed, text).toBe(true);
+      expect(out.error, text).toMatchObject({ code: 'serialize-error' });
+      expect(JSON.stringify(out.value), text).not.toContain('SECRET');
+      expect(resultTextOf(out.value)).toContain('"redacted":"serialize-error"');
+      // 已经是标记后再次处理：幂等且不再报错
+      const again = redactSessionEntryForPersistence(out.value, NOW);
+      expect(again.changed).toBe(false);
+      expect(again.errors).toBeUndefined();
+    }
+  });
+
   it('B4 fail-safe covers non-array toolResult content, marker-substring malformed JSON and non-text parts', () => {
     for (const toolName of ['write', 'edit']) {
       const stringResult = redactSessionEntryForPersistence({

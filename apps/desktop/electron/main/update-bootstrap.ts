@@ -43,6 +43,12 @@ export async function resolveUpdateHmacKey(keyring: KeyringLike): Promise<Buffer
   if (typeof existing === 'string' && HMAC_KEY_RE.test(existing)) {
     return Buffer.from(existing, 'hex');
   }
+  // existing === null 才代表「key 确实不存在（首次安装）」；非 null 且不可解析代表 Key 在但坏了，
+  // 绝不能静默生成新 key 覆盖旧 key（那会让 update-state.json 的 MAC 永久对不上，
+  // 并把真实的解密/读取故障掩盖成「首次安装」）。读取/解密异常由 keyring.get 直接上抛，同理不换钥。
+  if (existing !== null) {
+    throw new Error(`update HMAC key exists in keyring but is unreadable or corrupt; refusing to overwrite (${UPDATE_HMAC_KEY_NAME})`);
+  }
   const fresh = randomBytes(32).toString('hex');
   await keyring.set(UPDATE_HMAC_KEY_NAME, fresh);
   const readback = await keyring.get(UPDATE_HMAC_KEY_NAME);
@@ -74,11 +80,21 @@ export function createUpdateAuditSink(
       if (rec.action === 'update.verify-failed' && errors) {
         const createdAt = now();
         let reason = '';
+        let subreason = '';
         try {
-          reason = String((JSON.parse(rec.payloadSummary ?? '{}') as { reason?: unknown }).reason ?? '');
+          const payload = JSON.parse(rec.payloadSummary ?? '{}') as { reason?: unknown; subreason?: unknown };
+          reason = String(payload.reason ?? '');
+          subreason = String(payload.subreason ?? '');
         } catch {
           reason = '';
+          subreason = '';
         }
+        const detail = subreason || reason;
+        // STATE_TAMPERED 是本地 update-state.json 的 MAC/形态校验失败，不是更新清单验签失败；
+        // 写成「清单验签失败」会误导运维去查发布源，实际应查本机状态与 keyring。
+        const message = reason === 'STATE_TAMPERED'
+          ? `本地 update-state 校验失败${detail ? `（${detail}）` : ''}，自动更新已停用。`
+          : `更新清单验签失败${reason ? `（${reason}）` : ''}，已按「无更新」处理。`;
         // 只镜像可读事实，不写包内容 / 地址之外的信息；id 唯一，避免 INSERT OR IGNORE 吞掉后续事件。
         // ⚠ R18 · Major-2：这一段必须自己吞异常。`errors.append` 是同步的 `db.prepare().run`（errors.db 坏 / 锁 / 满会抛），
         // 而它跑在 `audit.append` **之后**——一旦抛出，`logUpdateEvent` 会把这次当成"没留痕"而不记限流键（I-65 的语义），
@@ -87,7 +103,7 @@ export function createUpdateAuditSink(
         try {
           errors.append({
             id: `update-verify-failed-${createdAt}`,
-            message: `更新清单验签失败${reason ? `（${reason}）` : ''}，已按「无更新」处理。`,
+            message,
             source: 'update',
             createdAt,
           });

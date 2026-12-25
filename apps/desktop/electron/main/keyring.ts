@@ -48,11 +48,24 @@ export class Keyring {
 
   async get(name: string): Promise<string | null> {
     const file = this.file(name);
-    if (!this.isEncryptionAvailable()) return null;
+    let raw: string;
     try {
-      const enc = Buffer.from(await readFile(file, 'utf8'), 'base64');
+      raw = await readFile(file, 'utf8');
+    } catch (error) {
+      // 只有「条目确实不存在」才是 null（首次安装 / 未保存）；其余读失败（权限、路径被占等）必须上抛，
+      // 否则调用方会把「Key 在但读不出来」误当成「没有 Key」而静默生成新钥覆盖旧钥。
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error(`keyring read failed for ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!this.isEncryptionAvailable()) {
+      throw new Error(`DPAPI unavailable: cannot decrypt existing keyring entry ${name}`);
+    }
+    try {
+      const enc = Buffer.from(raw, 'base64');
       return this.ss.decryptString(enc);
-    } catch { return null; }
+    } catch (error) {
+      throw new Error(`keyring decrypt failed for ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async has(name: string): Promise<boolean> {

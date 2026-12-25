@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -400,6 +400,100 @@ describe('knowledge session scrub', () => {
       expect.objectContaining({ code: 'serialize-error' }),
     ]);
     expect(await scrubKnowledgeSessionFile(file, { now })).toEqual({ ok: true, changed: false });
+  });
+
+  it('item332: sweep aggregates per-entry policy errors into one warning and one error record, then is silent/idempotent on marked files', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-aggregate-'));
+    const sessions = join(dir, 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const now = 1_800_000_000_000;
+    const freshTs = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const files: string[] = [];
+    for (let f = 0; f < 3; f += 1) {
+      const file = join(sessions, `s-${f}.jsonl`);
+      files.push(file);
+      const entries = [0, 1].map((i) => ({
+        type: 'message', id: `m-${f}-${i}`, timestamp: freshTs,
+        message: {
+          role: 'toolResult', toolCallId: `c-${f}-${i}`, toolName: i % 2 === 0 ? 'write' : 'edit',
+          content: [{ type: 'text', text: `LEGACY_PLAINTEXT_BODY_${f}_${i}` }],
+        },
+      }));
+      await writeFile(file, entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
+    }
+    const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
+    const errors: Array<{ message: string; source: string }> = [];
+    const scrubber = new KnowledgeScrubber({
+      dirs: [sessions],
+      now: () => now,
+      log: (level, msg, ctx) => { logs.push({ level, msg, ...(ctx ? { ctx } : {}) }); },
+      registerError: (rec) => { errors.push(rec); },
+    });
+    const first = await scrubber.sweep();
+    expect(first.scanned).toBe(3);
+    expect(first.scrubbed).toBe(3);
+    expect(first.failed).toEqual([]);
+    // 一轮只允许一条汇总告警（文件 3 / entry 6 / failed 0），不再逐 entry 刷 6 条。
+    expect(logs.filter((entry) => entry.msg === 'session content serialization failed')).toHaveLength(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.ctx).toMatchObject({ files: 3, entries: 6, failed: 0 });
+    // errors.db 一轮至多一条聚合记录。
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.source).toBe('session-content-policy');
+    expect(errors[0]!.message).toContain('6 条 entry');
+    for (const file of files) {
+      const text = await readFile(file, 'utf8');
+      expect(text).not.toContain('LEGACY_PLAINTEXT_BODY');
+      for (const line of text.trim().split('\n')) {
+        const entry = JSON.parse(line) as { message: { content: Array<{ text: string }> } };
+        expect(entry.message.content[0]!.text).toBe('{"redacted":"serialize-error","note":"内容序列化失败，已省略原始正文"}');
+      }
+    }
+    // 已是标记的文件再跑一轮：零告警、零新增 error、文件内容与 mtime 均不变。
+    const before = await Promise.all(files.map(async (file) => ({
+      content: await readFile(file, 'utf8'),
+      mtimeMs: (await stat(file)).mtimeMs,
+    })));
+    logs.length = 0;
+    errors.length = 0;
+    const second = await scrubber.sweep();
+    expect(second.scanned).toBe(3);
+    expect(second.scrubbed).toBe(0);
+    expect(second.failed).toEqual([]);
+    expect(logs).toEqual([]);
+    expect(errors).toEqual([]);
+    for (let i = 0; i < files.length; i += 1) {
+      expect(await readFile(files[i]!, 'utf8')).toBe(before[i]!.content);
+      expect((await stat(files[i]!)).mtimeMs).toBe(before[i]!.mtimeMs);
+    }
+  });
+
+  it('item332: Pi native write/edit plain-text acknowledgements pass a sweep untouched with zero warnings/errors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'scrub-pi-ack-'));
+    const sessions = join(dir, 'sessions');
+    await mkdir(sessions, { recursive: true });
+    const file = join(sessions, 'acks.jsonl');
+    const now = 1_800_000_000_000;
+    const ts = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const raw = [
+      { type: 'message', id: 'w1', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: 'Successfully wrote to C:/ws/a.txt' }] } },
+      { type: 'message', id: 'w2', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'write', content: [{ type: 'text', text: 'Successfully wrote 12 bytes to C:/ws/a.txt' }] } },
+      { type: 'message', id: 'e1', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c3', toolName: 'edit', content: [{ type: 'text', text: 'Successfully replaced 2 block(s) in C:/ws/a.txt.' }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+    await writeFile(file, raw, 'utf8');
+    const logs: unknown[] = [];
+    const errors: unknown[] = [];
+    const scrubber = new KnowledgeScrubber({
+      dirs: [sessions],
+      now: () => now,
+      log: (...args) => { logs.push(args); },
+      registerError: (rec) => { errors.push(rec); },
+    });
+    const result = await scrubber.sweep();
+    expect(result).toMatchObject({ scanned: 1, scrubbed: 0, failed: [] });
+    expect(logs).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(await readFile(file, 'utf8')).toBe(raw);
   });
 
   it('KnowledgeScrubber.sweep records serialize-error policy errors in error-store with source session-content-policy', async () => {

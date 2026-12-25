@@ -16,7 +16,7 @@ const FAILURE_TEXT: Record<string, string> = {
   RESULT_MISSING_BUT_VERSION_OK: '安装结果未确认，请重启后检查版本',
   SENTINEL_INVALID: '安装未完成，请重试',
   SENTINEL_EXPIRED: '安装未完成，请重试',
-  STATE_TAMPERED: '更新状态异常，需手动恢复',
+  STATE_TAMPERED: '本地 update-state 校验失败，需手动恢复',
   EXPIRED: '更新包已过期，请重新检查更新',
   NETWORK_OFFLINE: '网络不可用，请检查网络后重试',
   DISABLED: '自动检查已关闭',

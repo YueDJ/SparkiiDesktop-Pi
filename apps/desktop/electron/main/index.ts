@@ -189,6 +189,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
   const deps: UpdateDeps = {
     dataDir,
     currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     logger: log,
     // §7.9：update.* 只写 AuditStore，但 verify-failed 额外镜像一份到 errors 供只读展示（装配层完成）。

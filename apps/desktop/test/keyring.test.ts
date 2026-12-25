@@ -1,8 +1,9 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { Keyring } from '../electron/main/keyring.js';
+import { UPDATE_HMAC_KEY_NAME, resolveUpdateHmacKey } from '../electron/main/update-bootstrap.js';
 
 vi.mock('electron', () => ({ safeStorage: {} }));
 
@@ -56,6 +57,49 @@ describe('Keyring', () => {
     const k = new Keyring(dir, ss as any);
     await expect(k.set('platform-session', 'spk_abc')).rejects.toThrow(/DPAPI unavailable/);
     expect(await k.get('platform-session')).toBeNull();
+  });
+
+  it('item332: existing-but-undecryptable entry throws instead of looking absent (no silent key rotation)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-corrupt-'));
+    const good = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s: string) => Buffer.from(`enc:${s}`),
+      decryptString: (b: Buffer) => b.toString('utf8').replace(/^enc:/, ''),
+    };
+    const first = new Keyring(dir, good as any);
+    const secret = await resolveUpdateHmacKey(first);
+    expect(secret.length).toBe(32);
+    const keyFile = join(dir, `${UPDATE_HMAC_KEY_NAME}.enc`);
+    const before = readFileSync(keyFile, 'utf8');
+
+    const broken = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s: string) => Buffer.from(`enc:${s}`),
+      decryptString: () => { throw new Error('DPAPI decrypt failed (different machine)'); },
+    };
+    const second = new Keyring(dir, broken as any);
+    const setSpy = vi.spyOn(second, 'set');
+    await expect(second.get(UPDATE_HMAC_KEY_NAME)).rejects.toThrow(/decrypt failed/);
+    await expect(resolveUpdateHmacKey(second)).rejects.toThrow(/decrypt failed/);
+    expect(setSpy, 'key 存在但解不开时不得写入新 key').not.toHaveBeenCalled();
+    expect(readFileSync(keyFile, 'utf8')).toBe(before);
+  });
+
+  it('item332: existing entry with DPAPI unavailable also throws rather than reporting absent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'key-dpapi-corrupt-'));
+    const good = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s: string) => Buffer.from(`enc:${s}`),
+      decryptString: (b: Buffer) => b.toString('utf8').replace(/^enc:/, ''),
+    };
+    const k = new Keyring(dir, good as any);
+    await k.set('api', 'secret');
+    const unavailable = new Keyring(dir, {
+      isEncryptionAvailable: () => false,
+      encryptString: (s: string) => Buffer.from(s),
+      decryptString: (b: Buffer) => b.toString('utf8'),
+    } as any);
+    await expect(unavailable.get('api')).rejects.toThrow(/DPAPI unavailable/);
   });
 
   it('lists only .enc entries so a cleanup can enumerate secrets', async () => {

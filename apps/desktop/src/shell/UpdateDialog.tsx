@@ -215,7 +215,7 @@ export function UpdateDialog({ open, state, api, onClose }: {
   return (
     <Modal open={open} title="软件更新" onClose={onClose} className="ui-modal--update">
       <div className="update-dialog" data-testid="update-dialog">
-        {tampered && <div className="settings-update-alert" role="alert">更新状态异常，需手动恢复</div>}
+        {tampered && <div className="settings-update-alert" role="alert">本地 update-state 校验失败，需手动恢复</div>}
         <div className={`update-dialog-hero update-dialog-hero--${hero.tone}`}>
           <span className="update-dialog-hero-icon">{hero.icon}</span>
           <div className="update-dialog-hero-text">

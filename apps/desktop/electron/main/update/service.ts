@@ -163,6 +163,11 @@ export interface UpdateDeps {
    */
   shutdownController?: UpdateShutdownController;
   now(): number;                           // 可注入时钟
+  /**
+   * Electron `app.isPackaged`。未打包开发态不提供自动更新（与 checkForUpdate 的 NOT_READY 口径一致），
+   * startupScan 必须在触碰 update-state / 写 verify-failed 审计前就返回 NOT_READY；缺省按打包版处理。
+   */
+  isPackaged?: boolean;
   // ---- A 关单测 / 装配用的可选注入（不破坏契约 §4 形态） ----
   keys?: PublicKeyMap;                    // 注入离线测试公钥；缺省用编译期 RELEASE_PUBLIC_KEYS
   fetchFn?: typeof fetch;
@@ -574,6 +579,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     st.unreadableCode() ? 'STATE_UNREADABLE' : 'STATE_MAC_BROKEN';
 
   const refreshTiming = async (st: UpdateStateStore): Promise<void> => {
+    // 未打包开发态不读本地 update-state（否则 getState 会把 dev 环境的旧/坏状态误报成 STATE_TAMPERED）。
+    if (deps.isPackaged === false) return;
     const p = await st.read();
     state.lastCheckedAt = p.lastCheckedAt;
     state.lastSuccessAt = p.lastSuccessAt;
@@ -1209,6 +1216,12 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async startupScan() {
+      // 未打包开发态没有更新能力：直接按 NOT_READY 口径退出，不读/不判本地 update-state，
+      // 也不写 update.verify-failed 审计（否则 dev 启动会被误报成 STATE_TAMPERED 并镜像进 errors）。
+      if (deps.isPackaged === false) {
+        setPhase('error', 'NOT_READY');
+        return;
+      }
       // 零网络：仅扫描 pending/ 伴生清单 + 自检安装结果，绝不发任何网络请求。
       // §7.9 客户端审计链的**运行时消费方**（R13 指出 `verifyAuditChain` 此前只有测试在调，
       // 于是"同用户进程抹痕迹可被检出"只是纸面能力）。这里在任何提前返回之前核一次链：

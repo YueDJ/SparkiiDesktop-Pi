@@ -251,6 +251,34 @@ describe('knowledge redaction at persistence layer', () => {
     expect(JSON.stringify(reopened.buildSessionProjection().messages)).toContain('[truncated: totalBytes=');
   });
 
+  it('item332: new-session native write/edit plain-text toolResults persist normally with no policy errors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pi-write-ack-'));
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile();
+    const errors: Array<{ code: string; message: string }> = [];
+    wrapSessionManagerPersistence(manager, {
+      now: () => 1_800_000_000_000,
+      onError: (error) => errors.push(error),
+    });
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'c-w', name: 'write', arguments: { path: 'C:/ws/a.txt', content: 'not-a-secret' } }],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'c-w', toolName: 'write', timestamp: 1_800_000_000_000,
+      content: [{ type: 'text', text: 'Successfully wrote to C:/ws/a.txt' }],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'c-e', toolName: 'edit', timestamp: 1_800_000_000_000,
+      content: [{ type: 'text', text: 'Successfully replaced 1 block(s) in C:/ws/a.txt.' }],
+    } as never);
+    const raw = await readFile(file!, 'utf8');
+    expect(raw).toContain('Successfully wrote to C:/ws/a.txt');
+    expect(raw).toContain('Successfully replaced 1 block(s) in C:/ws/a.txt.');
+    expect(raw).not.toContain('serialize-error');
+    expect(errors).toEqual([]);
+  });
+
   it('P2-A3/A4/B13: serialize failures emit onError and persist only serialize-error marker', async () => {
     dir = await mkdtemp(join(tmpdir(), 'pi-serialize-error-'));
     const manager = SessionManager.create(dir, dir);
