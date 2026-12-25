@@ -105,17 +105,37 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
       getWindow()?.webContents.send('sparkii:event:approval', p);
       return new Promise<ProposalDecision>((resolve) => {
         const timeoutMs = p.timeoutMs ?? rt.profileOf(meta.profileId).profile.security.approval.timeoutMs;
-        const timer = setTimeout(() => {
-          void rt.gate.expire(p.id).then((expired) => {
-            if (expired?.status === 'expired' && ownerActive(meta, assertBinding)) {
-              getWindow()?.webContents.send('sparkii:event:approval', expired);
-            }
-            if (!expired || expired.status === 'expired') {
+        const deadline = (p.createdAt ?? Date.now()) + timeoutMs;
+        const entry = {
+          resolve,
+          timer: undefined as unknown as ReturnType<typeof setTimeout>,
+          meta,
+          assertBinding,
+        };
+        const scheduleExpiry = (delayMs: number): void => {
+          entry.timer = setTimeout(() => {
+            void rt.gate.expire(p.id).then((expired) => {
+              if (expired?.status === 'pending') {
+                // setTimeout 按单调时钟计时，可能比 Date.now 算出的 deadline 早 1ms 触发，
+                // 此时 gate.expire 依契约原样返回 pending。必须按剩余时间重排，
+                // 否则 resolver 丢失、等待审批的调用方会永久挂起。
+                if (resolvers.get(p.id) === entry) scheduleExpiry(Math.max(1, deadline - Date.now()));
+                return;
+              }
+              if (expired?.status === 'expired' && ownerActive(meta, assertBinding)) {
+                getWindow()?.webContents.send('sparkii:event:approval', expired);
+              }
+              if (!expired || expired.status === 'expired') {
+                settle(p.id, { approved: false, status: 'expired', cancelReason: 'timeout' });
+              }
+            }).catch(() => {
+              // 审计或过期失败也必须结算等待中的请求（fail-closed），不能让它永久 pending。
               settle(p.id, { approved: false, status: 'expired', cancelReason: 'timeout' });
-            }
-          });
-        }, timeoutMs);
-        resolvers.set(p.id, { resolve, timer, meta, assertBinding });
+            });
+          }, Math.max(0, delayMs));
+        };
+        resolvers.set(p.id, entry);
+        scheduleExpiry(deadline - Date.now());
       });
     },
     async route(req: ProposalSubmission, meta: BrokerMeta, assertBinding?: () => void): Promise<ProposalDecision> {

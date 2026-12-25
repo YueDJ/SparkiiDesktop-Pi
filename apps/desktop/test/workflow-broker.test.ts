@@ -1565,6 +1565,66 @@ describe('broker approval timeout vs long-running execution', () => {
     await expect(decision).resolves.toEqual({ approved: true, proposalId: 'p1', status: 'executed', result: { exitCode: 0 } });
   });
 
+  it('re-arms expiry instead of hanging when the timer fires before the proposal deadline', async () => {
+    const proposals = new Map<string, any>();
+    let expireCalls = 0;
+    const gate = {
+      submit: async (req: any) => {
+        const p = { id: 'p-early', ...req, status: 'pending', payloadHash: 'h', createdAt: Date.now() };
+        proposals.set(p.id, p);
+        return p;
+      },
+      expire: async (id: string) => {
+        expireCalls += 1;
+        const p = proposals.get(id);
+        if (!p || p.status !== 'pending') return p;
+        // 首轮模拟 setTimeout 相对 Date.now 早 1ms 触发：真实 gate.expire 此时仍返回 pending。
+        if (expireCalls === 1) return p;
+        const out = { ...p, status: 'expired' };
+        proposals.set(id, out);
+        return out;
+      },
+    };
+    const rt = {
+      subject: { userId: 'admin' },
+      profileOf: () => ({ profile: { security: { approval: { timeoutMs: 30 } } } }),
+      gate,
+    } as any;
+    const broker = createBroker(rt, () => null);
+    const decision = broker.request({
+      requestId: 'r-early', toolName: 'bash', targetSystem: 'general', summary: 'early timer',
+      payload: { command: 'sleep 1' }, risk: 'write',
+    }, { sessionId: 's1', profileId: 'general' });
+    const outcome = await Promise.race([
+      decision,
+      sleep(500).then(() => ({ tag: 'hung' as const })),
+    ]);
+    expect(outcome).toEqual({ approved: false, proposalId: 'p-early', status: 'expired', cancelReason: 'timeout' });
+    expect(expireCalls).toBeGreaterThanOrEqual(2);
+  }, 2000);
+
+  it('settles as expired even when gate.expire rejects', async () => {
+    const gate = {
+      submit: async (req: any) => ({ id: 'p-reject', ...req, status: 'pending', payloadHash: 'h', createdAt: Date.now() }),
+      expire: async () => { throw new Error('audit append failed'); },
+    };
+    const rt = {
+      subject: { userId: 'admin' },
+      profileOf: () => ({ profile: { security: { approval: { timeoutMs: 30 } } } }),
+      gate,
+    } as any;
+    const broker = createBroker(rt, () => null);
+    const decision = broker.request({
+      requestId: 'r-reject', toolName: 'bash', targetSystem: 'general', summary: 'expire rejects',
+      payload: { command: 'sleep 1' }, risk: 'write',
+    }, { sessionId: 's1', profileId: 'general' });
+    const outcome = await Promise.race([
+      decision,
+      sleep(500).then(() => ({ tag: 'hung' as const })),
+    ]);
+    expect(outcome).toEqual({ approved: false, proposalId: 'p-reject', status: 'expired', cancelReason: 'timeout' });
+  }, 2000);
+
   it('carries the approval scope back to the awaiting action router', async () => {
     const { broker } = gateHarness(30_000);
 

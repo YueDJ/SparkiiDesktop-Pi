@@ -11656,7 +11656,7 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     h.audit.close();
   });
 
-  it('sparkii:requestExportReport initial deny, P2 deny, dialog cancel and timeout return exact shapes, zero action.* and no report_exported', async () => {
+  it('sparkii:requestExportReport initial deny returns EXACT shape, zero action.* and no report_exported', async () => {
     const denyRuntime = await p0bProductionRuntime();
     const denyPending = Promise.resolve(denyRuntime.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '拒绝', format: 'docx' }));
     await waitUntil(() => denyRuntime.approvalEvents.length === 1);
@@ -11665,10 +11665,13 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     expect(denyRuntime.errors.length).toBeGreaterThan(0);
     expect(denyRuntime.lifecycle.active('s1')).toBeUndefined();
     expect(denyRuntime.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
-    let rows = await denyRuntime.audit.query({});
+    expect(vi.mocked(dialog.showSaveDialog)).not.toHaveBeenCalled();
+    const rows = await denyRuntime.audit.query({});
     expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
     denyRuntime.audit.close();
+  }, 20_000); // 单次真实 fs/audit production runtime 初始化；20s 仅作 CI 负载安全上限，不允许掩盖 hang
 
+  it('sparkii:requestExportReport P2 overwrite deny returns EXACT shape, preserves approved P1 and writes no report_exported', async () => {
     const p2deny = await p0bProductionRuntime();
     const p2Path = join(p2deny.workspace, 'p2-deny.docx');
     writeFileSync(p2Path, 'OLD-P2');
@@ -11685,12 +11688,15 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     expect(await readFile(p2Path, 'utf8')).toBe('OLD-P2');
     expect(p2deny.gate.get(p1.id)?.status).toBe('approved');
     expect(p2deny.gate.get(p2.id)?.status).toBe('denied');
-    rows = await p2deny.audit.query({});
+    expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(1);
+    const rows = await p2deny.audit.query({});
     expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
     expect(rows.some((r) => r.action === 'execution.blocked' && r.actionId === p1.id)).toBe(true);
     expect(p2deny.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
     p2deny.audit.close();
+  }, 20_000);
 
+  it('sparkii:requestExportReport save dialog cancel returns EXACT shape, fails approval, zero action.* and no report_exported', async () => {
     const cancel = await p0bProductionRuntime();
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: true } as any);
     const cancelPending = Promise.resolve(cancel.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '取消', format: 'docx' }));
@@ -11702,21 +11708,25 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     expect(cancel.gate.get(cancelP1.id)?.status).toBe('failed');
     expect(cancel.lifecycle.active('s1')).toBeUndefined();
     expect(cancel.errors.length).toBeGreaterThan(0);
-    rows = await cancel.audit.query({});
+    expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(1);
+    const rows = await cancel.audit.query({});
     expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
     expect(rows.some((r) => r.action === 'execution.blocked')).toBe(true);
     expect(cancel.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
     cancel.audit.close();
+  }, 20_000);
 
+  it('sparkii:requestExportReport approval timeout returns EXPORT_APPROVAL_EXPIRED without opening the save dialog', async () => {
     const timeout = await p0bProductionRuntime({ timeoutMs: 30 });
     const timeoutPending = Promise.resolve(timeout.handlers.get('sparkii:requestExportReport')!(null, 's1', { title: '超时', format: 'docx' }));
     const timeoutRes = await timeoutPending;
     expect(timeoutRes).toMatchObject({ ok: false, approved: false, error: { code: 'EXPORT_APPROVAL_EXPIRED' } });
     expect(timeout.lifecycle.active('s1')).toBeUndefined();
     expect(timeout.errors.length).toBeGreaterThan(0);
-    expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(dialog.showSaveDialog)).not.toHaveBeenCalled();
+    expect(timeout.client.send.mock.calls.some(([cmd]) => cmd.type === 'append_workflow_entry')).toBe(false);
     timeout.audit.close();
-  }, 20_000); // 4 次真实 fs/audit 的 production runtime 初始化 + 4 条审批路径，CI 并行负载下默认 5s 会超时
+  }, 20_000);
 
   it('sparkii:requestExportReport fails closed with APPROVAL_INVALIDATED when approved P1 is no longer executable', async () => {
     const h = await p0bProductionRuntime();
