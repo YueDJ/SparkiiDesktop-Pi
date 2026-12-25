@@ -923,6 +923,17 @@ export const NEWS_PAGE_LIMIT = 20;
 export const NEWS_CLIENT_LIMIT_MAX = 50;
 export const NEWS_READ_MAX = 2000;
 
+const NEWS_READ_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+const NEWS_READ_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+/** Shared account-bucket safe id validator (main + renderer reuse; avoids duplicated regex). */
+export function isSafeLocalIdValue(value: unknown): value is string {
+  return typeof value === 'string' && NEWS_READ_ID_RE.test(value) && !/^[A-Za-z]:/.test(value);
+}
+/** Shared RFC3339 timestamp validator (main + renderer reuse; max 64 chars + parseable). */
+export function isRfc3339Timestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && NEWS_READ_TIME_RE.test(value) && Number.isFinite(Date.parse(value));
+}
+
 export type NewsKind = 'news' | 'policy';
 
 export interface NewsItem {

@@ -149,16 +149,21 @@ export function formatArchiveDateTime(value?: string | null): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${formatArchiveDate(value)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+function tenderArchiveReasonText(reason?: string | null): string {
+  const label = tenderArchiveReasonLabel(reason);
+  const alias = tenderArchiveReasonAlias(reason);
+  return alias ? `${label}（${alias}）` : label;
+}
 export function archiveBannerLine(item: Opportunity): string {
   if (!isArchivedTeam(item)) return '';
   const tender = item as Tender;
-  return `已归档 · ${formatArchiveDateTime(tender.archivedAt)} · ${tenderArchiveReasonLabel(tender.archiveReason)}`;
+  return `已归档 · ${formatArchiveDateTime(tender.archivedAt)} · ${tenderArchiveReasonText(tender.archiveReason)}`;
 }
 export function archiveListMeta(item: Opportunity): string | null {
   if (!isArchivedTeam(item)) return null;
   const tender = item as Tender;
-  if (!tender.archivedAt) return tenderArchiveReasonLabel(tender.archiveReason);
-  return `归档于 ${formatArchiveDate(tender.archivedAt)} · ${tenderArchiveReasonLabel(tender.archiveReason)}`;
+  if (!tender.archivedAt) return tenderArchiveReasonText(tender.archiveReason);
+  return `归档于 ${formatArchiveDate(tender.archivedAt)} · ${tenderArchiveReasonText(tender.archiveReason)}`;
 }
 /**
  * 「这一轮对话带什么上下文」是用户的显式选择，不再靠“有没有选中商机”推。
@@ -1329,7 +1334,7 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: '附件更新', ...eventChange(event) });
     } else if (event.kind === 'archived') {
       const reason = typeof event.payload?.archiveReason === 'string' ? event.payload.archiveReason : null;
-      entries.push({ id: event.id, at: event.occurredAt, title: '商机已归档', ...eventChange(event), ...(reason ? { details: [tenderArchiveReasonLabel(reason)] } : {}) });
+      entries.push({ id: event.id, at: event.occurredAt, title: '商机已归档', ...eventChange(event), ...(reason ? { details: [tenderArchiveReasonText(reason)] } : {}) });
     } else if (event.kind === 'restored') {
       entries.push({ id: event.id, at: event.occurredAt, title: '商机已恢复', ...(eventChange(event)) });
     } else if (event.kind === 'shared') {
@@ -2236,10 +2241,9 @@ export function newsTickerState(input: {
   return { busy: false, offline: false, offlineEmpty: false, status: { text: '动态已加载', tone: 'ok' } };
 }
 
-export function unreadCount(newsRead?: Record<string, string> | null, items?: ReadonlyArray<{ id: string }>): number {
+export function unreadCount(newsRead?: Record<string, string> | null, items: ReadonlyArray<{ id: string }> = []): number {
   const map = newsRead && typeof newsRead === 'object' ? newsRead : {};
-  if (items) return items.filter((item) => !map[item.id]).length;
-  return Object.keys(map).length;
+  return items.filter((item) => !Object.prototype.hasOwnProperty.call(map, item.id)).length;
 }
 
 export interface NewsDetailCopy {
@@ -2254,15 +2258,19 @@ export interface NewsDetailCopy {
 export function newsDetailCopy(item: Partial<NewsDetailItem> | NewsItem | null | undefined): NewsDetailCopy {
   const source = item && typeof item === 'object' ? item as Partial<NewsDetailItem> : {};
   const summary = typeof source.summary === 'string' && source.summary.trim() ? source.summary : '平台未提供摘要';
+  const fieldRows = newsFieldRows(source);
+  const fieldValue = (key: string): string | undefined => fieldRows.find((row) => row.key === key)?.value;
   const sourceParts: string[] = [];
   if (typeof source.source === 'string' && source.source.trim()) sourceParts.push(`来源：${source.source.trim()}`);
-  if (typeof source.issuer === 'string' && source.issuer.trim()) sourceParts.push(`发布方：${source.issuer.trim()}`);
-  if (typeof source.channel === 'string' && source.channel.trim()) sourceParts.push(`渠道：${source.channel.trim()}`);
+  const issuer = fieldValue('issuer');
+  const channel = fieldValue('channel');
+  if (issuer) sourceParts.push(`发布方：${issuer}`);
+  if (channel) sourceParts.push(`渠道：${channel}`);
   const sourceLine = sourceParts.length ? sourceParts.join(' · ') : null;
   const publishedAt = newsPublishedAt(source.publishedAt ?? null);
   const timeLine = publishedAt ? `发布时间：${publishedAt}` : null;
-  const from = typeof source.effectiveFrom === 'string' && source.effectiveFrom.trim() ? source.effectiveFrom.trim() : null;
-  const to = typeof source.effectiveTo === 'string' && source.effectiveTo.trim() ? source.effectiveTo.trim() : null;
+  const from = fieldValue('effectiveFrom') ?? null;
+  const to = fieldValue('effectiveTo') ?? null;
   const effectiveLine = from && to ? `生效时间：${from} 至 ${to}` : from ? `生效时间：${from}` : to ? `生效时间：至 ${to}` : null;
   const kindLine = typeof source.kind === 'string' && source.kind.trim() ? newsKindLabel(source.kind) : null;
   const url = typeof source.url === 'string' && source.url.trim() ? source.url.trim() : null;

@@ -30,12 +30,15 @@ function errorRetryable(error: NewsPanelError): boolean {
 }
 
 export function RadarNewsPanel({
-  open, pagingEnabled, items, filter, onFilter, loading, loadingMore, hasMore, canLoadMore,
+  open, pagingEnabled, capabilityUnknown, legacyNotice, loadedOk, items, filter, onFilter, loading, loadingMore, hasMore, canLoadMore,
   error, offline, readReady, newsRead, onRefresh, onClose, onOpenDetail, onLoadMore,
   loadMoreError, onRetryLoadMore, onDismissLoadMoreError, onDismissError, onDismissReadSaveError,
 }: {
   open: boolean;
   pagingEnabled: boolean;
+  capabilityUnknown: boolean;
+  legacyNotice: boolean;
+  loadedOk: boolean;
   items: NewsDetailItem[];
   filter: NewsFilter;
   onFilter(filter: NewsFilter): void;
@@ -58,20 +61,26 @@ export function RadarNewsPanel({
   onDismissReadSaveError(): void;
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      // Detail modal owns Escape while open; do not close both layers.
+      if (document.querySelector('[data-testid="news-detail"]')) return;
+      onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     closeRef.current?.focus();
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
   const unread = useMemo(() => items.filter((item) => !newsRead[item.id]).length, [items, newsRead]);
   if (!open) return null;
   const emptyCopy = newsEmptyStateCopy({ pagingEnabled, filter, offline, hasData: items.length > 0 });
-  const showEmpty = !loading && items.length === 0 && !error && !offline;
+  const showEmpty = loadedOk && !loading && items.length === 0 && !error && !offline && !capabilityUnknown;
   const showOfflineEmpty = !loading && items.length === 0 && offline;
+  const showCapabilityUnknown = capabilityUnknown && !loading && items.length === 0 && !error && !offline;
   return (
     <div className="news-panel-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <aside className="news-panel" role="dialog" aria-modal="true" aria-label="产业动态" data-testid="news-panel">
@@ -97,7 +106,8 @@ export function RadarNewsPanel({
           </div>
         </header>
         <div className="news-panel-body">
-          {!pagingEnabled ? <p className="news-legacy-note" data-testid="news-legacy-note">当前平台只支持最近 7 天的动态列表</p> : null}
+          {!pagingEnabled && legacyNotice && !capabilityUnknown ? <p className="news-legacy-note" data-testid="news-legacy-note">当前平台只支持最近 7 天的动态列表</p> : null}
+          {showCapabilityUnknown ? <StatusSlot text="正在确认平台能力…" testId="news-capability-unknown" /> : null}
           {error ? (
             <DecisionCard
               title={errorTitle(error)}
@@ -181,11 +191,12 @@ export function RadarNewsPanel({
 }
 
 export function NewsDetailModal({
-  view, readReady, isRead, readSaveError, onClose, onRetry, onOpenOriginal, onUnmark, onDismissReadSave,
+  view, readReady, isRead, readBusy, readSaveError, onClose, onRetry, onOpenOriginal, onUnmark, onDismissReadSave,
 }: {
   view: NewsDetailView;
   readReady: boolean;
   isRead: boolean;
+  readBusy?: boolean;
   readSaveError: string | null;
   onClose(): void;
   onRetry(): void;
@@ -194,13 +205,20 @@ export function NewsDetailModal({
   onDismissReadSave(): void;
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const item = view.detail ? { ...view.item, ...view.detail } : view.item;
+  const itemId = view.item.id;
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => { if (event.key === 'Escape') onClose(); };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onCloseRef.current();
+    };
     window.addEventListener('keydown', onKeyDown);
     closeRef.current?.focus();
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-  const item = view.detail ? { ...view.item, ...view.detail } : view.item;
+  }, [itemId]);
   const copy = newsDetailCopy(item);
   const hasUrl = typeof item.url === 'string' && Boolean(item.url.trim());
   const detailError = view.error;
@@ -214,7 +232,6 @@ export function NewsDetailModal({
         <div className="modal-body news-detail-body">
           <p className="news-detail-badges">
             <span className="news-kind-badge">{copy.kindLine ?? item.category}</span>
-            {isRead && readReady ? <span className="news-read-badge" data-testid="news-detail-read">已读</span> : null}
           </p>
           <p data-testid="news-detail-summary">{copy.summary}</p>
           {copy.sourceLine ? <p className="news-detail-line" data-testid="news-detail-source">{copy.sourceLine}</p> : null}
@@ -238,7 +255,7 @@ export function NewsDetailModal({
               />
             ) : (
               <DecisionCard
-                title={detailError.code === 'VALIDATION_ERROR' ? `动态查询参数无效：${detailError.message}` : `详情读取失败：${detailError.message}`}
+                title={`详情读取失败：${detailError.message}`}
                 tone="error"
                 testId="news-detail-error"
                 actions={<>
@@ -265,7 +282,7 @@ export function NewsDetailModal({
               title={hasUrl ? '打开原文' : '平台未提供原文链接'}
               onClick={() => onOpenOriginal(item)}
             >打开原文</button>
-            {readReady && isRead ? <button type="button" className="btn small" data-testid="news-mark-unread" onClick={() => onUnmark(item.id)}>标为未读</button> : null}
+            {readReady && isRead ? <button type="button" className="btn small" data-testid="news-mark-unread" disabled={readBusy === true} onClick={() => onUnmark(item.id)}>标为未读</button> : null}
             <button type="button" className="btn small ghost" data-testid="news-detail-close" onClick={onClose}>关闭</button>
           </div>
         </div>

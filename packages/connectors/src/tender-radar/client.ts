@@ -623,7 +623,7 @@ export class TenderRadarClient {
       const limit = query.limit;
       // Desktop client self-limit is <= 50 (NEWS_CLIENT_LIMIT_MAX); server range stays 1..100.
       if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > NEWS_CLIENT_LIMIT_MAX) {
-        throw new TenderRadarError('VALIDATION_ERROR', '每页条数需为 1–100 的整数');
+        throw new TenderRadarError('VALIDATION_ERROR', '每页条数需为 1–50 的整数');
       }
       wire.limit = limit;
     }

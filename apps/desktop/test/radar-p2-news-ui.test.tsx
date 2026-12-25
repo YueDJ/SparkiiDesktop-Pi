@@ -6,6 +6,7 @@ import { ApprovalInboxProvider } from '../src/trust/ApprovalInbox.js';
 import { RadarApi, describeError, describeFailure } from '../agents/tender-radar/surface/api-client.js';
 import { TenderRadarError, type TenderConflictCurrent } from '../../../packages/connectors/src/tender-radar/index.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
+import { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT, archiveBannerLine, archiveListMeta, buildChangeFeed, newsDetailCopy, newsEmptyStateCopy, newsFieldRows, newsKindLabel, newsPublishedAt, newsTickerState, opportunityArchiveReasonLabel, tenderArchiveReasonAlias, tenderArchiveReasonLabel, unreadCount } from '../agents/tender-radar/surface/model.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 import type { RadarCapabilitySnapshotLike } from '../agents/tender-radar/surface/capability-gates.js';
@@ -322,6 +323,7 @@ describe('P2-News UI · states, errors, offline', () => {
     await screen.findByTestId('ticker-view-all');
     await waitFor(() => expect(screen.getByTestId('radar-ticker').textContent).toContain('正在加载动态…'));
     expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
+    expect(document.querySelector('.ticker-status')?.getAttribute('data-tone')).toBe('busy');
     mode = 'empty';
     await act(async () => { resolveNews(json({ items: [], page: { hasMore: false } })); });
     await waitFor(() => expect(screen.getByTestId('radar-ticker').textContent).toContain('暂无动态'));
@@ -335,9 +337,12 @@ describe('P2-News UI · states, errors, offline', () => {
     await waitFor(() => expect(fixture.transport.gets('/v1/news').at(-1)?.query).toEqual({ limit: 20 }));
   });
 
-  it('400 VALIDATION_ERROR is persistent, closable, no retry, not an empty state', async () => {
+  it('400 VALIDATION_ERROR is persistent, closable, no retry, not an empty state; closing keeps neutral until retry succeeds empty (B2)', async () => {
     const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
-    baseRoutes(fixture.transport, async () => json({ error: { code: 'VALIDATION_ERROR', message: 'limit must be 1..100' } }, 400));
+    let fail = true;
+    baseRoutes(fixture.transport, async () => fail
+      ? json({ error: { code: 'VALIDATION_ERROR', message: 'limit must be 1..100' } }, 400)
+      : json({ items: [], page: { hasMore: false } }));
     fixture.renderSurface();
     await screen.findByTestId('ticker-view-all');
     await waitFor(() => expect(screen.getByTestId('ticker-error')?.textContent).toContain('动态查询参数无效：limit must be 1..100'));
@@ -345,6 +350,37 @@ describe('P2-News UI · states, errors, offline', () => {
     expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
     fireEvent.click(screen.getByTestId('ticker-error-close'));
     await waitFor(() => expect(screen.queryByTestId('ticker-error')).toBeNull());
+    // Closing error card must not turn zero rows into a fake success empty state.
+    expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-panel');
+    expect(screen.queryByTestId('news-empty')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByTestId('news-refresh'));
+    await waitFor(() => expect(screen.getByTestId('news-empty')?.textContent).toContain('当前时间窗内没有动态'));
+    expect(screen.getByTestId('radar-ticker').textContent).toContain('暂无动态');
+  });
+
+  it('5xx zero rows: closing error bar stays neutral (no fake empty) until retry succeeds empty (B2)', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let fail = true;
+    baseRoutes(fixture.transport, async () => fail
+      ? json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }, 502)
+      : json({ items: [], page: { hasMore: false } }));
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    await waitFor(() => expect(screen.getByTestId('ticker-error')?.textContent).toContain('动态暂不可用：'));
+    fireEvent.click(screen.getByTestId('ticker-error-close'));
+    await waitFor(() => expect(screen.queryByTestId('ticker-error')).toBeNull());
+    expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-panel');
+    expect(screen.queryByTestId('news-empty')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByTestId('news-refresh'));
+    await waitFor(() => expect(screen.getByTestId('news-empty')?.textContent).toContain('当前时间窗内没有动态'));
   });
 
   it('5xx keeps last content with persistent retry/close ticker bar and never writes settings error; retry succeeds', async () => {
@@ -428,6 +464,8 @@ describe('P2-News UI · states, errors, offline', () => {
     expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
     expect(document.querySelector('.ticker-status')?.getAttribute('aria-label')).toBe('当前账号无权查看团队商机');
     expect(screen.queryByTestId('news-panel')).toBeNull();
+    // B5: 403 uses only the P1 dedicated forbidden card; no duplicate ticker error bar.
+    expect(screen.queryByTestId('ticker-error')).toBeNull();
   });
 });
 
@@ -627,6 +665,12 @@ describe('P2-News UI · account switch/logout/unconfirmed', () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(unconfirmed.transport.gets('/v1/news')).toHaveLength(0);
     expect(unconfirmed.localCalls.filter((c) => c.action.startsWith('radar.news.read.'))).toHaveLength(0);
+    // B4: unconfirmed cannot open the news panel or see a fake empty state.
+    expect(screen.queryByTestId('ticker-view-all')).toBeNull();
+    fireEvent.click(document.querySelector('.ticker-label')!);
+    expect(screen.queryByTestId('news-panel')).toBeNull();
+    expect(screen.queryByText('暂无动态')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
     cleanup();
 
     const local = createFixture({
@@ -639,6 +683,491 @@ describe('P2-News UI · account switch/logout/unconfirmed', () => {
     expect(local.transport.gets('/v1/news')).toHaveLength(0);
     expect(local.localCalls.filter((c) => c.action.startsWith('radar.news.read.'))).toHaveLength(0);
     expect(screen.queryByText('动态 N-old')).toBeNull();
+    expect(screen.queryByTestId('ticker-view-all')).toBeNull();
+    fireEvent.click(document.querySelector('.ticker-label')!);
+    expect(screen.queryByTestId('news-panel')).toBeNull();
+    expect(screen.queryByText('暂无动态')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
+  });
+
+  it.each(['expired', 'revoked'])('platform ticket state %s: zero news/read calls and no fake empty state (B3)', async (state) => {
+    const fixture = createFixture({
+      capability: readyCapability({ newsPaging: true, crm: false }),
+      platformStatus: async () => ({ state, baseUrl: 'https://platform.example', source: 'platform', features: { tenderRadar: false }, firstRun: false, remembered: false, managed: true }),
+    });
+    baseRoutes(fixture.transport, async () => json({ items: [newsItem('N-1')], page: { hasMore: false } }));
+    fixture.renderSurface();
+    await screen.findByTestId('account-login-required');
+    expect(screen.getByTestId('account-login-required').textContent).toContain('平台登录已失效，请重新登录');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(0);
+    expect(fixture.localCalls.filter((c) => c.action.startsWith('radar.news.read.'))).toHaveLength(0);
+    expect(screen.queryByTestId('ticker-view-all')).toBeNull();
+    expect(screen.queryByText('暂无动态')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
+    expect(screen.queryByTestId('news-panel')).toBeNull();
+    fireEvent.click(document.querySelector('.ticker-label')!);
+    expect(screen.queryByTestId('news-panel')).toBeNull();
+  });
+});
+
+describe('P2-News UI · review blockers (B1/B2/B6/B7/B8 + N2/N6/N8)', () => {
+  it('B1: filter change while load-more is in flight resets loadingMore; old page dropped; new page can load more', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let resolveOld!: (value: TenderRadarTransportResponse<unknown>) => void;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.kind === 'policy' && request.query?.cursor === 'pc') {
+        return json({ items: [newsItem('P-2', { title: '政策二', kind: 'policy' })], page: { hasMore: false } });
+      }
+      if (request.query?.kind === 'policy') {
+        return json({ items: [newsItem('P-1', { title: '政策一', kind: 'policy' })], page: { hasMore: true, cursor: 'pc' } });
+      }
+      if (request.query?.cursor === 'c1') {
+        return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveOld = resolve; });
+      }
+      return json({ items: [newsItem('N-1')], page: { hasMore: true, cursor: 'c1' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-row-N-1');
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(2));
+    expect((screen.getByTestId('news-load-more') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('news-filter-policy'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    await screen.findByTestId('news-row-P-1');
+    expect(fixture.transport.gets('/v1/news')[2]?.query).toEqual({ limit: 20, kind: 'policy' });
+    // Old load-more resolves after filter switch: must be ignored and must not leave loadingMore stuck.
+    await act(async () => { resolveOld(json({ items: [newsItem('OLD', { title: '旧页迟到' })], page: { hasMore: true, cursor: 'c2' } })); });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByTestId('news-row-OLD')).toBeNull();
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(3);
+    const loadMoreButton = screen.getByTestId('news-load-more') as HTMLButtonElement;
+    expect(loadMoreButton.disabled).toBe(false);
+    expect(loadMoreButton.textContent).toBe('加载更多');
+    fireEvent.click(loadMoreButton);
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(4));
+    expect(fixture.transport.gets('/v1/news')[3]?.query).toEqual({ limit: 20, kind: 'policy', cursor: 'pc' });
+    await screen.findByTestId('news-row-P-2');
+  });
+
+  it('B1: refresh while load-more is in flight resets loadingMore and drops old page; refresh result can load more', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let resolveOld!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let listCall = 0;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.cursor === 'c1') return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveOld = resolve; });
+      if (request.query?.cursor === 'cnew') return json({ items: [newsItem('N-NEW-2')], page: { hasMore: false } });
+      listCall += 1;
+      if (listCall === 1) return json({ items: [newsItem('N-1')], page: { hasMore: true, cursor: 'c1' } });
+      return json({ items: [newsItem('N-NEW')], page: { hasMore: true, cursor: 'cnew' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-row-N-1');
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(2));
+    fireEvent.click(screen.getByTestId('news-refresh'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    await screen.findByTestId('news-row-N-NEW');
+    await act(async () => { resolveOld(json({ items: [newsItem('OLD')], page: { hasMore: true, cursor: 'c2' } })); });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByTestId('news-row-OLD')).toBeNull();
+    expect(screen.getByTestId('news-row-N-NEW')).toBeTruthy();
+    const button = screen.getByTestId('news-load-more') as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(4));
+    expect(fixture.transport.gets('/v1/news')[3]?.query).toEqual({ limit: 20, cursor: 'cnew' });
+    await screen.findByTestId('news-row-N-NEW-2');
+  });
+
+  it('B6: capability_unknown uses safe legacy-gated requests but never shows legacy-server copy', async () => {
+    const fixture = createFixture({ capability: {
+      state: 'capability_unknown', legacy: false, confirmed: false,
+      enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false },
+    } });
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query) return json({ items: [], page: { hasMore: false } });
+      return json([]);
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(1));
+    expect(fixture.transport.gets('/v1/news')[0]?.query).toBeUndefined();
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-panel');
+    expect(screen.queryByTestId('news-legacy-note')).toBeNull();
+    expect(screen.getByTestId('news-capability-unknown').textContent).toContain('正在确认平台能力…');
+    expect(screen.getByTestId('radar-ticker').textContent).toContain('正在确认平台能力…');
+    expect(screen.getByTestId('radar-ticker').textContent).not.toContain('暂无动态');
+    expect(screen.queryByTestId('news-filter-policy')).toBeNull();
+    expect(screen.queryByTestId('news-load-more')).toBeNull();
+    expect(fixture.transport.requests.filter((r) => r.path.startsWith('/v1/news/'))).toHaveLength(0);
+    expect(fixture.localCalls.filter((c) => c.action.startsWith('radar.news.read.'))).toHaveLength(0);
+  });
+
+  it('B8.3: real legacy object envelope is not parsed as a paged envelope', async () => {
+    const fixture = createFixture({ capability: LEGACY_CAPABILITY });
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query) return json({ items: [newsItem('N-obj')], page: { hasMore: true } });
+      return json({ items: [{ id: 'N-obj', category: '旧类', title: '对象信封不应解析', summary: '', url: 'https://example.invalid/o', publishedAt: null, source: '来源' }], page: { hasMore: true, cursor: 'legacy-c' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(1));
+    expect(fixture.transport.gets('/v1/news')[0]?.query).toBeUndefined();
+    expect(screen.getByTestId('radar-ticker').textContent).not.toContain('对象信封不应解析');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-panel');
+    expect(screen.queryByTestId('news-row-N-obj')).toBeNull();
+    expect(screen.getByTestId('news-empty').textContent).toContain('暂无动态');
+    expect(screen.queryByTestId('news-load-more')).toBeNull();
+    expect(fixture.transport.requests.filter((r) => r.path.startsWith('/v1/news/'))).toHaveLength(0);
+  });
+
+  it('B8.4: load-more after policy filter keeps kind=policy and appends filtered page correctly', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.kind === 'policy' && request.query?.cursor === 'pc') {
+        return json({ items: [newsItem('P-2', { title: '政策二', kind: 'policy' }), newsItem('P-3', { title: '政策三', kind: 'policy' })], page: { hasMore: false } });
+      }
+      if (request.query?.kind === 'policy') return json({ items: [newsItem('P-1', { title: '政策一', kind: 'policy' })], page: { hasMore: true, cursor: 'pc' } });
+      return json({ items: [newsItem('N-1', { kind: 'news' })], page: { hasMore: false } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-filter-policy');
+    fireEvent.click(screen.getByTestId('news-filter-policy'));
+    await screen.findByTestId('news-row-P-1');
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    expect(fixture.transport.gets('/v1/news')[2]?.query).toEqual({ limit: 20, kind: 'policy', cursor: 'pc' });
+    await waitFor(() => expect(screen.getAllByTestId(/^news-row-/).map((row) => row.getAttribute('data-testid'))).toEqual([
+      'news-row-P-1', 'news-row-P-2', 'news-row-P-3',
+    ]));
+    expect(screen.getByTestId('news-all-loaded').textContent).toBe('已显示全部（3 条）');
+  });
+
+  it('N6: switching filter drops cached news ETags (returning to old filter sends no If-None-Match)', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.kind === 'policy') {
+        return json({ items: [newsItem('P-1', { kind: 'policy' })], page: { hasMore: false } }, 200, { etag: 'W/"policy-1"' });
+      }
+      return json({ items: [newsItem('N-1', { kind: 'news' })], page: { hasMore: false } }, 200, { etag: 'W/"all-1"' });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-filter-policy');
+    fireEvent.click(screen.getByTestId('news-filter-policy'));
+    await screen.findByTestId('news-row-P-1');
+    fireEvent.click(screen.getByTestId('news-filter-all'));
+    await screen.findByTestId('news-row-N-1');
+    fireEvent.click(screen.getByTestId('news-filter-policy'));
+    await screen.findByTestId('news-row-P-1');
+    const policyRequests = fixture.transport.gets('/v1/news').filter((r) => r.query?.kind === 'policy');
+    expect(policyRequests).toHaveLength(2);
+    expect(policyRequests[1]?.headers['If-None-Match']).toBeUndefined();
+  });
+
+  it('B7: same-tick triple click refresh/loadMore sends one HTTP; button recovers; can act again', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let listCalls = 0;
+    let resolveRefresh!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let resolveMore!: (value: TenderRadarTransportResponse<unknown>) => void;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.cursor === 'c2') return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveMore = resolve; });
+      if (request.query?.cursor === 'c3') return json({ items: [newsItem('N-4')], page: { hasMore: false } });
+      listCalls += 1;
+      if (listCalls === 1) return json({ items: [newsItem('N-1')], page: { hasMore: true, cursor: 'c1' } });
+      if (listCalls === 2) return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveRefresh = resolve; });
+      return json({ items: [newsItem('N-1'), newsItem('N-2')], page: { hasMore: true, cursor: 'c2' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-row-N-1');
+    const refresh = screen.getByTestId('news-refresh');
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    await waitFor(() => expect(listCalls).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listCalls).toBe(2);
+    expect((screen.getByTestId('news-refresh') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveRefresh(json({ items: [newsItem('N-1'), newsItem('N-2')], page: { hasMore: true, cursor: 'c2' } })); });
+    await waitFor(() => expect((screen.getByTestId('news-refresh') as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId('news-row-N-2')).toBeTruthy();
+    const loadMore = screen.getByTestId('news-load-more');
+    fireEvent.click(loadMore);
+    fireEvent.click(loadMore);
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(3);
+    expect((screen.getByTestId('news-load-more') as HTMLButtonElement).disabled).toBe(true);
+    expect(fixture.transport.gets('/v1/news')[2]?.query).toEqual({ limit: 20, cursor: 'c2' });
+    await act(async () => { resolveMore(json({ items: [newsItem('N-3')], page: { hasMore: true, cursor: 'c3' } })); });
+    await waitFor(() => expect((screen.getByTestId('news-load-more') as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId('news-row-N-3')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(4));
+    expect(fixture.transport.gets('/v1/news')[3]?.query).toEqual({ limit: 20, cursor: 'c3' });
+    await screen.findByTestId('news-row-N-4');
+  });
+
+  it('B7: triple row click/detail open sends one detail GET and one mark action; failed mark does not auto-retry', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let resolveDetail!: (value: TenderRadarTransportResponse<unknown>) => void;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.path === '/v1/news/N-1') return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveDetail = resolve; });
+      return json({ items: [newsItem('N-1')], page: { hasMore: false } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    const row = await screen.findByTestId('news-row-N-1');
+    fireEvent.click(row);
+    fireEvent.click(row);
+    fireEvent.click(row);
+    await waitFor(() => expect(fixture.transport.requests.filter((r) => r.path === '/v1/news/N-1')).toHaveLength(1));
+    await waitFor(() => expect(fixture.localCalls.filter((c) => c.action === 'radar.news.read.mark')).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixture.localCalls.filter((c) => c.action === 'radar.news.read.mark')).toHaveLength(1);
+    await act(async () => { resolveDetail(json(newsItem('N-1', { issuer: '补全' }))); });
+    await waitFor(() => expect(screen.getByTestId('news-detail').textContent).toContain('补全'));
+    cleanup();
+
+    const failedMark = createFixture({
+      capability: readyCapability({ newsPaging: true, crm: false }),
+      localAction: (action) => action === 'radar.news.read.mark' ? { ok: false, error: { code: 'INVALID_ARGS', message: 'denied' } } : undefined,
+    });
+    baseRoutes(failedMark.transport, async (request) => request.path.startsWith('/v1/news/')
+      ? json(newsItem('N-1'))
+      : json({ items: [newsItem('N-1')], page: { hasMore: false } }));
+    failedMark.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    fireEvent.click(await screen.findByTestId('news-row-N-1'));
+    await screen.findByTestId('news-read-save-error');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(failedMark.localCalls.filter((c) => c.action === 'radar.news.read.mark')).toHaveLength(1);
+    expect(screen.getByTestId('news-read-save-error')).toBeTruthy();
+  });
+
+  it('B7: triple unmark click sends one local action, disables while in flight, and restores after success', async () => {
+    let resolveUnmark!: (value: { ok: boolean; data?: unknown }) => void;
+    const fixture = createFixture({
+      capability: readyCapability({ newsPaging: true, crm: false }),
+      localAction: (action) => action === 'radar.news.read.unmark'
+        ? new Promise((resolve) => { resolveUnmark = resolve; })
+        : undefined,
+    });
+    baseRoutes(fixture.transport, async (request) => request.path.startsWith('/v1/news/')
+      ? json(newsItem('N-1'))
+      : json({ items: [newsItem('N-1')], page: { hasMore: false } }));
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    fireEvent.click(await screen.findByTestId('news-row-N-1'));
+    const unmark = await screen.findByTestId('news-mark-unread');
+    fireEvent.click(unmark);
+    fireEvent.click(unmark);
+    fireEvent.click(unmark);
+    await waitFor(() => expect(fixture.localCalls.filter((c) => c.action === 'radar.news.read.unmark')).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixture.localCalls.filter((c) => c.action === 'radar.news.read.unmark')).toHaveLength(1);
+    expect((screen.getByTestId('news-mark-unread') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveUnmark({ ok: true, data: { newsRead: {} } }); });
+    await waitFor(() => expect(screen.queryByTestId('news-mark-unread')).toBeNull());
+    expect(screen.getByTestId('news-unread-N-1')).toBeTruthy();
+    expect(screen.getByTestId('ticker-unread').textContent).toBe('未读 1');
+  });
+
+  it('N2: Escape closes detail only and keeps panel; focus stays in detail while it reloads', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let resolveDetail!: (value: TenderRadarTransportResponse<unknown>) => void;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.path === '/v1/news/N-1') return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveDetail = resolve; });
+      return json({ items: [newsItem('N-1')], page: { hasMore: false } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-panel');
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('news-panel-close');
+    fireEvent.click(await screen.findByTestId('news-row-N-1'));
+    await screen.findByTestId('news-detail');
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('news-detail-x');
+    await act(async () => { resolveDetail(json(newsItem('N-1', { issuer: '发布方' }))); });
+    await screen.findByText(/发布方/);
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('news-detail-x');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('news-detail')).toBeNull());
+    expect(screen.getByTestId('news-panel')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('news-panel')).toBeNull());
+  });
+
+  it('N8: detail 400 uses readable detail error copy, has close only (no retry), keeps list row', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.path === '/v1/news/N-1') return json({ error: { code: 'VALIDATION_ERROR', message: 'bad detail query' } }, 400);
+      return json({ items: [newsItem('N-1')], page: { hasMore: false } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    fireEvent.click(await screen.findByTestId('news-row-N-1'));
+    await waitFor(() => expect(screen.getByTestId('news-detail-error').textContent).toContain('详情读取失败：'));
+    expect(screen.getByTestId('news-detail-error').textContent).toContain('bad detail query');
+    expect(screen.getByTestId('news-detail-error').textContent).not.toContain('动态查询参数无效');
+    expect(screen.queryByTestId('news-detail-retry')).toBeNull();
+    expect(screen.getByTestId('news-detail-error-close')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('news-detail-error-close'));
+    await waitFor(() => expect(screen.queryByTestId('news-detail')).toBeNull());
+    expect(screen.getByTestId('news-row-N-1')).toBeTruthy();
+  });
+});
+
+
+describe('P2-News model pure helpers + archive two-layer copy (B8.5 / N4)', () => {
+  it('newsKindLabel/newsPublishedAt/newsFieldRows/no placeholder rules', () => {
+    expect(newsKindLabel('policy')).toBe('政策');
+    expect(newsKindLabel('news')).toBe('新闻');
+    expect(newsKindLabel('自定义')).toBe('自定义');
+    expect(newsKindLabel(null)).toBe('');
+    expect(newsPublishedAt(null)).toBeNull();
+    expect(newsPublishedAt('')).toBeNull();
+    expect(newsPublishedAt('   ')).toBeNull();
+    expect(newsPublishedAt(' not-a-date ')).toBe('not-a-date');
+    expect(newsPublishedAt('2026-12-25T08:00:00+08:00')).toBe('2026-12-25T08:00:00+08:00');
+    const rows = newsFieldRows({ issuer: ' 发布方 ', channel: '', effectiveFrom: null, effectiveTo: '2027-01-01' } as never);
+    expect(rows).toEqual([
+      { key: 'issuer', label: '发布方', value: '发布方' },
+      { key: 'effectiveTo', label: '生效结束', value: '2027-01-01' },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain('未知');
+    expect(newsFieldRows(null)).toEqual([]);
+  });
+
+  it('newsEmptyStateCopy/newsTickerState/unreadCount/newsDetailCopy', () => {
+    expect(newsEmptyStateCopy({ pagingEnabled: true })).toBe('当前时间窗内没有动态');
+    expect(newsEmptyStateCopy({ pagingEnabled: true, filter: 'policy' })).toBe('没有「政策」动态');
+    expect(newsEmptyStateCopy({ pagingEnabled: false })).toBe('暂无动态');
+    expect(newsEmptyStateCopy({ pagingEnabled: true, offline: true, hasData: true })).toBe('离线 · 显示本次会话已加载的动态');
+    expect(newsEmptyStateCopy({ pagingEnabled: true, offline: true })).toBe('离线，动态需联网查看');
+    expect(newsTickerState({ loading: true })).toMatchObject({ busy: true, offline: false, message: '正在加载动态…' });
+    expect(newsTickerState({ offline: true, hasData: true })).toMatchObject({ busy: false, offline: true, offlineEmpty: false, message: '离线 · 显示本次会话已加载的动态' });
+    expect(newsTickerState({ offline: true, hasData: false })).toMatchObject({ offline: true, offlineEmpty: true, message: '离线，动态需联网查看' });
+    expect(newsTickerState({ errorText: 'bad query', errorCode: 'VALIDATION_ERROR' })).toMatchObject({ message: '动态查询参数无效：bad query' });
+    expect(newsTickerState({ errorText: 'down', errorCode: 'SERVICE_UNAVAILABLE' })).toMatchObject({ message: '动态暂不可用：down' });
+    expect(newsTickerState({})).toMatchObject({ busy: false, offline: false, status: { tone: 'ok' } });
+    const items = [{ id: 'N-1' }, { id: 'N-2' }];
+    expect(unreadCount({}, items)).toBe(2);
+    expect(unreadCount({ 'N-1': '2026-12-25T08:00:00+08:00' }, items)).toBe(1);
+    expect(unreadCount({}, [])).toBe(0);
+    expect(unreadCount({ 'N-1': '2026-12-25T08:00:00+08:00' })).toBe(0);
+    const copy = newsDetailCopy({
+      summary: '', source: '来源', issuer: '发布方', channel: 'web',
+      effectiveFrom: '2026-12-01T00:00:00+08:00', effectiveTo: null, publishedAt: null, url: '',
+    } as never);
+    expect(copy.summary).toBe('平台未提供摘要');
+    expect(copy.sourceLine).toBe('来源：来源 · 发布方：发布方 · 渠道：web');
+    expect(copy.timeLine).toBeNull();
+    expect(copy.effectiveLine).toBe('生效时间：2026-12-01T00:00:00+08:00');
+    expect(copy.kindLine).toBeNull();
+    expect(copy.url).toBeNull();
+    const missing = newsDetailCopy({ summary: '摘要' } as never);
+    expect(missing.sourceLine).toBeNull();
+    expect(missing.effectiveLine).toBeNull();
+    expect(missing.timeLine).toBeNull();
+  });
+
+  it('shows both archive layers: tender alias副文案 + opportunity three labels', () => {
+    expect(tenderArchiveReasonLabel('manual')).toBe('管理员归档');
+    expect(tenderArchiveReasonAlias('manual')).toBe('手动归档');
+    expect(tenderArchiveReasonAlias('deadline_passed')).toBeUndefined();
+    expect(tenderArchiveReasonLabel('deadline_passed')).toBe('截止已过（自动归档）');
+    expect(tenderArchiveReasonLabel(null)).toBe('平台未说明归档原因');
+    expect(opportunityArchiveReasonLabel('manual_abandoned')).toBe('主动放弃');
+    expect(opportunityArchiveReasonLabel('admin')).toBe('管理员归档');
+    expect(opportunityArchiveReasonLabel('deadline_passed')).toBe('截止已过（自动归档）');
+    expect(opportunityArchiveReasonLabel(null)).toBeNull();
+    const archived = {
+      id: 'T-arch', title: '归档公告', kind: 'announcement', privacy: 'team', archiveState: 'archived',
+      archivedAt: '2026-12-25T00:00:00+08:00', archiveReason: 'manual',
+    } as never;
+    expect(archiveBannerLine(archived)).toContain('管理员归档（手动归档）');
+    expect(archiveListMeta(archived)).toContain('管理员归档（手动归档）');
+    const feed = buildChangeFeed(archived, [
+      { id: 'audit-arch', kind: 'archived', occurredAt: '2026-12-25T00:00:00+08:00', title: '归档', payload: { archiveReason: 'manual' } } as never,
+    ]);
+    expect(feed.find((entry) => entry.id === 'audit-arch')?.details).toEqual(['管理员归档（手动归档）']);
+    expect(NEWS_PAGE_LIMIT).toBe(20);
+    expect(NEWS_CLIENT_LIMIT_MAX).toBe(50);
+  });
+});
+
+describe('P2-News UI · account switch stale detail/read responses (B8.2)', () => {
+  it('A detail GET/read.get/mark responses arriving after switch never mutate B state or bucket view', async () => {
+    let account = 'A';
+    let resolveADetail!: (value: TenderRadarTransportResponse<unknown>) => void;
+    let resolveARead!: (value: unknown) => void;
+    let resolveAMark!: (value: unknown) => void;
+    const fixture = createFixture({
+      capability: async () => readyCapability({ newsPaging: true, crm: false }),
+      localAction: async (action) => {
+        if (action === 'radar.news.read.get') {
+          if (account === 'A') return await new Promise((resolve) => { resolveARead = resolve; });
+          return { ok: true, data: { newsRead: {} } };
+        }
+        if (action === 'radar.news.read.mark') {
+          if (account === 'A') return await new Promise((resolve) => { resolveAMark = resolve; });
+          return { ok: true, data: { newsRead: {} } };
+        }
+        return undefined;
+      },
+    });
+    baseRoutes(fixture.transport, async (request) => {
+      if (account === 'A') {
+        if (request.path === '/v1/news/N-A') return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveADetail = resolve; });
+        return json({ items: [newsItem('N-A', { title: 'A 动态' })], page: { hasMore: false } });
+      }
+      if (request.path === '/v1/news/N-B') return json(newsItem('N-B', { title: 'B 动态', issuer: 'B 发布方' }));
+      return json({ items: [newsItem('N-B', { title: 'B 动态' })], page: { hasMore: false } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(1));
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    fireEvent.click(await screen.findByTestId('news-row-N-A'));
+    await waitFor(() => expect(fixture.transport.requests.filter((r) => r.path === '/v1/news/N-A')).toHaveLength(1));
+    await waitFor(() => expect(fixture.localCalls.some((c) => c.action === 'radar.news.read.mark')).toBe(true));
+    account = 'B';
+    act(() => { fixture.emit('radar-cache-changed', { reason: 'account-changed' }); });
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId('radar-ticker').textContent).toContain('B 动态'));
+    // Wait for B's first-screen read lookup to complete (unread badge appears with N-B unread).
+    await waitFor(() => expect(screen.getByTestId('ticker-unread')?.textContent).toBe('未读 1'));
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    fireEvent.click(await screen.findByTestId('news-row-N-B'));
+    await waitFor(() => expect(screen.getByTestId('news-detail').textContent).toContain('B 发布方'));
+    // Late A detail response must not overwrite B detail, and late A read/mark must not touch B UI state.
+    await act(async () => { resolveADetail(json(newsItem('N-A', { title: 'A 迟到详情', issuer: 'A 迟到发布方' }))); });
+    await act(async () => { resolveARead({ ok: true, data: { newsRead: { 'N-B': '2026-12-25T10:00:00+08:00' } } }); });
+    await act(async () => { resolveAMark({ ok: true, data: { newsRead: { 'N-B': '2026-12-25T10:00:00+08:00' } } }); });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByTestId('news-detail').textContent).toContain('B 发布方');
+    expect(screen.queryByText('A 迟到详情')).toBeNull();
+    expect(screen.queryByText('A 迟到发布方')).toBeNull();
+    expect(screen.getByTestId('ticker-unread').textContent).toBe('未读 1');
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(2);
   });
 });
 
@@ -658,46 +1187,57 @@ describe('P2-News UI · renderer error chain FailureCopy/describeFailure (B13/N9
   const contactCurrent = { id: 'C-1', accountId: 'ACC-1', name: '联系人', revision: 2, updatedAt: '2026-12-25T00:00:00+08:00' };
   const allowed = ['following', 'bidding'] as const;
 
-  it('all branches preserve code/current and pass through the four additive fields without inventing status/values', () => {
-    const errors = [
-      new TenderRadarError('VALIDATION_ERROR', 'VALIDATION_ERROR'),
-      new TenderRadarError('FORBIDDEN', 'FORBIDDEN', { status: 403 }),
-      new TenderRadarError('NOT_FOUND', 'NOT_FOUND', { status: 404 }),
-      new TenderRadarError('RATE_LIMITED', 'RATE_LIMITED', { status: 429 }),
-      new TenderRadarError('SERVICE_UNAVAILABLE', 'down', { status: 503 }),
-      new TenderRadarError('TRANSPORT_ERROR', 'offline'),
-      new TenderRadarError('INTERNAL_ERROR', 'unhandled'),
-      new TenderRadarError('REVISION_CONFLICT', 'conflict', {
-        status: 409, current: tenderCurrent, opportunityCurrent, accountCurrent, contactCurrent, allowedNextStages: [...allowed],
-      }),
-      new TenderRadarError('STAGE_TRANSITION_INVALID', 'stage transition is not allowed', {
-        status: 409, opportunityCurrent, allowedNextStages: [...allowed],
-      }),
-      new TenderRadarError('PAUSED_REQUIRES_FOLLOWING', 'paused is only allowed when stage is following', { status: 422 }),
-      new TenderRadarError('ACCOUNT_CONFLICT', 'account name or credit code already exists', { status: 409 }),
+  it('all branches preserve code/current and pass through the four additive fields without inventing status/values (B8.1)', () => {
+    const allFields = {
+      current: tenderCurrent, opportunityCurrent, accountCurrent, contactCurrent, allowedNextStages: [...allowed],
+    };
+    const cases: Array<[ConstructorParameters<typeof TenderRadarError>[0], string, { status?: number }]> = [
+      ['VALIDATION_ERROR', 'VALIDATION_ERROR', { status: 400 }],
+      ['FORBIDDEN', 'FORBIDDEN', { status: 403 }],
+      ['NOT_FOUND', 'NOT_FOUND', { status: 404 }],
+      ['RATE_LIMITED', 'RATE_LIMITED', { status: 429 }],
+      ['SERVICE_UNAVAILABLE', 'down', { status: 503 }],
+      ['TRANSPORT_ERROR', 'offline', {}],
+      ['CANCELLED', 'CANCELLED', {}],
+      ['TIMEOUT', 'TIMEOUT', {}],
+      ['INTERNAL_ERROR', 'unhandled', {}],
+      ['REVISION_CONFLICT', 'conflict', { status: 409 }],
+      ['STAGE_TRANSITION_INVALID', 'stage transition is not allowed', { status: 409 }],
+      ['PAUSED_REQUIRES_FOLLOWING', 'paused is only allowed when stage is following', { status: 422 }],
     ];
-    for (const error of errors) {
+    for (const [code, message, extra] of cases) {
+      const error = new TenderRadarError(code, message, { ...extra, ...allFields });
+      expect(error.current, code).toEqual(tenderCurrent);
+      expect(error.opportunityCurrent, code).toEqual(opportunityCurrent);
+      expect(error.accountCurrent, code).toEqual(accountCurrent);
+      expect(error.contactCurrent, code).toEqual(contactCurrent);
+      expect(error.allowedNextStages, code).toEqual([...allowed]);
       const failure = describeFailure(error);
-      expect(failure.code, error.code).toBe(error.code);
+      expect(failure.code, code).toBe(code);
       expect('status' in failure).toBe(false);
-      if (error.current !== undefined) expect(failure.current).toEqual(tenderCurrent);
-      if (error.opportunityCurrent !== undefined) expect(failure.opportunityCurrent).toEqual(opportunityCurrent);
-      if (error.accountCurrent !== undefined) expect(failure.accountCurrent).toEqual(accountCurrent);
-      if (error.contactCurrent !== undefined) expect(failure.contactCurrent).toEqual(contactCurrent);
-      if (error.allowedNextStages !== undefined) expect(failure.allowedNextStages).toEqual([...allowed]);
-      if (error.current === undefined && error.opportunityCurrent === undefined) {
-        expect(failure.opportunityCurrent).toBeUndefined();
-        expect(failure.accountCurrent).toBeUndefined();
-        expect(failure.contactCurrent).toBeUndefined();
-      }
-      const message = describeError(error);
-      expect(message).not.toContain('allowedNextStages');
-      expect(message).not.toContain('"bidding"');
-      expect(message).not.toContain('following');
+      expect(failure.current, code).toEqual(tenderCurrent);
+      expect(failure.opportunityCurrent, code).toEqual(opportunityCurrent);
+      expect(failure.accountCurrent, code).toEqual(accountCurrent);
+      expect(failure.contactCurrent, code).toEqual(contactCurrent);
+      expect(failure.allowedNextStages, code).toEqual([...allowed]);
+      expect(failure.message, code).not.toContain('allowedNextStages');
+      expect(failure.message, code).not.toContain('bidding');
+      const messageText = describeError(error);
+      expect(messageText, code).not.toContain('allowedNextStages');
+      expect(messageText, code).not.toContain('"bidding"');
+      expect(messageText, code).not.toContain('following');
     }
-    expect(describeFailure(errors.find((e) => e.code === 'STAGE_TRANSITION_INVALID')).message).toBe('服务端不允许这次阶段变更，没有提交。');
-    expect(describeFailure(errors.find((e) => e.code === 'PAUSED_REQUIRES_FOLLOWING')).message).toBe('已暂停仅适用于跟进阶段，没有提交。');
-    const accountConflict = describeFailure(errors.find((e) => e.code === 'ACCOUNT_CONFLICT'));
+    // Fields without P1 current stay separate and never get stuffed into current.
+    const withoutCurrent = new TenderRadarError('STAGE_TRANSITION_INVALID', 'stage transition is not allowed', {
+      status: 409, opportunityCurrent, allowedNextStages: [...allowed],
+    });
+    const noCurrentFailure = describeFailure(withoutCurrent);
+    expect(noCurrentFailure.current).toBeUndefined();
+    expect(noCurrentFailure.opportunityCurrent).toEqual(opportunityCurrent);
+    expect(noCurrentFailure.allowedNextStages).toEqual([...allowed]);
+    expect(noCurrentFailure.message).toBe('服务端不允许这次阶段变更，没有提交。');
+    expect(describeFailure(new TenderRadarError('PAUSED_REQUIRES_FOLLOWING', 'paused is only allowed when stage is following', { status: 422, ...allFields })).message).toBe('已暂停仅适用于跟进阶段，没有提交。');
+    const accountConflict = describeFailure(new TenderRadarError('ACCOUNT_CONFLICT', 'account name or credit code already exists', { status: 409 }));
     expect(accountConflict.message).toBe('客户名称、信用代码或别名已被占用，或该客户仍有关联联系人，没有提交。');
     expect(accountConflict.code).toBe('ACCOUNT_CONFLICT');
     expect(accountConflict.current).toBeUndefined();

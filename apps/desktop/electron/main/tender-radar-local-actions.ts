@@ -41,6 +41,17 @@ function principalForOwner(rt: Runtime, owner: string): AgentDataPrincipal | und
   return rt.agentDataSessions?.currentDesktop(rt.subject.userId);
 }
 
+function platformAuthExpired(rt: Runtime): boolean {
+  const platform = (rt as unknown as { platform?: { status?: () => { state?: unknown } } }).platform;
+  if (!platform || typeof platform.status !== 'function') return false;
+  try {
+    const state = platform.status()?.state;
+    return state === 'expired' || state === 'revoked';
+  } catch {
+    return false;
+  }
+}
+
 function accountResolverFor(rt: Runtime): () => RadarAccountResolution {
   const platform = (rt as unknown as { platform?: { resolveAccount?: () => RadarAccountResolution } }).platform;
   return () => {
@@ -405,12 +416,14 @@ export function createTenderRadarLocalActions(rt: Runtime, snapshots: TenderRada
       return result.ok ? { ok: true, data: result.data } : { ok: false, error: errorOf(result) };
     }
     if (action === 'radar.news.read.get') {
+      if (platformAuthExpired(rt)) return fail('AUTHENTICATION_REQUIRED', '平台登录已失效，请重新登录');
       if (resolution.state === 'local') return { ok: true, data: { newsRead: {} } };
       if (resolution.state !== 'confirmed') return identityUnconfirmed();
       const result = await personal.readAccount(principal, resolution.accountKey);
       return result.ok ? { ok: true, data: { newsRead: cleanNewsRead(result.data.newsRead) } } : { ok: false, error: errorOf(result) };
     }
     if (action === 'radar.news.read.mark' || action === 'radar.news.read.unmark') {
+      if (platformAuthExpired(rt)) return fail('AUTHENTICATION_REQUIRED', '平台登录已失效，请重新登录');
       if (resolution.state !== 'confirmed') return identityUnconfirmed();
       const id = args.id;
       if (!safeLocalId(id)) return fail('INVALID_ARGS', 'invalid news id');

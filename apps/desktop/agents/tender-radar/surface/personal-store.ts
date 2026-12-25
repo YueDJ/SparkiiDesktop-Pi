@@ -1,5 +1,6 @@
 import { containsContactData, type AnnotationDraft, type LocalFollowUpStatus, type PersonalStoreData, type PersonalNote, type PrivateOpportunity, type SealedContact } from './model.js';
 import type { Tender, TenderAttachmentParseFailureReason, TenderAttachmentParseStatus, TenderScore } from '@sparkii/connectors';
+import { NEWS_READ_MAX, isRfc3339Timestamp, isSafeLocalIdValue } from '@sparkii/connectors/src/tender-radar/index.js';
 
 export interface DataResult<T = unknown> { ok: boolean; content?: string; data?: T; value?: T; error?: string | { code: string; message: string }; status?: number }
 export interface LocalDataApi {
@@ -24,7 +25,7 @@ function valueOf<T>(result: DataResult): T {
   return (result.data ?? result.value) as T;
 }
 const record = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-const safeId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value) && !/^[A-Za-z]:/.test(value);
+const safeId = (value: unknown): value is string => isSafeLocalIdValue(value);
 const text = (value: unknown, max = 20_000): value is string => typeof value === 'string' && value.length <= max;
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const bands = new Set(['strong', 'follow', 'watch', 'reject', 'excluded']);
@@ -32,8 +33,7 @@ const statuses = new Set(['new', 'viewed', 'ignored', 'following']);
 const syncStates = new Set(['local', 'imported', 'skipped']);
 const parseStatuses = new Set<TenderAttachmentParseStatus>(['pending', 'parsing', 'parsed', 'failed', 'no_text_layer']);
 const parseFailureReasons = new Set<TenderAttachmentParseFailureReason>(['timeout', 'unsupported', 'download_failed', 'corrupt', 'no_text_layer']);
-const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const validTimestamp = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && rfc3339.test(value) && Number.isFinite(Date.parse(value));
+const validTimestamp = (value: unknown): value is string => isRfc3339Timestamp(value);
 function normalizeNewsRead(value: unknown): Record<string, string> {
   const raw = record(value);
   if (!raw) return {};
@@ -41,13 +41,13 @@ function normalizeNewsRead(value: unknown): Record<string, string> {
   for (const [id, readAt] of Object.entries(raw)) {
     if (safeId(id) && validTimestamp(readAt)) valid.set(id, readAt);
   }
-  if (valid.size > 2000) {
+  if (valid.size > NEWS_READ_MAX) {
     const sorted = [...valid.entries()].sort(([idA, atA], [idB, atB]) => {
       const diff = Date.parse(atA) - Date.parse(atB);
       if (diff !== 0) return diff;
       return idA < idB ? -1 : idA > idB ? 1 : 0;
     });
-    for (const [id] of sorted.slice(0, valid.size - 2000)) valid.delete(id);
+    for (const [id] of sorted.slice(0, valid.size - NEWS_READ_MAX)) valid.delete(id);
   }
   const output: Record<string, string> = {};
   for (const [id, readAt] of valid) output[id] = readAt;

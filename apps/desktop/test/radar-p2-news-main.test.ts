@@ -64,9 +64,11 @@ function seedFile(path: string, content: string): void {
 
 function fixedAccountFixture(base: string, initial: RadarAccountResolution = { state: 'confirmed', accountKey: 'user-A' }) {
   let resolution = initial;
+  let platformState = 'live';
   const platform = {
     resolveAccount: () => resolution,
     knowledgeConnection: () => null,
+    status: () => ({ state: platformState }),
   };
   const audit = { append: vi.fn(async (event: Record<string, unknown>) => ({ ...event, id: 'audit', ts: 1 })) } as unknown as AuditStore;
   const agentData = new AgentDataService({ dataDir: base, audit, safeStorage: safeStorage() });
@@ -84,6 +86,7 @@ function fixedAccountFixture(base: string, initial: RadarAccountResolution = { s
   return {
     hub, runtime, agentData, audit,
     setAccount(next: RadarAccountResolution) { resolution = next; },
+    setPlatformState(next: string) { platformState = next; },
     async call(action: string, args: Record<string, unknown> = {}) {
       return hub.invokeLocalAction(OWNER, 'tender-radar', action, args) as Promise<{ ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } }>;
     },
@@ -193,6 +196,25 @@ describe('P2-News main storage · newsRead account bucket (C2 §2.6 / §1.4)', (
       expect(await unconfirmed.call(action, args as unknown as Record<string, unknown>)).toMatchObject({ ok: false, error: { code: 'IDENTITY_UNCONFIRMED' } });
     }
     expect(existsSync(join(unconfirmedBase, 'agent-data', 'tender-radar', 'user-1', 'personal'))).toBe(false);
+  });
+
+  it('expired/revoked platform status rejects radar.news.read.* (get/mark/unmark) without reading/writing the account bucket', async () => {
+    const base = tempDir('radar-p2-news-expired-');
+    const fixture = fixedAccountFixture(base);
+    await fixture.call('radar.news.read.mark', { id: 'N-keep', readAt: '2026-12-25T10:00:00+08:00' });
+    const before = readFileSync(accountPath(base, 'user-A'), 'utf8');
+    for (const state of ['expired', 'revoked'] as const) {
+      fixture.setPlatformState(state);
+      for (const [action, args] of [
+        ['radar.news.read.get', {}],
+        ['radar.news.read.mark', { id: 'N-new', readAt: '2026-12-25T11:00:00+08:00' }],
+        ['radar.news.read.unmark', { id: 'N-keep' }],
+      ] as const) {
+        const result = await fixture.call(action, args as unknown as Record<string, unknown>);
+        expect(result, `${state} ${action}`).toMatchObject({ ok: false, error: { code: 'AUTHENTICATION_REQUIRED' } });
+      }
+      expect(readFileSync(accountPath(base, 'user-A'), 'utf8')).toBe(before);
+    }
   });
 
   it('every account-bucket rewrite preserves newsRead; empty newsRead key omitted (B1); migrationCopy keeps existing newsRead', async () => {

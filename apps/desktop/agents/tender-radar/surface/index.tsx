@@ -39,7 +39,7 @@ import {
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
   DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, formatWhen,
-  isPrivate, localExport, NEWS_PAGE_LIMIT, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, unreadCount, usageForbidden,
+  isPrivate, localExport, NEWS_PAGE_LIMIT, newsTickerState, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, unreadCount, usageForbidden,
   writeConfirmCopy,
   type AnnotationDraft, type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
   type PrivateOpportunity,
@@ -287,16 +287,26 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [newsPage, setNewsPage] = useState<{ hasMore: boolean; cursor?: string }>({ hasMore: false });
   const [newsLoading, setNewsLoading] = useState(true);
   const [newsLoadingMore, setNewsLoadingMore] = useState(false);
+  const [newsLoadedOk, setNewsLoadedOk] = useState(false);
   const [newsError, setNewsError] = useState<NewsPanelError | null>(null);
   const [newsLoadMoreError, setNewsLoadMoreError] = useState<string | null>(null);
   const [newsOffline, setNewsOffline] = useState(false);
   const [newsDetail, setNewsDetail] = useState<NewsDetailView | null>(null);
   const [newsRead, setNewsRead] = useState<Record<string, string>>({});
   const [newsReadState, setNewsReadState] = useState<'unknown' | 'ready' | 'failed'>('unknown');
+  const [newsReadBusy, setNewsReadBusy] = useState<Record<string, boolean>>({});
   const [newsPanelOpen, setNewsPanelOpen] = useState(false);
   const newsEpochRef = useRef(0);
   const newsDetailEpochRef = useRef(0);
-  const identityRef = useRef<'unknown' | 'confirmed' | 'unconfirmed' | 'local'>('unknown');
+  const newsOpenDetailIdRef = useRef<string | null>(null);
+  const newsLoadTokenRef = useRef(0);
+  const newsLoadInFlightRef = useRef(false);
+  const newsLoadMoreTokenRef = useRef(0);
+  const newsLoadMoreInFlightRef = useRef(false);
+  const newsDetailInFlightRef = useRef(false);
+  const newsReadTokenRef = useRef(0);
+  const newsReadInFlightRef = useRef<Map<string, number>>(new Map());
+  const identityRef = useRef<'unknown' | 'confirmed' | 'unconfirmed' | 'local' | 'expired'>('unknown');
   const [accountIdentity, setAccountIdentity] = useState<'unknown' | 'confirmed' | 'unconfirmed' | 'local'>('unknown');
   const [capabilityLoaded, setCapabilityLoaded] = useState(false);
   const [platformStatusResolved, setPlatformStatusResolved] = useState(false);
@@ -519,6 +529,33 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       setFilters((current) => ({ ...current, archiveState: 'active' }));
     }
   }, [lifecycleEnabled, filters.archiveState]);
+  const resetNewsForInactive = useCallback(() => {
+    newsEpochRef.current += 1;
+    newsLoadTokenRef.current += 1;
+    newsLoadInFlightRef.current = false;
+    newsLoadMoreTokenRef.current += 1;
+    newsLoadMoreInFlightRef.current = false;
+    newsDetailEpochRef.current += 1;
+    newsDetailInFlightRef.current = false;
+    newsOpenDetailIdRef.current = null;
+    newsReadTokenRef.current += 1;
+    newsReadInFlightRef.current.clear();
+    setNews([]);
+    setNewsFilter('all');
+    newsFilterRef.current = 'all';
+    setNewsPage({ hasMore: false });
+    setNewsLoading(false);
+    setNewsLoadingMore(false);
+    setNewsLoadedOk(false);
+    setNewsError(null);
+    setNewsLoadMoreError(null);
+    setNewsOffline(false);
+    setNewsDetail(null);
+    setNewsRead({});
+    setNewsReadState('unknown');
+    setNewsReadBusy({});
+    setNewsPanelOpen(false);
+  }, []);
   const applyForbiddenUiState = useCallback((code?: string, notifyMain = true, opts: { showList?: boolean } = {}) => {
     const normalizedCode = forbiddenReadCodeOf({ code }) ?? (code ? 'FORBIDDEN' : undefined);
     // §3.5/§4.2 read-403: clear every team-scoped renderer derivative; local manual rows stay.
@@ -557,21 +594,9 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     setOffline(false);
     setFilters((current) => ({ ...DEFAULT_FILTERS, scope: current.scope, sort: current.sort, archiveState: 'active' }));
     taskRuntimeRef.current?.store.resetForAccountSwitch();
-    newsEpochRef.current += 1;
-    newsDetailEpochRef.current += 1;
-    setNews([]);
-    setNewsPage({ hasMore: false });
-    setNewsLoading(false);
-    setNewsLoadingMore(false);
-    setNewsError(null);
-    setNewsLoadMoreError(null);
-    setNewsOffline(false);
-    setNewsDetail(null);
-    setNewsRead({});
-    setNewsReadState('unknown');
-    setNewsPanelOpen(false);
+    resetNewsForInactive();
     if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', normalizedCode ? { code: normalizedCode } : {});
-  }, [invokeLocalAction]);
+  }, [invokeLocalAction, resetNewsForInactive]);
   useEffect(() => {
     const api = sparkii() as { on?: (channel: string, listener: (payload: unknown) => void) => () => void };
     const off = api.on?.('radar-cache-changed', (payload) => {
@@ -690,21 +715,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         // N-A: clear per-account usage/news immediately and reload for the new account.
         setUsage(null);
         setUsageAccess('unread');
-        newsEpochRef.current += 1;
-        newsDetailEpochRef.current += 1;
-        setNews([]);
-        setNewsFilter('all');
-        newsFilterRef.current = 'all';
-        setNewsPage({ hasMore: false });
-        setNewsLoading(false);
-        setNewsLoadingMore(false);
-        setNewsError(null);
-        setNewsLoadMoreError(null);
-        setNewsOffline(false);
-        setNewsDetail(null);
-        setNewsRead({});
-        setNewsReadState('unknown');
-        setNewsPanelOpen(false);
+        resetNewsForInactive();
         setSettingsError(null);
         setAnnotationCapabilities(DISABLED_ANNOTATION_CAPABILITIES);
         taskRuntimeRef.current?.store.resetForAccountSwitch();
@@ -910,22 +921,27 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, []);
   const newsRef = useRef<NewsItem[]>(news);
   newsRef.current = news;
-  const loadNewsNow = useCallback(async (opts: { filter?: NewsFilter } = {}) => {
+  const loadNewsNow = useCallback(async (opts: { filter?: NewsFilter; force?: boolean } = {}) => {
+    if (newsLoadInFlightRef.current && opts.force !== true) return;
+    const identity = identityRef.current;
+    if (identity !== 'confirmed') {
+      resetNewsForInactive();
+      return;
+    }
     const client = apiRef.current.client;
+    // B1: a new first-page load supersedes any in-flight load-more; its finally is fenced by token.
+    newsLoadMoreTokenRef.current += 1;
+    newsLoadMoreInFlightRef.current = false;
+    setNewsLoadingMore(false);
     const epoch = ++newsEpochRef.current;
+    const loadToken = ++newsLoadTokenRef.current;
+    newsLoadInFlightRef.current = true;
     const accountGen = storeRef.current.accountGeneration();
     const stale = (): boolean => !mounted.current || epoch !== newsEpochRef.current || accountGen !== storeRef.current.accountGeneration();
     const pagingEnabled = capabilityGatesRef.current.newsPaging === true;
-    if (identityRef.current === 'unconfirmed' || identityRef.current === 'local') {
-      newsEpochRef.current += 1;
-      newsDetailEpochRef.current += 1;
-      setNews([]); setNewsPage({ hasMore: false }); setNewsLoading(false); setNewsLoadingMore(false);
-      setNewsError(null); setNewsLoadMoreError(null); setNewsOffline(false); setNewsDetail(null);
-      setNewsRead({}); setNewsReadState('unknown'); setNewsPanelOpen(false);
-      return;
-    }
     const filter = opts.filter ?? newsFilterRef.current;
     setNewsLoading(true);
+    setNewsLoadedOk(false);
     setNewsError(null);
     setNewsOffline(false);
     setNewsLoadMoreError(null);
@@ -944,13 +960,13 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     try {
       if (pagingEnabled) {
         const query = { limit: NEWS_PAGE_LIMIT, ...(filter !== 'all' ? { kind: filter } : {}) };
-        const [page] = await Promise.all([
-          client.listNewsPage(query),
-          readNewsRead(),
-        ]);
+        // Read state loads concurrently; a slow read lookup must not hide the loaded news list.
+        void readNewsRead();
+        const page = await client.listNewsPage(query);
         if (stale()) return;
         setNews(page.items);
         setNewsPage(page.page.hasMore === true && page.page.cursor ? { hasMore: true, cursor: page.page.cursor } : { hasMore: false });
+        setNewsLoadedOk(true);
       } else {
         const items = await client.listNews();
         if (stale()) return;
@@ -958,6 +974,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setNewsPage({ hasMore: false });
         setNewsRead({});
         setNewsReadState('unknown');
+        setNewsLoadedOk(true);
       }
     } catch (reason) {
       if (stale()) return;
@@ -966,6 +983,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         applyForbiddenUiState(forbidden);
         return;
       }
+      setNewsLoadedOk(false);
       const code = reason instanceof TenderRadarError ? reason.code : undefined;
       const message = describeError(reason);
       if (code === 'VALIDATION_ERROR') setNewsError({ kind: 'validation', code, message });
@@ -974,19 +992,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       else if (code === 'TRANSPORT_ERROR' || code === 'TIMEOUT') setNewsOffline(true);
       else setNewsError({ kind: 'load', code, message });
     } finally {
-      if (!stale()) setNewsLoading(false);
+      if (loadToken === newsLoadTokenRef.current) {
+        newsLoadInFlightRef.current = false;
+        if (!stale()) setNewsLoading(false);
+      }
     }
-  }, [applyForbiddenUiState]);
+  }, [applyForbiddenUiState, resetNewsForInactive]);
   const loadMoreNews = useCallback(async () => {
     const pagingEnabled = capabilityGatesRef.current.newsPaging === true;
     const cursor = newsPage.cursor;
-    if (!pagingEnabled || !newsPage.hasMore || !cursor || newsLoadingMore) return;
+    if (!pagingEnabled || !newsPage.hasMore || !cursor || newsLoadMoreInFlightRef.current) return;
     const client = apiRef.current.client;
     const epoch = newsEpochRef.current;
     const accountGen = storeRef.current.accountGeneration();
     const filter = newsFilterRef.current;
+    const token = ++newsLoadMoreTokenRef.current;
+    newsLoadMoreInFlightRef.current = true;
     setNewsLoadingMore(true);
     setNewsLoadMoreError(null);
+    client.clearReadCache('news');
     try {
       const page = await client.listNewsPage({ limit: NEWS_PAGE_LIMIT, ...(filter !== 'all' ? { kind: filter } : {}), cursor });
       if (!mounted.current || epoch !== newsEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
@@ -1002,6 +1026,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const nextCursor = page.page.hasMore === true && page.page.cursor && page.page.cursor !== cursor && appended.length > 0
         ? page.page.cursor : undefined;
       setNewsPage(nextCursor ? { hasMore: true, cursor: nextCursor } : { hasMore: false });
+      if (appended.length) setNewsLoadedOk(true);
     } catch (reason) {
       if (!mounted.current || epoch !== newsEpochRef.current || accountGen !== storeRef.current.accountGeneration()) return;
       const forbidden = forbiddenReadCodeOf(reason);
@@ -1011,20 +1036,35 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
       setNewsLoadMoreError(describeError(reason));
     } finally {
-      if (mounted.current && epoch === newsEpochRef.current && accountGen === storeRef.current.accountGeneration()) setNewsLoadingMore(false);
+      if (token === newsLoadMoreTokenRef.current) {
+        newsLoadMoreInFlightRef.current = false;
+        if (mounted.current && epoch === newsEpochRef.current && accountGen === storeRef.current.accountGeneration()) setNewsLoadingMore(false);
+      }
     }
-  }, [newsPage, newsLoadingMore, applyForbiddenUiState]);
+  }, [newsPage, applyForbiddenUiState]);
   const changeNewsFilter = useCallback((next: NewsFilter) => {
+    if (next === newsFilterRef.current && newsLoadInFlightRef.current) return;
     newsFilterRef.current = next;
     setNewsFilter(next);
+    apiRef.current.client.clearReadCache('news');
+    newsLoadMoreTokenRef.current += 1;
+    newsLoadMoreInFlightRef.current = false;
+    setNewsLoadingMore(false);
     setNews([]);
     setNewsPage({ hasMore: false });
+    setNewsLoadedOk(false);
     setNewsDetail(null);
+    newsDetailInFlightRef.current = false;
+    newsOpenDetailIdRef.current = null;
     setNewsLoadMoreError(null);
-    void loadNewsNow({ filter: next });
+    void loadNewsNow({ filter: next, force: true });
   }, [loadNewsNow]);
   const markNewsReadForItem = useCallback(async (id: string) => {
-    if (capabilityGatesRef.current.newsPaging !== true) return;
+    if (identityRef.current !== 'confirmed' || capabilityGatesRef.current.newsPaging !== true) return;
+    if (newsReadInFlightRef.current.has(id)) return;
+    const token = ++newsReadTokenRef.current;
+    newsReadInFlightRef.current.set(id, token);
+    setNewsReadBusy((previous) => ({ ...previous, [id]: true }));
     const accountGen = storeRef.current.accountGeneration();
     try {
       const map = await storeRef.current.markNewsRead(id, new Date().toISOString());
@@ -1040,10 +1080,26 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         identityRef.current = 'unconfirmed';
       }
       setNewsError({ kind: 'readSave', message: '已读状态未保存到本机' });
+    } finally {
+      if (newsReadInFlightRef.current.get(id) === token) {
+        newsReadInFlightRef.current.delete(id);
+        if (mounted.current) {
+          setNewsReadBusy((previous) => {
+            if (!(id in previous)) return previous;
+            const next = { ...previous };
+            delete next[id];
+            return next;
+          });
+        }
+      }
     }
   }, []);
   const unmarkNewsReadForItem = useCallback(async (id: string) => {
-    if (capabilityGatesRef.current.newsPaging !== true) return;
+    if (identityRef.current !== 'confirmed' || capabilityGatesRef.current.newsPaging !== true) return;
+    if (newsReadInFlightRef.current.has(id)) return;
+    const token = ++newsReadTokenRef.current;
+    newsReadInFlightRef.current.set(id, token);
+    setNewsReadBusy((previous) => ({ ...previous, [id]: true }));
     const accountGen = storeRef.current.accountGeneration();
     try {
       const map = await storeRef.current.unmarkNewsRead(id);
@@ -1059,10 +1115,25 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         identityRef.current = 'unconfirmed';
       }
       setNewsError({ kind: 'readSave', message: '已读状态未保存到本机' });
+    } finally {
+      if (newsReadInFlightRef.current.get(id) === token) {
+        newsReadInFlightRef.current.delete(id);
+        if (mounted.current) {
+          setNewsReadBusy((previous) => {
+            if (!(id in previous)) return previous;
+            const next = { ...previous };
+            delete next[id];
+            return next;
+          });
+        }
+      }
     }
   }, []);
   const loadNewsDetail = useCallback(async (item: NewsDetailItem) => {
     if (capabilityGatesRef.current.newsPaging !== true) return;
+    if (identityRef.current !== 'confirmed') return;
+    if (newsDetailInFlightRef.current) return;
+    newsDetailInFlightRef.current = true;
     const epoch = ++newsDetailEpochRef.current;
     const accountGen = storeRef.current.accountGeneration();
     setNewsDetail((current) => (current && current.item.id === item.id ? { ...current, loading: true, error: null } : current));
@@ -1081,19 +1152,27 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       const code = reason instanceof TenderRadarError ? reason.code : undefined;
       const message = code === 'NOT_FOUND' ? '这条动态已下线或不再可见' : describeError(reason);
       setNewsDetail((current) => (current && current.item.id === item.id ? { ...current, loading: false, error: { ...(code ? { code } : {}), message } } : current));
+    } finally {
+      if (epoch === newsDetailEpochRef.current) newsDetailInFlightRef.current = false;
     }
   }, [applyForbiddenUiState]);
   const openNewsDetail = useCallback((item: NewsItem) => {
+    if (identityRef.current !== 'confirmed') return;
+    if (newsOpenDetailIdRef.current === item.id && (newsDetailInFlightRef.current || newsDetail?.item.id === item.id)) return;
     const detailItem = item as NewsDetailItem;
     const paging = capabilityGatesRef.current.newsPaging === true;
     newsDetailEpochRef.current += 1;
+    newsDetailInFlightRef.current = false;
+    newsOpenDetailIdRef.current = item.id;
     setNewsDetail({ item: detailItem, loading: paging, error: null });
     if (!paging) return;
     void loadNewsDetail(detailItem);
     void markNewsReadForItem(item.id);
-  }, [loadNewsDetail, markNewsReadForItem]);
+  }, [loadNewsDetail, markNewsReadForItem, newsDetail]);
   const closeNewsDetail = useCallback(() => {
     newsDetailEpochRef.current += 1;
+    newsDetailInFlightRef.current = false;
+    newsOpenDetailIdRef.current = null;
     setNewsDetail(null);
   }, []);
   useEffect(() => {
@@ -2719,28 +2798,18 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   }, []);
   const effectiveIdentity = platformStatus?.state === 'loggedOut'
     ? 'local'
-    : platformStatus?.state === 'probing' ? 'unconfirmed' : accountIdentity;
+    : platformStatus?.state === 'expired' || platformStatus?.state === 'revoked'
+      ? 'expired'
+      : platformStatus?.state === 'probing' ? 'unconfirmed' : accountIdentity;
   identityRef.current = effectiveIdentity;
   useEffect(() => {
     if (!modeLabel || !capabilityLoaded || !platformStatusResolved) return;
-    if (effectiveIdentity === 'unconfirmed' || effectiveIdentity === 'local') {
-      newsEpochRef.current += 1;
-      newsDetailEpochRef.current += 1;
-      setNews([]);
-      setNewsPage({ hasMore: false });
-      setNewsLoading(false);
-      setNewsLoadingMore(false);
-      setNewsError(null);
-      setNewsLoadMoreError(null);
-      setNewsOffline(false);
-      setNewsDetail(null);
-      setNewsRead({});
-      setNewsReadState('unknown');
-      setNewsPanelOpen(false);
+    if (effectiveIdentity !== 'confirmed') {
+      resetNewsForInactive();
       return;
     }
-    void loadNewsNow();
-  }, [modeLabel, capabilityLoaded, platformStatusResolved, effectiveIdentity, newsPagingEnabled, loadNewsNow]);
+    void loadNewsNow({ force: true });
+  }, [modeLabel, capabilityLoaded, platformStatusResolved, effectiveIdentity, newsPagingEnabled, loadNewsNow, resetNewsForInactive]);
   /** 平台能力在不在：唯一命令 `bidImportTender` 在，导入入口才可用（预检已删）。 */
   const bidAvailable = typeof (platformApi() as { bidImportTender?: unknown }).bidImportTender === 'function';
   /**
@@ -3090,39 +3159,52 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     : selected ?? undefined;
   const conflictCopy = conflict ? conflictCardCopy(conflict, conflictContext) : null;
   const newsReadyForRead = newsPagingEnabled && newsReadState === 'ready';
-  const tickerNewsError = listForbidden || detailForbidden
-    ? { text: '当前账号无权查看动态' }
-    : newsError && !newsPanelOpen && !newsDetail
-      ? (() => {
-        if (newsError.kind === 'validation') return { text: `动态查询参数无效：${newsError.message}`, onClose: () => setNewsError(null) };
-        if (newsError.kind === 'rate') return { text: '操作太频繁了，请稍后重试', onClose: () => setNewsError(null) };
-        if (newsError.kind === 'auth') return { text: '平台登录已失效，请重新登录', onClose: () => setNewsError(null) };
-        if (newsError.kind === 'readSave') return { text: '已读状态未保存到本机', onClose: () => setNewsError(null) };
-        return { text: `动态暂不可用：${newsError.message}`, onRetry: () => void loadNewsNow(), onClose: () => setNewsError(null) };
-      })()
-      : undefined;
+  const newsAllowed = effectiveIdentity === 'confirmed';
+  const tickerState = newsTickerState({
+    loading: newsLoading,
+    offline: newsOffline,
+    hasData: news.length > 0,
+    errorText: newsError?.kind === 'load' ? newsError.message : null,
+    errorCode: newsError?.code,
+  });
+  const tickerNewsError = !listForbidden && !detailForbidden && newsAllowed && newsError && !newsPanelOpen && !newsDetail
+    ? (() => {
+      if (newsError.kind === 'validation') return { text: `动态查询参数无效：${newsError.message}`, onClose: () => setNewsError(null) };
+      if (newsError.kind === 'rate') return { text: '操作太频繁了，请稍后重试', onClose: () => setNewsError(null) };
+      if (newsError.kind === 'auth') return { text: '平台登录已失效，请重新登录', onClose: () => setNewsError(null) };
+      if (newsError.kind === 'readSave') return { text: '已读状态未保存到本机', onClose: () => setNewsError(null) };
+      return { text: `动态暂不可用：${newsError.message}`, onRetry: () => void loadNewsNow(), onClose: () => setNewsError(null) };
+    })()
+    : undefined;
   const tickerNewsStatus = listForbidden || detailForbidden
     ? { text: '当前账号无权查看团队商机', tone: 'warn' as const }
-    : newsOffline
-      ? { text: '离线', tone: 'warn' as const }
-      : { text: loading ? '同步中' : offline ? '离线' : '已同步', tone: offline ? 'warn' as const : loading ? 'busy' as const : 'ok' as const };
+    : loading
+      ? { text: '同步中', tone: offline ? 'warn' as const : 'busy' as const }
+      : offline || newsOffline
+        ? { text: '离线', tone: 'warn' as const }
+        : newsLoading || effectiveIdentity === 'unconfirmed'
+          ? { text: '正在加载动态', tone: 'busy' as const }
+          : { text: '已同步', tone: 'ok' as const };
   const panelNewsError = newsError && newsError.kind === 'readSave' && newsDetail ? null : newsError;
   return <main className="tender-radar" data-testid="tender-radar" data-mode={modeLabel ?? 'unconfigured'} data-news-paging={newsPagingEnabled ? 'true' : 'false'} data-crm-enabled={crmEnabled ? 'true' : 'false'}>
     <Ticker
       news={news}
-      onOpen={openNewsDetail}
+      onOpen={newsAllowed ? openNewsDetail : () => undefined}
       // 顶部标题行（已同步 / 招标雷达）已删：同步健康降级成 ticker 左端一个 6px 状态点，异常才显眼；演示数据 badge 留在这条里。
       status={tickerNewsStatus}
-      busy={newsLoading || effectiveIdentity === 'unconfirmed'}
-      offline={newsOffline}
-      offlineEmpty={newsOffline && news.length === 0}
+      busy={tickerState.busy || effectiveIdentity === 'unconfirmed'}
+      offline={tickerState.offline}
+      offlineEmpty={tickerState.offlineEmpty}
+      loaded={newsLoadedOk}
+      capabilityUnknown={capabilityGates.unknown}
       unreadCount={newsReadyForRead ? unreadCount(newsRead, news) : undefined}
-      onOpenAll={() => setNewsPanelOpen(true)}
+      onOpenAll={newsAllowed ? () => setNewsPanelOpen(true) : undefined}
       error={tickerNewsError}
       onRetry={() => void loadNewsNow()}
       badge={modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}
     />
     {effectiveIdentity === 'unconfirmed' ? <div className="radar-account-confirming" role="status" data-testid="account-confirming">正在确认账号…</div> : null}
+    {effectiveIdentity === 'expired' ? <div className="radar-account-confirming" role="alert" data-testid="account-login-required">平台登录已失效，请重新登录</div> : null}
     {settingsError ? <div role="alert"><DecisionCard tone="error" testId="settings-error-card" title="设置读取失败" detail={settingsError} actions={<button type="button" className="btn small ghost" onClick={() => setSettingsError(null)}>关闭</button>} /></div> : null}
     {operationError ? <div role="alert"><DecisionCard tone="error" testId="operation-error-card" title="操作失败" detail={operationError} actions={<button type="button" className="btn small ghost" data-testid="operation-error-close" onClick={() => setOperationError(null)}>关闭</button>} /></div> : null}
     {migrationImportOutcome ? <div className="radar-content" data-testid="migration-import-result">
@@ -3373,9 +3455,12 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     {adoption ? <ConfirmModal title="采用这条历史对话" confirmLabel="采用并继续" busy={busy} onClose={cancelAdoption} onConfirm={() => void confirmAdoption()}><p>{adoption.copy}</p><p className="form-hint"><Icon name="lock" size={11} />取消会留在当前对话；已经发生过的对话不会因采用而改写。</p></ConfirmModal> : null}
     {modal?.kind === 'share' ? <ConfirmModal title="共享给团队" confirmLabel="确认共享" busy={busy} onClose={() => setModal(null)} onConfirm={() => void share(modal.item)}><p>{modal.item.title}</p><p className="form-hint"><Icon name="lock" size={11} />联系人、电话和我的补充不会共享</p></ConfirmModal> : null}
     {modal?.kind === 'export' ? <ConfirmModal title="导出简报" confirmLabel="打开导出文件" busy={false} onClose={() => setModal(null)} onConfirm={() => { if (modal.url) window.open(modal.url, '_blank', 'noopener,noreferrer'); setModal(null); }}><p>团队详评导出已就绪。</p>{modal.partial ? <p className="form-hint" data-testid="export-partial-note">{modal.partial}。这份简报基于部分完成的分析。</p> : null}</ConfirmModal> : null}
-    {newsPanelOpen && !listForbidden && !detailForbidden ? <RadarNewsPanel
+    {newsPanelOpen && newsAllowed && !listForbidden && !detailForbidden ? <RadarNewsPanel
       open={newsPanelOpen}
       pagingEnabled={newsPagingEnabled}
+      capabilityUnknown={capabilityGates.unknown}
+      legacyNotice={capabilityGates.known && !newsPagingEnabled}
+      loadedOk={newsLoadedOk}
       items={news as NewsDetailItem[]}
       filter={newsFilter}
       onFilter={changeNewsFilter}
@@ -3397,10 +3482,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       onDismissError={() => setNewsError(null)}
       onDismissReadSaveError={() => setNewsError((previous) => (previous?.kind === 'readSave' ? null : previous))}
     /> : null}
-    {newsDetail ? <NewsDetailModal
+    {newsDetail && newsAllowed ? <NewsDetailModal
       view={newsDetail}
       readReady={newsReadyForRead}
       isRead={Boolean(newsRead[newsDetail.item.id])}
+      readBusy={Boolean(newsReadBusy[newsDetail.item.id])}
       readSaveError={newsError?.kind === 'readSave' ? '已读状态未保存到本机' : null}
       onClose={closeNewsDetail}
       onRetry={() => void loadNewsDetail(newsDetail.item)}

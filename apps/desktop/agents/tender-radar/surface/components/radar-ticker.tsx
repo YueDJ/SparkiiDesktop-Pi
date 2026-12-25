@@ -62,7 +62,7 @@ function currentShift(track: HTMLElement): number {
 /** 同步健康：正常时只是个弱色小点，只有 同步中 / 离线 才变琥珀。 */
 export type TickerStatus = { text: string; tone: 'ok' | 'warn' | 'busy' };
 
-export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpty, unreadCount: unread, labelAction, onOpenAll, error, onRetry }: {
+export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpty, loaded, capabilityUnknown, unreadCount: unread, labelAction, onOpenAll, error, onRetry }: {
   news: NewsItem[];
   onOpen(item: NewsItem): void;
   status?: TickerStatus;
@@ -70,10 +70,12 @@ export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpt
   busy?: boolean;
   offline?: boolean;
   offlineEmpty?: boolean;
+  loaded?: boolean;
+  capabilityUnknown?: boolean;
   unreadCount?: number;
   labelAction?: () => void;
   onOpenAll?: () => void;
-  error?: { text: string; onRetry?: () => void; onClose?: () => void };
+  error?: { text: string; onRetry?: () => void; onClose: () => void };
   onRetry?: () => void;
 }) {
   const items = useMemo(() => news.slice(0, TICKER_MAX_ITEMS), [news]);
@@ -171,7 +173,7 @@ export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpt
     <div className="ticker-error" role="alert" data-testid="ticker-error">
       <span>{error.text}</span>
       {error.onRetry ? <button type="button" className="btn small" data-testid="ticker-error-retry" onClick={error.onRetry}>重试</button> : null}
-      {error.onClose ? <button type="button" className="btn small ghost" data-testid="ticker-error-close" onClick={error.onClose}>关闭</button> : null}
+      <button type="button" className="btn small ghost" data-testid="ticker-error-close" onClick={error.onClose}>关闭</button>
     </div>
   ) : null;
 
@@ -182,7 +184,9 @@ export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpt
         ? '离线，动态需联网查看'
         : error
           ? ''
-          : '暂无动态';
+          : capabilityUnknown
+            ? '正在确认平台能力…'
+            : loaded === false ? '' : '暂无动态';
     return (
       <div className="ticker" data-testid="radar-ticker" data-paused="false" data-empty="true" data-busy={busy ? 'true' : undefined}>
         {label}

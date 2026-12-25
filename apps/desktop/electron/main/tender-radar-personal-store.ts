@@ -1,16 +1,12 @@
-import { containsContactData, redactContactData, type ToolResult } from '@sparkii/connectors';
+import { NEWS_READ_MAX, containsContactData, isRfc3339Timestamp, isSafeLocalIdValue, redactContactData, type ToolResult } from '@sparkii/connectors';
 import type { AgentDataPrincipal, AgentDataService } from './agent-data-service.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
-
-const NEWS_READ_MAX = 2000;
 
 export const LOCAL_STORE_PATH = 'personal/store.json';
 export const ACCOUNT_STORE_PREFIX = 'personal/accounts';
 export const ACCOUNT_MIGRATION_PATH = 'personal/account-migration.json';
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const LOCAL_STATUSES = new Set(['new', 'viewed', 'ignored', 'following']);
 const SYNC_STATES = new Set(['local', 'imported', 'skipped']);
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_ANNOTATION_CODEPOINTS = 20_000;
 const MAX_ANNOTATION_BYTES = 80_000;
 const MAX_ANNOTATION_DRAFTS = 1000;
@@ -52,7 +48,7 @@ export interface AccountStoreData {
 }
 
 const failure = (code: string, message: string): ToolResult => ({ ok: false, error: { code, message } });
-export const safeLocalId = (value: unknown): value is string => typeof value === 'string' && SAFE_ID.test(value) && !/^[A-Za-z]:/.test(value);
+export const safeLocalId = (value: unknown): value is string => isSafeLocalIdValue(value);
 const emptyStore = (): LocalStore => ({
   manual: [], shared: [], overlays: {}, isolatedSessions: [], annotationDrafts: {},
   privacy: { privateModelAllowed: false, personalContextAllowed: false },
@@ -67,8 +63,7 @@ const scoreConfidence = new Set(['high', 'medium', 'low']);
 const analysisTypes = new Set(['quick', 'detail', 'team']);
 const analysisStatuses = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
 
-export const isRfc3339 = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 64 && RFC3339.test(value) && Number.isFinite(Date.parse(value));
+export const isRfc3339 = (value: unknown): value is string => isRfc3339Timestamp(value);
 
 /** Clean persisted newsRead: drop invalid entries per-key, then trim to the newest 2000 (deterministic tie-break). */
 export function cleanNewsRead(raw: unknown): Record<string, string> {

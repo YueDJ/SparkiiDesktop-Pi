@@ -733,8 +733,9 @@ function normalizeNewsDetailItem(raw: unknown): NewsDetailItem {
 
 /** `GET /v1/news` with no parameters: top-level legacy array with ONLY the old 7 fields. */
 export function normalizeNewsLegacy(raw: unknown): NewsItem[] {
-  const items = Array.isArray(raw) ? raw : list(record(raw).items);
-  return items.map(normalizeLegacyNewsItem);
+  // Legacy contract is a top-level array only; never parse `{items,page}` envelopes here.
+  if (!Array.isArray(raw)) return [];
+  return raw.map(normalizeLegacyNewsItem);
 }
 
 /** `GET /v1/news` with from/to/limit/cursor/kind: `{items, page}` plus additive fields. */

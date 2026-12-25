@@ -92,14 +92,14 @@ describe('P2-News contract · parameterized query & envelope (C2 §2)', () => {
     expect(requests).toHaveLength(3);
   });
 
-  it('cursor is forwarded; desktop client self-limit rejects 0/51/100/1.5/string locally (0 requests); limit=50 passes; server 100 cap stays in mock only', async () => {
+  it('cursor is forwarded; desktop client self-limit rejects 0/51/100/1.5/string locally (0 requests); limit=50 passes; server 1..100 cap stays in mock only', async () => {
     const { client, requests } = harness(async () => ok({ items: [], page: { hasMore: false } }));
     await client.listNewsPage({ limit: 20, cursor: 'c2' });
     expect(requests[0]?.query).toEqual({ limit: 20, cursor: 'c2' });
     for (const limit of [0, 51, 100, 1.5, '20' as unknown as number]) {
       const error = await caught(client.listNewsPage({ limit }));
       expect(error.code).toBe('VALIDATION_ERROR');
-      expect(error.message).toBe('每页条数需为 1–100 的整数');
+      expect(error.message).toBe('每页条数需为 1–50 的整数');
     }
     expect(requests).toHaveLength(1);
     await client.listNewsPage({ limit: 50 });
@@ -108,7 +108,7 @@ describe('P2-News contract · parameterized query & envelope (C2 §2)', () => {
     for (const limit of [0, 51, 100, 1.5, '20' as unknown as number]) {
       const error = await caught(client.listNewsPage({ limit }));
       expect(error.code).toBe('VALIDATION_ERROR');
-      expect(error.message).toBe('每页条数需为 1–100 的整数');
+      expect(error.message).toBe('每页条数需为 1–50 的整数');
     }
     expect(requests).toHaveLength(2);
     await expect(client.listNewsPage({})).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
@@ -151,7 +151,8 @@ describe('P2-News contract · parameterized query & envelope (C2 §2)', () => {
     expect(forbidden.status).toBe(403);
   });
 
-  it('normalizeNewsPage with a top-level array degrades to legacy 7-field rows (publishedAt null -> empty string)', () => {
+  it('normalizeNewsLegacy ignores object page envelopes (only top-level array is legacy); normalizeNewsPage top-level array degrades to legacy 7-field rows', () => {
+    expect(normalizeNewsLegacy({ items: [OLD_ROW], page: { hasMore: true, cursor: 'legacy-c' } })).toEqual([]);
     const page = normalizeNewsPage([{ ...OLD_ROW, publishedAt: null, snapshotKey: 'x', rawSnapshot: 'y', overrideJson: 'z' }]);
     expect(page.items).toHaveLength(1);
     expect(page.items[0]?.publishedAt).toBe('');
@@ -421,6 +422,12 @@ describe('P2-News mock fixtures', () => {
     const policy = await client.listNewsPage({ limit: 20, kind: 'policy' });
     expect(policy.items.every((item) => item.kind === 'policy')).toBe(true);
     expect((await caught(client.getNews('missing-news'))).code).toBe('NOT_FOUND');
+    // Mock is the platform server: its own limit range remains 1..100 (100 accepted; 0/101 rejected).
+    const hundred = await transport.request({ method: 'GET', path: '/v1/news', query: { limit: 100 } });
+    expect(hundred.status).toBe(200);
+    expect((hundred.data as { page: { hasMore: boolean } }).page).toEqual({ hasMore: false });
+    const one = await transport.request({ method: 'GET', path: '/v1/news', query: { limit: 1 } });
+    expect(one.status).toBe(200);
     for (const query of [{ kind: 'invalid' }, { limit: 0 }, { limit: 101 }, { from: '2026-13-99' }, { from: '2026-02-02', to: '2026-01-01' }, { cursor: 'bad' }]) {
       const response = await transport.request({ method: 'GET', path: '/v1/news', query: query as Record<string, string | number> });
       expect(response.status, JSON.stringify(query)).toBe(400);
