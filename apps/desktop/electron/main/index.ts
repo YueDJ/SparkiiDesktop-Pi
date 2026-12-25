@@ -198,6 +198,8 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
       if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
     },
     loadSettings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
+    // 平台登录会话（有票）才是「已登录」：登出后 platform.baseUrl 仍保留作记住地址，不能让旧派生源继续生效。
+    isPlatformLoggedIn: () => rt.platform.platformSessionExists(),
     saveSettings: async (patch) => {
       // 保留既有 merge 语义（§7.4）：读-改-写都在 settings 队列里完成，
       // 不会把同时落盘的平台/迁移字段整文件抹掉。
@@ -244,6 +246,7 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
   updateScheduling = startUpdateScheduling({
     service: updateService,
     settings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
+    isPlatformLoggedIn: () => rt.platform.platformSessionExists(),
     logger: log,
     now: () => Date.now(),
     hasActiveWork: deps.hasActiveWork,

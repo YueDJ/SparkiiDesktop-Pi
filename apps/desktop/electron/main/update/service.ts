@@ -112,6 +112,12 @@ export interface UpdateDeps {
   sendEvent(channel: string, payload: unknown): void;
   loadSettings(): Promise<AppSettingsLike>;
   saveSettings(patch: Partial<AppSettingsLike>): Promise<void>;
+  /**
+   * 当前是否处于已登录平台会话（有票）。退出登录后 settings.platform.baseUrl 仍会保留作记住地址，
+   * 因此生产装配必须注入这个实时判定，不能只看 settings.platform.baseUrl 有没有值。
+   * 缺省不注入时由 resolveUpdateSettings 按 platform.baseUrl 是否存在推断（纯单测兼容）。
+   */
+  isPlatformLoggedIn?(): boolean;
   keyringSecret(): Promise<Buffer>;       // HMAC 密钥（DPAPI）
   rt?: {
     pool: { stopAll(): Promise<void>; activeCount?(): number };
@@ -360,7 +366,13 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
   const auditLike = deps.audit as AuditLike;
   const loggerLike = deps.logger as LoggerLike;
 
-  const settings = async () => resolveUpdateSettings(await deps.loadSettings());
+  const settings = async () => {
+    const loggedIn = deps.isPlatformLoggedIn?.();
+    return resolveUpdateSettings(
+      await deps.loadSettings(),
+      loggedIn === undefined ? undefined : { platformLoggedIn: loggedIn },
+    );
+  };
 
   const scanOpts = (st: UpdateStateStore): ScanOptions => ({
     currentVersion: deps.currentVersion,

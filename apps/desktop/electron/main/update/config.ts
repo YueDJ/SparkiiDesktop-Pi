@@ -18,6 +18,10 @@ export interface AppSettingsLike {
     autoDownload?: false;
     [key: string]: unknown;
   };
+  platform?: {
+    baseUrl?: string;
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 
@@ -25,15 +29,68 @@ export interface AppSettingsLike {
  * 构建期由 `build:main` 的 esbuild define 注入 `SPARKII_UPDATE_URL`。
  * 未注入（单测 / 未配置）时为空串 = 关闭自动检查，设置页可手填。
  * typeof 守卫避免未注入时 ReferenceError。
- */
-/**
- * 平台接线（计划 v8 §1.1 #12）的显式结论：**更新源本期不接平台**。
- * 理由：更新源是独立分发的静态文件目录（可能在内网文件服务器或 CDN），
- * 平台既不下发也不应该下发它；`settings.update.baseUrl` 仍是唯一真源。
- * 等平台将来提供 update 源字段时再改，不在客户端自行拼平台 origin。
+ *
+ * 平台登录后更新源跟随当前登录的平台服务器：更新地址由
+ * `settings.platform.baseUrl` 的 origin 派生为 `<origin>/sparkii-updates/`，
+ * 换登录服务器后自动跟随，无需重新构建。未登录平台时才回落到这里
+ * （`settings.update.baseUrl` 显式填写仍优先，用于手动覆盖）。
  */
 export const DEFAULT_UPDATE_URL: string =
   typeof __SPARKII_UPDATE_URL__ !== 'undefined' ? (__SPARKII_UPDATE_URL__ as string) : '';
+
+/** 构建期占位默认值（electron-builder 的 publish.url 同一口径）；运行时视为「未设置」。 */
+export const PLACEHOLDER_UPDATE_URL = 'http://localhost/sparkii-updates/';
+
+/** 平台服务器同源静态更新目录（与 RAG 静态托管路径一致）。 */
+export const PLATFORM_UPDATE_PATH = '/sparkii-updates/';
+
+/** 历史遗留的 localhost 占位值按「未设置」处理，不参与优先级判定。 */
+export function isPlaceholderUpdateUrl(raw: string): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' || u.hostname.toLowerCase() !== 'localhost' || u.port) return false;
+    if (u.username || u.password || u.search || u.hash) return false;
+    return u.pathname === '/sparkii-updates' || u.pathname === '/sparkii-updates/';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 从当前登录平台的 baseUrl 派生更新源：只取 origin + `/sparkii-updates/`。
+ * 非法 scheme / 凭据 / query / hash 一律 fail closed（返回 null），绝不拼出诡异 URL。
+ * 派生结果仍经 normalizeBaseUrl，与用户手填地址共用同一套归一化判据。
+ */
+export function derivePlatformUpdateUrl(platformBaseUrl: unknown): string | null {
+  if (typeof platformBaseUrl !== 'string') return null;
+  const trimmed = platformBaseUrl.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+  // 显式拒绝原始 ? / #（含空 query/hash），不全依赖 URL parser 归一化后的 search/hash。
+  if (trimmed.includes('?') || trimmed.includes('#')) return null;
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.username || u.password) return null;
+  if (u.search || u.hash) return null;
+  if (!u.hostname) return null;
+  const normalized = normalizeBaseUrl(`${u.origin}${PLATFORM_UPDATE_PATH}`);
+  return normalized.ok ? normalized.url : null;
+}
+
+export interface ResolveUpdateOptions {
+  /**
+   * 平台当前是否处于已登录会话（有票）。生产由 PlatformSession.platformSessionExists() 提供；
+   * 退出登录后仍会保留 settings.platform.baseUrl 作为记住的服务器地址，必须靠这个标志区分，
+   * 否则会继续用旧登录遗留的派生源检查。未提供时按 settings.platform.baseUrl 是否存在推断（单测用）。
+   */
+  platformLoggedIn?: boolean;
+}
 
 export type NormalizeResult = { ok: true; url: string } | { ok: false; reason: string };
 
@@ -78,12 +135,31 @@ const bool = (v: unknown, fallback: boolean): boolean =>
 /**
  * 解析 AppSettingsLike.update，给出 §7.4 全部默认值。
  * - autoDownload 恒写死 false（硬约束，不接受配置覆盖）。
- * - baseUrl 缺省用 DEFAULT_UPDATE_URL；留空 = 关闭自动检查。
+ * - 更新源优先级：显式自定义 settings.update.baseUrl（非 localhost 占位）> 已登录平台派生
+ *   `<platform origin>/sparkii-updates/` > DEFAULT_UPDATE_URL（同样忽略 localhost 占位）；留空 = 关闭自动检查。
+ * - 已登录但 platform.baseUrl 非法/带凭据/带 query/hash 时 fail closed（不派生），也不偷偷回落到默认源。
  * - 非空但非法的 baseUrl 归一化为 ''（关闭自动检查）并标记，绝不退化放行到非法 scheme。
  */
-export function resolveUpdateSettings(s: AppSettingsLike): ResolvedUpdateSettings {
+export function resolveUpdateSettings(
+  s: AppSettingsLike,
+  options?: ResolveUpdateOptions,
+): ResolvedUpdateSettings {
   const u = s?.update ?? {};
-  const raw = typeof u.baseUrl === 'string' ? u.baseUrl.trim() : DEFAULT_UPDATE_URL;
+  const settingRaw = typeof u.baseUrl === 'string' ? u.baseUrl.trim() : undefined;
+  const platformRaw = typeof s?.platform?.baseUrl === 'string' ? s.platform.baseUrl.trim() : '';
+  const platformLoggedIn = options?.platformLoggedIn ?? Boolean(platformRaw);
+  let raw: string;
+  if (settingRaw !== undefined && !isPlaceholderUpdateUrl(settingRaw)) {
+    // 用户显式填写的更新源（含显式留空 = 关闭自动检查）优先，保留手动覆盖能力。
+    raw = settingRaw;
+  } else if (platformLoggedIn) {
+    // 已登录平台：由当前登录服务器 origin 派生；非法地址 fail closed。
+    raw = derivePlatformUpdateUrl(platformRaw) ?? '';
+  } else {
+    // 未登录平台：退回既有逻辑；构建期默认值若只是 localhost 占位则按未设置处理。
+    const fallback = (DEFAULT_UPDATE_URL ?? '').trim();
+    raw = isPlaceholderUpdateUrl(fallback) ? '' : fallback;
+  }
   let baseUrl = '';
   if (raw) {
     const n = normalizeBaseUrl(raw);

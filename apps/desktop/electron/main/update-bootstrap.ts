@@ -392,6 +392,8 @@ export interface NetLike {
 export interface SchedulingOptions {
   service: Pick<UpdateService, 'checkForUpdate'>;
   settings(): Promise<AppSettingsLike>;
+  /** 与 UpdateDeps.isPlatformLoggedIn 同一判据：退出登录后停止使用旧平台派生源。 */
+  isPlatformLoggedIn?(): boolean;
   now(): number;
   logger: { info(m: string): void; warn(m: string): void; error(m: string): void };
   /** §7.10 活跃任务判定（Pi 池有会话 / 有待审批提案）。 */
@@ -495,8 +497,16 @@ export function startUpdateScheduling(o: SchedulingOptions): SchedulingHandle {
   const periodMs = (checkIntervalHours: number, jitterSeconds: number): number =>
     checkIntervalHours * 3_600_000 + jitterSeconds * 1000;
 
+  const resolveSchedulingSettings = async (): Promise<ReturnType<typeof resolveUpdateSettings>> => {
+    const loggedIn = o.isPlatformLoggedIn?.();
+    return resolveUpdateSettings(
+      await o.settings(),
+      loggedIn === undefined ? undefined : { platformLoggedIn: loggedIn },
+    );
+  };
+
   const afterOutcome = async (result: { ok: boolean; reason?: string }): Promise<void> => {
-    const settings = resolveUpdateSettings(await o.settings());
+    const settings = await resolveSchedulingSettings();
     if (settings.checkIntervalHours <= 0) return; // 0 = 仅手动：不再自动排期
     const jitterSeconds = jitterDelay(seed, 3600) - 3600; // ±15% 的 1h 幅度（周期级散布）
     if (result.ok) {
@@ -553,7 +563,7 @@ export function startUpdateScheduling(o: SchedulingOptions): SchedulingHandle {
   };
 
   const start = async (): Promise<void> => {
-    const settings = resolveUpdateSettings(await o.settings());
+    const settings = await resolveSchedulingSettings();
     // 触发源①：启动后 startupDelaySeconds + 抖动（仍受闸门复核，不绕过任何抑制）。
     if (settings.checkOnStartup && settings.autoCheck && settings.baseUrl) {
       // 闸门里的窗口是 `startupDelaySeconds + jitterSeconds`，其中 jitterSeconds ∈ [-9,+9]s

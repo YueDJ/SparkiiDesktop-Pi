@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
-  DEFAULT_UPDATE_URL, RELEASE_PUBLIC_KEYS, isHttpUrl, normalizeBaseUrl,
+  DEFAULT_UPDATE_URL, PLACEHOLDER_UPDATE_URL, RELEASE_PUBLIC_KEYS, derivePlatformUpdateUrl,
+  isHttpUrl, isPlaceholderUpdateUrl, normalizeBaseUrl,
   parseReleasePublicKeys, registerPublicKeys, resolveUpdateSettings,
 } from '../electron/main/update/config.js';
 import { DISK_PRECHECK_SLACK_BYTES, planDownload } from '../electron/main/update/downloader.js';
@@ -164,6 +165,103 @@ describe('normalizeBaseUrl / resolveUpdateSettings 的关闭语义', () => {
     expect(resolveUpdateSettings({ update: { baseUrl: 'file:///C:/etc/passwd' } }).baseUrl).toBe('');
     expect(isHttpUrl('http://10.0.0.1/')).toBe(true);
     expect(isHttpUrl('https://10.0.0.1/')).toBe(false);
+  });
+});
+
+describe('平台登录服务器派生的更新源（自动更新源跟随平台）', () => {
+  it('登录平台后派生 <platform origin>/sparkii-updates/（保留端口，带路径只取 origin）', () => {
+    expect(resolveUpdateSettings({ platform: { baseUrl: 'http://113.46.158.86' } }).baseUrl)
+      .toBe('http://113.46.158.86/sparkii-updates/');
+    expect(resolveUpdateSettings({ platform: { baseUrl: 'http://1.94.55.61:8080/app/' } }).baseUrl)
+      .toBe('http://1.94.55.61:8080/sparkii-updates/');
+    expect(resolveUpdateSettings({ platform: { baseUrl: 'https://platform.corp.example' } }).baseUrl)
+      .toBe('https://platform.corp.example/sparkii-updates/');
+    expect(derivePlatformUpdateUrl('http://113.46.158.86')).toBe('http://113.46.158.86/sparkii-updates/');
+  });
+
+  it('换登录服务器后更新源跟着变，无需改设置或重新构建', () => {
+    const first = resolveUpdateSettings({ platform: { baseUrl: 'http://113.46.158.86' } });
+    const second = resolveUpdateSettings({ platform: { baseUrl: 'http://1.94.55.61:9000' } });
+    expect(first.baseUrl).toBe('http://113.46.158.86/sparkii-updates/');
+    expect(second.baseUrl).toBe('http://1.94.55.61:9000/sparkii-updates/');
+  });
+
+  it('未登录平台回退既有逻辑：未设置 update.baseUrl 且 DEFAULT 为空 ⇒ 关闭', () => {
+    expect(resolveUpdateSettings({ platform: { baseUrl: '' }, update: {} }, { platformLoggedIn: false }).baseUrl).toBe('');
+    expect(resolveUpdateSettings({}, { platformLoggedIn: true }).baseUrl).toBe('');
+    // 未登录仍尊重显式填写的 update.baseUrl（旧逻辑）。
+    const explicit = resolveUpdateSettings({ update: { baseUrl: 'https://updates.example.test/sparkii-updates/' } }, { platformLoggedIn: false });
+    expect(explicit.baseUrl).toBe('https://updates.example.test/sparkii-updates/');
+  });
+
+  it('用户显式填写的 update.baseUrl 优先于平台派生源', () => {
+    const s = resolveUpdateSettings({
+      platform: { baseUrl: 'http://113.46.158.86' },
+      update: { baseUrl: 'https://mirror.example.test/sparkii-updates' },
+    }, { platformLoggedIn: true });
+    expect(s.baseUrl).toBe('https://mirror.example.test/sparkii-updates/');
+    // 显式留空仍表示关闭自动检查（保留原有语义）。
+    const disabled = resolveUpdateSettings({
+      platform: { baseUrl: 'http://113.46.158.86' },
+      update: { baseUrl: '' },
+    }, { platformLoggedIn: true });
+    expect(disabled.baseUrl).toBe('');
+  });
+
+  it('历史 localhost 占位值视为未设置：走平台派生，不卡在 localhost', () => {
+    expect(isPlaceholderUpdateUrl(PLACEHOLDER_UPDATE_URL)).toBe(true);
+    expect(isPlaceholderUpdateUrl('HTTP://LOCALHOST:80/sparkii-updates')).toBe(true);
+    const s = resolveUpdateSettings({
+      platform: { baseUrl: 'http://113.46.158.86' },
+      update: { baseUrl: PLACEHOLDER_UPDATE_URL },
+    });
+    expect(s.baseUrl).toBe('http://113.46.158.86/sparkii-updates/');
+    // 未登录且只有占位值 ⇒ 视为未设置，自动检查关闭。
+    expect(resolveUpdateSettings({ update: { baseUrl: PLACEHOLDER_UPDATE_URL } }, { platformLoggedIn: false }).baseUrl).toBe('');
+  });
+
+  it('DEFAULT_UPDATE_URL 若等于 localhost 占位值同样按未设置处理', async () => {
+    vi.resetModules();
+    vi.stubGlobal('__SPARKII_UPDATE_URL__', PLACEHOLDER_UPDATE_URL);
+    try {
+      const mod = await import('../electron/main/update/config.js');
+      expect(mod.DEFAULT_UPDATE_URL).toBe(PLACEHOLDER_UPDATE_URL);
+      expect(mod.resolveUpdateSettings({}, { platformLoggedIn: false }).baseUrl).toBe('');
+      // 已登录平台时也不会被 DEFAULT 占位值干扰。
+      expect(mod.resolveUpdateSettings({ platform: { baseUrl: 'http://113.46.158.86' } }, { platformLoggedIn: true }).baseUrl)
+        .toBe('http://113.46.158.86/sparkii-updates/');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it('非法 platform.baseUrl 一律 fail closed，不拼出诡异 URL、不回落默认源', () => {
+    const bad = [
+      'file:///etc/passwd',
+      'ftp://platform.example',
+      'http://user:pass@platform.example',
+      'http://platform.example/?next=x',
+      'http://platform.example/?',
+      'http://platform.example/#frag',
+      'http://platform.example/#',
+      'javascript:alert(1)',
+      'not a url',
+      '',
+    ];
+    for (const baseUrl of bad) {
+      expect(derivePlatformUpdateUrl(baseUrl), baseUrl).toBeNull();
+      expect(resolveUpdateSettings({ platform: { baseUrl } }, { platformLoggedIn: true }).baseUrl, baseUrl).toBe('');
+      expect(resolveUpdateSettings({ platform: { baseUrl } }).baseUrl, baseUrl).toBe('');
+    }
+  });
+
+  it('退出登录后（isPlatformLoggedIn=false）不再使用旧登录遗留的 platform.baseUrl 派生源', () => {
+    const settings = { platform: { baseUrl: 'http://113.46.158.86' } };
+    expect(resolveUpdateSettings(settings, { platformLoggedIn: true }).baseUrl)
+      .toBe('http://113.46.158.86/sparkii-updates/');
+    // 登出后 platform.baseUrl 仍作为记住地址保留在 settings 里，但会话已无票 ⇒ 不得继续派生。
+    expect(resolveUpdateSettings(settings, { platformLoggedIn: false }).baseUrl).toBe('');
   });
 });
 

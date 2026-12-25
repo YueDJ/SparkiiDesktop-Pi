@@ -66,11 +66,11 @@ pnpm --dir apps/desktop dist
 
 | 环境变量 | 注入的常量 | 未注入时的行为 |
 | --- | --- | --- |
-| `SPARKII_UPDATE_URL` | `__SPARKII_UPDATE_URL__`：运行时默认更新源地址，被 `electron/main/update/config.ts` 读作 `settings.update.baseUrl` 的默认值 | 空字符串 ⇒ **自动检查关闭**（未配置更新源时不发起任何网络检查）；地址可经 `saveUpdateSettings` 写入（严格校验 + 写审计） |
+| `SPARKII_UPDATE_URL` | `__SPARKII_UPDATE_URL__`：**未登录平台时**的默认更新源地址，被 `electron/main/update/config.ts` 读作 `settings.update.baseUrl` 的默认值 | 空字符串 ⇒ **自动检查关闭**（未配置更新源时不发起任何网络检查）；登录平台后更新源默认跟随 `settings.platform.baseUrl` 派生为 `<origin>/sparkii-updates/`，用户显式填写的 `settings.update.baseUrl` 仍优先（`http://localhost/sparkii-updates/` 占位视为未设置）；地址可经 `saveUpdateSettings` 写入（严格校验 + 写审计） |
 | `SPARKII_RELEASE_KEYS_FILE` | `__SPARKII_RELEASE_PUBLIC_KEYS__`：**公钥清单 JSON 文件**（由 `scripts/release-keys.mjs` 产出的 `public-key.json`）的原文 | 公钥表为空 ⇒ **所有清单验签失败**，属 fail closed；绝不退化成「无公钥就放行未签名包」 |
 
 - `SPARKII_RELEASE_KEYS_FILE` 指向的文件若为空白，`build-main.mjs` 直接抛错终止构建。**私钥永不进仓库、也不进构建产物**：`release-keys.mjs` 默认把密钥对输出到仓库外的 `%USERPROFILE%\.sparkii-release-keys\`，Windows 下需人工设置 ACL 仅允许发布者账户读取（运维手册 §4）。
-- 运行时地址与 `electron-builder.config.mjs` 里的 `publish.url` **无关**：后者是构建期占位常量 `http://localhost/sparkii-updates/`，仅用于让 builder 产出元数据文件，**永不用于运行时网络请求**（设计稿 §5.4 / D18）。
+- 运行时地址与 `electron-builder.config.mjs` 里的 `publish.url` **无关**：后者是构建期占位常量 `http://localhost/sparkii-updates/`，仅用于让 builder 产出元数据文件，**永不用于运行时网络请求**（设计稿 §5.4 / D18）；运行时若配置里读到同一个 localhost 占位值，按「未设置」处理并回落到已登录平台的派生源（未登录则关闭自动检查）。
 
 ### 打包
 
