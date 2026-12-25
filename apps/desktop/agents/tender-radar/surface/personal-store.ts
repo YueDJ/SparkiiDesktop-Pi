@@ -1,5 +1,5 @@
 import { containsContactData, type AnnotationDraft, type LocalFollowUpStatus, type PersonalStoreData, type PersonalNote, type PrivateOpportunity, type SealedContact } from './model.js';
-import type { Tender, TenderScore } from '@sparkii/connectors';
+import type { Tender, TenderAttachmentParseFailureReason, TenderAttachmentParseStatus, TenderScore } from '@sparkii/connectors';
 
 export interface DataResult<T = unknown> { ok: boolean; content?: string; data?: T; value?: T; error?: string | { code: string; message: string }; status?: number }
 export interface LocalDataApi {
@@ -30,6 +30,8 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const bands = new Set(['strong', 'follow', 'watch', 'reject', 'excluded']);
 const statuses = new Set(['new', 'viewed', 'ignored', 'following']);
 const syncStates = new Set(['local', 'imported', 'skipped']);
+const parseStatuses = new Set<TenderAttachmentParseStatus>(['pending', 'parsing', 'parsed', 'failed', 'no_text_layer']);
+const parseFailureReasons = new Set<TenderAttachmentParseFailureReason>(['timeout', 'unsupported', 'download_failed', 'corrupt', 'no_text_layer']);
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const validTimestamp = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && rfc3339.test(value) && Number.isFinite(Date.parse(value));
 function normalizeDrafts(value: unknown): Record<string, AnnotationDraft> {
@@ -107,7 +109,7 @@ function normalizePrivate(value: unknown): PrivateOpportunity | undefined {
     ...(score ? { score } : {}), ...(contact ? { contact: sealed } : {}), attachments, timeline,
   };
 }
-function normalizeTender(value: unknown): Tender | undefined {
+export function normalizeTender(value: unknown): Tender | undefined {
   const item = record(value);
   if (!item || !safeId(item.id) || !text(item.title, 1000) || !text(item.buyer, 1000) || !text(item.region, 500)
     || !text(item.category, 500) || !text(item.summary, 50_000) || !text(item.publishedAt, 64) || !text(item.updatedAt, 64)
@@ -132,9 +134,18 @@ function normalizeTender(value: unknown): Tender | undefined {
   if (rawAttachments !== undefined && !Array.isArray(rawAttachments)) return undefined;
   const attachments = Array.isArray(rawAttachments) ? rawAttachments.flatMap((entry) => {
     const file = record(entry);
-    return file && safeId(file.id) && text(file.name, 255) && text(file.contentType, 120) && ['pending', 'parsing', 'parsed', 'failed'].includes(String(file.parseStatus))
+    return file && safeId(file.id) && text(file.name, 255) && text(file.contentType, 120) && parseStatuses.has(file.parseStatus as TenderAttachmentParseStatus)
       && (file.size === undefined || finite(file.size) && file.size >= 0)
-      ? [{ id: file.id, name: file.name, contentType: file.contentType, parseStatus: file.parseStatus as 'pending' | 'parsing' | 'parsed' | 'failed', ...(file.size !== undefined ? { size: file.size as number } : {}) }] : [];
+      && (file.pageCount === undefined || (finite(file.pageCount) && Number.isSafeInteger(file.pageCount) && file.pageCount >= 0))
+      ? [{
+        id: file.id, name: file.name, contentType: file.contentType,
+        parseStatus: file.parseStatus as TenderAttachmentParseStatus,
+        ...(file.size !== undefined ? { size: file.size as number } : {}),
+        ...(typeof file.pageCount === 'number' ? { pageCount: file.pageCount } : {}),
+        ...(typeof file.parseFailureReason === 'string' && parseFailureReasons.has(file.parseFailureReason as TenderAttachmentParseFailureReason)
+          ? { parseFailureReason: file.parseFailureReason as TenderAttachmentParseFailureReason } : {}),
+        ...(text(file.displayName, 200) && file.displayName.trim() ? { displayName: file.displayName } : {}),
+      }] : [];
   }) : undefined;
   if (rawAttachments !== undefined && (!attachments || attachments.length !== rawAttachments.length)) return undefined;
   return {

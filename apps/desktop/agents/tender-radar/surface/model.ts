@@ -767,12 +767,27 @@ export function documentGroups(document: TenderDocument, attachments: readonly D
 /** 原文分组只需要 `attachments[]` 的两件平台元数据，不把文件名（内容哈希）带进原文。 */
 export interface DocumentAttachmentMeta {
   id: string;
-  /** 平台给的解析状态；`failed` 是「这个附件没有正文」的具体判据之一。 */
+  /** 平台给的解析状态；`failed` 是失败，`no_text_layer` 是非失败的无文字层。 */
   parseStatus?: string;
+  /** 失败/无文字层的机器码（闭集）；老数据缺席时不猜、不补。 */
+  parseFailureReason?: string;
   /** 该附件总页数（平台给）；chunk 上没带时用它。 */
   pageCount?: number;
   /** 平台识别出的名字（招标文件 / 评分办法）；识别不出来就没有。 */
   displayName?: string;
+}
+
+const PARSE_FAILURE_REASON_LABELS: Readonly<Record<string, string>> = {
+  timeout: '解析超时',
+  unsupported: '不支持的类型',
+  download_failed: '下载失败',
+  corrupt: '文件损坏',
+  no_text_layer: '无文字层',
+};
+
+/** Only known closed-set codes get a Chinese label; unknown/legacy codes stay silent. */
+export function parseFailureReasonLabel(reason?: string): string | undefined {
+  return reason ? PARSE_FAILURE_REASON_LABELS[reason] : undefined;
 }
 
 /**
@@ -1700,10 +1715,20 @@ export function originalScopeNotes(document: TenderDocument, attachments: readon
   // 旧版本的正文不下发（契约 §1.4：只返回当前版本），所以这里必须写明看不到，不假装能打开。
   if (document.status === 'outdated') notes.push('公告已更新：当前版本没有正文，旧版本有；旧版内容我们这边看不到（状态：待重抓）');
   const labels = attachmentLabels(attachments, document);
-  const failed = attachments
-    .map((attachment, index) => ({ attachment, name: labels[index]! }))
-    .filter(({ attachment }) => attachment.parseStatus === 'failed');
-  if (failed.length) notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${failed.map(({ name }) => name).join('、')}`);
+  const rows = attachments.map((attachment, index) => ({ attachment, name: labels[index]! }));
+  const failed = rows.filter(({ attachment }) => attachment.parseStatus === 'failed');
+  if (failed.length) {
+    const names = failed.map(({ attachment, name }) => {
+      const reason = parseFailureReasonLabel(attachment.parseFailureReason);
+      return reason ? `${name}（${reason}）` : name;
+    });
+    notes.push(`${failed.length} 个附件解析失败，平台没有它们的正文：${names.join('、')}`);
+  }
+  // `no_text_layer` 不是失败：单独一句中性说明，不进入上面的失败统计。
+  const noTextLayer = rows.filter(({ attachment }) => attachment.parseStatus === 'no_text_layer');
+  if (noTextLayer.length) {
+    notes.push(`${noTextLayer.length} 个附件无文字层，内容未纳入证据：${noTextLayer.map(({ name }) => name).join('、')}`);
+  }
   const pages = document.pages ?? [];
   const hasAnnouncement = pages.some((page) => page.source === 'announcement');
   const hasAttachmentText = pages.some((page) => page.source === 'attachment' || page.source === 'attachment_text');

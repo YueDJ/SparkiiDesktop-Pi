@@ -12,7 +12,7 @@ import type {
   AnnotationTenderRevision, CurrentUser, DocumentPage, Money, NewsDetailItem, NewsItem, NewsPage, RadarCapabilities,
   ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Tender,
   TenderAward, TenderDelta, TenderDeltaRemoved, TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason,
-  TenderTimelineItem, TenderVersion, TimelineKind, Usage,
+  TenderAttachmentParseFailureReason, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
 import { normalizeCapabilities } from './types.js';
 
@@ -87,6 +87,29 @@ function nonNegativeInt(value: unknown): number | undefined {
 
 function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+const PARSE_FAILURE_REASONS: ReadonlySet<string> = new Set<TenderAttachmentParseFailureReason>([
+  'timeout', 'unsupported', 'download_failed', 'corrupt', 'no_text_layer',
+]);
+
+/**
+ * Attachments stay tolerant: keep the row shape the server sent, but only forward the
+ * contract's closed-set `parseFailureReason` and a valid non-negative integer `pageCount`.
+ * Unknown/blank reasons are dropped (treated like legacy unknown data, never guessed from
+ * `error`), `pageCount: 0` is a real value and must not be folded into "missing".
+ */
+function normalizeAttachment(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const source = record(raw);
+  const output: Record<string, unknown> = { ...source };
+  const reason = source.parseFailureReason;
+  if (typeof reason === 'string' && PARSE_FAILURE_REASONS.has(reason)) output.parseFailureReason = reason;
+  else delete output.parseFailureReason;
+  const pageCount = nonNegativeInt(source.pageCount);
+  if (pageCount !== undefined) output.pageCount = pageCount;
+  else delete output.pageCount;
+  return output;
 }
 
 function money(value: unknown): Money | undefined {
@@ -250,6 +273,7 @@ function normalizeTenderShape(raw: unknown, detail: boolean): TenderDetail {
   const facts = { ...(factsFrom(record(source.facts)) ?? {}), ...(factsFrom(source) ?? {}) };
   if (Object.keys(facts).length) tender.facts = facts; else delete tender.facts;
   if (Array.isArray(source.versions)) tender.versions = source.versions.map(normalizeVersion);
+  if (Array.isArray(source.attachments)) tender.attachments = source.attachments.map(normalizeAttachment);
   return tender as unknown as TenderDetail;
 }
 
