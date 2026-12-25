@@ -210,6 +210,23 @@ export function mergeConflictCurrentIntoTender(item: Tender, current: TenderConf
   return merged;
 }
 
+/**
+ * Release (DELETE /tenders/:id/claim) success removes the local owner facts immediately:
+ * claim is deleted and followUp.ownerName/ownerUserId are cleared; other followUp facts stay.
+ * Kept separate from applyWriteLifecycle so missing additive fields elsewhere remain non-overwriting.
+ */
+export function clearReleasedOwner(item: Tender): Tender {
+  const next: Tender = { ...item };
+  delete next.claim;
+  if (next.followUp) {
+    const followUp = { ...next.followUp };
+    delete followUp.ownerUserId;
+    delete followUp.ownerName;
+    next.followUp = followUp;
+  }
+  return next;
+}
+
 /** Apply the 6-field write lifecycle echo + P2 additive fields onto a local Tender (absent -> no change). */
 export function applyWriteLifecycle<T extends TenderWriteLifecycle>(item: Tender, response: T): Tender {
   const next: Tender = { ...item };
