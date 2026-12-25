@@ -85,7 +85,7 @@ function readFailure(
   original?: unknown,
 ): DocumentReadFailure {
   const code = errnoCodeOf(original);
-  const errno = errnoNumberof(original);
+  const errno = errnoNumberOf(original);
   return {
     error,
     ...(code ? { code } : {}),
