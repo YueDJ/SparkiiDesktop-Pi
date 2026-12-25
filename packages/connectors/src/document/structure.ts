@@ -7,6 +7,23 @@ import {
   type HtmlNode,
 } from './html-markdown.js';
 import { pdfPagesToMarkdown, type PdfPageText } from './native-markdown.js';
+import {
+  detectRepeatedEdgeNoise,
+  isOcrNoiseLine,
+  isRepeatedEdgeLine,
+  type OcrNoiseFilterOptions,
+} from './ocr-noise.js';
+
+export {
+  DEFAULT_OCR_HEADER_FOOTER_PATTERNS,
+  DEFAULT_OCR_WATERMARK_BLACKLIST,
+  DEFAULT_OCR_WATERMARK_PATTERNS,
+  detectRepeatedEdgeNoise,
+  isOcrNoiseLine,
+  isOcrNoiseQuote,
+  isOcrPageHeadingLine,
+  type OcrNoiseFilterOptions,
+} from './ocr-noise.js';
 
 export const DOC_STRUCTURE_PARSER_VERSION = 'doc-struct-v1';
 
@@ -552,10 +569,45 @@ export function buildPdfStructure(input: BuildPdfStructureInput): StructureBuild
   };
 }
 
-const PAGE_HEADING_RE = /^# 第\s*(\d+)\s*页/gm;
+const PAGE_HEADING_RE = /^#\s*第\s*(\d+)\s*页\s*$/gm;
 
-/** OCR / structure 引擎 markdown 按 `# 第 N 页` 生成 page anchors 与段落 blocks（无 bbox）。 */
-export function buildOcrStructure(text: string): StructureBuildResult {
+interface OcrPageLines {
+  page: number;
+  lines: LineRange[];
+}
+
+/** 过滤页内的水印/页眉页脚，并计算跨页重复首尾行；保持原始 char offsets。 */
+function filterOcrPageLines(
+  pages: Array<{ page: number; lines: LineRange[] }>,
+  options: OcrNoiseFilterOptions,
+): OcrPageLines[] {
+  const staticFiltered = pages.map((page) => ({
+    page: page.page,
+    lines: page.lines.filter((line) => !isOcrNoiseLine(line.text, options)),
+  }));
+  const repeated = detectRepeatedEdgeNoise(
+    staticFiltered.map((page) => page.lines.map((line) => line.text)),
+    options,
+  );
+  return staticFiltered.map((page) => {
+    const lines = page.lines.filter((line, index) => (
+      !isRepeatedEdgeLine(line.text, index, page.lines.length, repeated)
+    ));
+    return { page: page.page, lines };
+  });
+}
+
+/**
+ * OCR / structure 引擎 markdown 按 `# 第 N 页` 生成 page anchors 与段落 blocks（无 bbox）。
+ *
+ * - `# 第 N 页` 只生成 page anchor，不进入 clause 正文（也不生成 heading block）；
+ * - 扫描 App 水印、页眉页脚（含跨页重复首尾行）不进入 blocks；
+ * - `structure.text` 保持 OCR markdown 原文不变，char offsets / 文本 sha / JSON 结构与既有消费方兼容。
+ */
+export function buildOcrStructure(
+  text: string,
+  options: OcrNoiseFilterOptions = {},
+): StructureBuildResult {
   const headings: Array<{ page: number; index: number; lineEnd: number }> = [];
   PAGE_HEADING_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -569,7 +621,29 @@ export function buildOcrStructure(text: string): StructureBuildResult {
     });
   }
   if (headings.length === 0) {
-    const blocks = splitPlainBlocks(text, 'ocr', { page: 1 });
+    const rawLines = lineRanges(text);
+    const repeated = detectRepeatedEdgeNoise([rawLines.map((line) => line.text)], options);
+    const blocks: DocumentBlock[] = [];
+    let seq = 0;
+    const kept = rawLines.filter((line, index) => (
+      !isOcrNoiseLine(line.text, options)
+      && !isRepeatedEdgeLine(line.text, index, rawLines.length, repeated)
+    ));
+    for (const line of kept) {
+      const kind = lineKind(line.text);
+      const paragraphIndex = seq;
+      blocks.push({
+        id: blockId(kind, seq, line.start),
+        kind,
+        page: 1,
+        paragraph: paragraphIndex,
+        charStart: line.start,
+        charEnd: line.end,
+        text: line.text,
+        locator: { source: 'ocr', page: 1, paragraphIndex },
+      });
+      seq += 1;
+    }
     return {
       structure: {
         parserVersion: DOC_STRUCTURE_PARSER_VERSION,
@@ -581,63 +655,45 @@ export function buildOcrStructure(text: string): StructureBuildResult {
     };
   }
 
-  const blocks: DocumentBlock[] = [];
   const pageRanges: Array<{ page: number; charStart: number; charEnd: number }> = [];
-  let seq = 0;
+  const rawPages: Array<{ page: number; lines: LineRange[] }> = [];
   const firstHeading = headings[0]!;
-  if (firstHeading.index > 0) {
-    for (const line of lineRanges(text, 0, firstHeading.index)) {
-      const kind = lineKind(line.text);
-      const paragraphIndex = seq;
-      blocks.push({
-        id: blockId(kind, seq, line.start),
-        kind,
-        page: firstHeading.page,
-        paragraph: paragraphIndex,
-        charStart: line.start,
-        charEnd: line.end,
-        text: line.text,
-        locator: { source: 'ocr', page: firstHeading.page, paragraphIndex },
-      });
-      seq += 1;
-    }
-  }
+  const preHeadingLines = firstHeading.index > 0
+    ? lineRanges(text, 0, firstHeading.index)
+    : [];
   headings.forEach((heading, i) => {
     const nextIndex = headings[i + 1]?.index ?? text.length;
     let sectionEnd = nextIndex;
     while (sectionEnd > heading.lineEnd + 1 && /\s/.test(text[sectionEnd - 1] ?? '')) sectionEnd -= 1;
     pageRanges.push({ page: heading.page, charStart: heading.index, charEnd: sectionEnd });
-
-    const headingText = text.slice(heading.index, heading.lineEnd).trim();
-    const headingSeq = seq;
-    blocks.push({
-      id: blockId('heading', headingSeq, heading.index),
-      kind: 'heading',
+    const contentStart = Math.min(heading.lineEnd + 1, sectionEnd);
+    const lines = lineRanges(text, contentStart, sectionEnd);
+    rawPages.push({
       page: heading.page,
-      paragraph: headingSeq,
-      charStart: heading.index,
-      charEnd: heading.index + headingText.length,
-      text: headingText,
-      locator: { source: 'ocr', page: heading.page, paragraphIndex: headingSeq },
+      lines: i === 0 ? [...preHeadingLines, ...lines] : lines,
     });
-    seq += 1;
+  });
 
-    for (const line of lineRanges(text, Math.min(heading.lineEnd + 1, sectionEnd), sectionEnd)) {
+  const filteredPages = filterOcrPageLines(rawPages, options);
+  const blocks: DocumentBlock[] = [];
+  let seq = 0;
+  for (const page of filteredPages) {
+    for (const line of page.lines) {
       const kind = lineKind(line.text);
       const paragraphIndex = seq;
       blocks.push({
         id: blockId(kind, seq, line.start),
         kind,
-        page: heading.page,
+        page: page.page,
         paragraph: paragraphIndex,
         charStart: line.start,
         charEnd: line.end,
         text: line.text,
-        locator: { source: 'ocr', page: heading.page, paragraphIndex },
+        locator: { source: 'ocr', page: page.page, paragraphIndex },
       });
       seq += 1;
     }
-  });
+  }
   return {
     structure: {
       parserVersion: DOC_STRUCTURE_PARSER_VERSION,

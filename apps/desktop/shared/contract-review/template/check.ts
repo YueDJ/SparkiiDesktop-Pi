@@ -17,7 +17,7 @@ import type {
 import type { EffectiveRule, EffectiveRuleSet } from '../rules/schema.js';
 import { splitClauses, parseClauseNumber } from '../engine/clause-split.js';
 import type { EngineCheck, EngineClause } from '../engine/types.js';
-import { anchorForRange, lineRangeAt, signatureTailAnchor } from '../engine/extract-elements.js';
+import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../engine/extract-elements.js';
 import { buildDeterministicReviewItem } from '../engine/review-item.js';
 import {
   DEFAULT_BLANK_PATTERNS,
@@ -342,6 +342,7 @@ function buildTemplateFindingItems(
 export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutcome {
   const { structure, template } = args;
   const clauses = args.clauses ?? splitClauses(structure);
+  const tailEvidence = () => signatureTailAnchor(structure, clauses) ?? unlocatedEvidence();
   const rules = rulesFromInput(args.effectiveRules);
   const gen001 = rules.find((rule) => rule.id === 'gen-001' && rule.enabled);
   const cpLock = gen001?.checkPoints.find((cp) => cp.checker?.key === 'template.lock-changed');
@@ -424,7 +425,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const alignment = alignments.find((entry) => entry.templateClause === templateClause);
     if (!alignment || alignment.status === 'missing' || !alignment.contractClause) {
       lockedStats.missing++;
-      const tail = signatureTailAnchor(structure, clauses);
+      const tail = tailEvidence();
       lockFindings.push({
         quote: tail.quote,
         anchor: tail.anchor,
@@ -463,8 +464,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     gen001,
     cpLock.id,
     lockFindings.length > 0 ? 'fail' : 'pass',
-    lockFindings[0]?.quote ?? signatureTailAnchor(structure, clauses).quote,
-    lockFindings[0]?.anchor ?? signatureTailAnchor(structure, clauses).anchor,
+    lockFindings[0]?.quote ?? tailEvidence().quote,
+    lockFindings[0]?.anchor ?? tailEvidence().anchor,
     { ...lockedStats },
   );
   const lockItems = buildTemplateFindingItems(gen001, cpLock.id, lockFindings);
@@ -518,7 +519,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const tail = signatureTailAnchor(structure, clauses);
+          const tail = tailEvidence();
           fillFindings.push({
             quote: tail.quote,
             anchor: tail.anchor,
@@ -631,8 +632,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     gen001,
     cpFillable.id,
     fillFindings.length > 0 ? 'fail' : 'pass',
-    fillFindings[0]?.quote ?? signatureTailAnchor(structure, clauses).quote,
-    fillFindings[0]?.anchor ?? signatureTailAnchor(structure, clauses).anchor,
+    fillFindings[0]?.quote ?? tailEvidence().quote,
+    fillFindings[0]?.anchor ?? tailEvidence().anchor,
     { ...fillableStats },
   );
   const fillItems = buildTemplateFindingItems(gen001, cpFillable.id, fillFindings);
@@ -657,8 +658,8 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
   }
 
   let mismatchStatus: EngineCheck['status'] = 'pass';
-  let mismatchQuote = signatureTailAnchor(structure, clauses).quote;
-  let mismatchAnchor = signatureTailAnchor(structure, clauses).anchor;
+  let mismatchQuote = tailEvidence().quote;
+  let mismatchAnchor = tailEvidence().anchor;
   const mismatchFindings: Array<{ quote: string; anchor: Anchor; rationale: string; details: Record<string, unknown> }> = [];
   if (declaredMismatch) {
     const quote = declaration.quote ?? mismatchQuote;
@@ -703,7 +704,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
       ...(declaredVersion ? { declaredVersion } : {}),
     };
   } else if (coverage < threshold) {
-    const tail = signatureTailAnchor(structure, clauses);
+    const tail = tailEvidence();
     mismatchStatus = 'fail';
     mismatchQuote = tail.quote;
     mismatchAnchor = tail.anchor;

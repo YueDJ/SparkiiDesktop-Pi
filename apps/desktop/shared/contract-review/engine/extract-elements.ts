@@ -6,6 +6,7 @@
  * 交付/验收/质保、违约金/赔偿上限、争议/管辖、IP、保密期限、附件清单、签署页。
  */
 import type { DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
+import { isOcrNoiseLine, isOcrNoiseQuote } from '../../../../../packages/connectors/src/document/ocr-noise.js';
 import type { Anchor, ContractElements, LegalBasisRef, OurRole } from '../domain.js';
 import type { EngineClause, EngineCompany } from './types.js';
 import { splitClauses } from './clause-split.js';
@@ -28,7 +29,10 @@ function buildLines(text: string): LineInfo[] {
     const trimmed = raw.trim();
     const trimStart = trimmed.length > 0 ? start + raw.indexOf(trimmed) : start;
     const trimEnd = trimStart + trimmed.length;
-    out.push({ text: raw, start, end, trimStart, trimEnd });
+    // 水印/页眉页脚/OCR 页标题不参与行级要素/段落定位。
+    if (!isOcrNoiseLine(raw)) {
+      out.push({ text: raw, start, end, trimStart, trimEnd });
+    }
     offset = end + 1;
   }
   return out;
@@ -377,18 +381,114 @@ function findSignatureRange(
   return null;
 }
 
-/** 缺失条款类 finding 的 anchor 指向：签署页末尾真实文本（或文档最后非空行）。 */
+export interface SignatureTailEvidence {
+  quote: string;
+  anchor: Anchor;
+}
+
+/** 未定位占位：empty quote + verified=false；recheck 会丢弃空引用，不编造原文。 */
+export function unlocatedEvidence(): SignatureTailEvidence {
+  return {
+    quote: '',
+    anchor: { charStart: 0, charEnd: 0, verified: false, confidence: 'fuzzy' },
+  };
+}
+
+function lineCoveredByBlocks(structure: DocumentStructure, line: LineInfo): boolean {
+  const blocks = structure.blocks ?? [];
+  if (blocks.length === 0) return true;
+  return blocks.some((block) => (
+    block.kind !== 'pageBreak'
+    && line.trimStart < block.charEnd
+    && line.trimEnd > block.charStart
+    && structure.text.slice(
+      Math.max(line.trimStart, block.charStart),
+      Math.min(line.trimEnd, block.charEnd),
+    ).trim().length > 0
+  ));
+}
+
+const SIGNATURE_STRONG_RE = /(?:盖章|签章|签字|公章|合同专用章|签名|捺印|指印)/;
+const SIGNATURE_PARTY_RE = /^(?:甲方|乙方|买方|卖方|供方|需方|供应商|采购方|采购人|发包方|承包方|委托方|受托方|需求方|投标人|招标人)\s*(?:[（(][^）)]{0,12}[）)])?\s*(?:[:：].*)?$/;
+const SIGNATURE_DATE_RE = /^(?:签订时间|签订日期|签署日期|签约日期|签约时间|日期)\s*(?:[:：].*)?$/;
+
+function isStrongSignatureMarkerLine(text: string): boolean {
+  const line = text.trim();
+  if (!line || isOcrNoiseLine(line)) return false;
+  return SIGNATURE_STRONG_RE.test(line) || SIGNATURE_PARTY_RE.test(line);
+}
+
+function looksLikeSignatureContextNextLine(text: string): boolean {
+  const line = text.trim();
+  if (!line || line.length > 60) return false;
+  if (isOcrNoiseLine(line)) return false;
+  if (/^第[一二三四五六七八九十百千零〇两0-9]+条/.test(line)) return false;
+  if (/^\d+(?:\.\d+)*[.、]/.test(line)) return false;
+  if (SIGNATURE_STRONG_RE.test(line)) return true;
+  if (SIGNATURE_PARTY_RE.test(line)) return true;
+  if (SIGNATURE_DATE_RE.test(line)) return true;
+  if (/^(?:年|月|日|年月日)\s*[年月日]?\s*$/.test(line)) return true;
+  if (/^(?:地址|电话|传真|邮编|邮箱|开户行|账号|税号|统一社会信用代码|法定代表人|授权代表|联系人)\s*[:：]/.test(line)) return true;
+  return false;
+}
+
+/**
+ * 缺失条款类 finding 的 anchor：优先指向真实签署区（盖章/签字/签署日期行组成的上下文），
+ * 否则退回最后一条真实正文行；都定位不到（空文本/只有水印页眉页脚）时返回 null（未定位），
+ * 绝不取水印/页脚/页标题，也不编造 quote。
+ */
 export function signatureTailAnchor(
   structure: DocumentStructure,
   clauses: EngineClause[] = splitClauses(structure),
-): { quote: string; anchor: Anchor } {
+): SignatureTailEvidence | null {
   const text = structure.text;
-  if (text.trim().length === 0) {
-    return { quote: '', anchor: { charStart: 0, charEnd: 0, verified: true, confidence: 'exact' } };
+  if (text.trim().length === 0) return null;
+  const lines = buildLines(text)
+    .filter((line) => line.trimEnd > line.trimStart)
+    .filter((line) => !isOcrNoiseLine(line.text))
+    .filter((line) => lineCoveredByBlocks(structure, line));
+  if (lines.length === 0) return null;
+
+  // 1) 真实签署区：优先从后往前找盖章/签字/签约主体标记，其次签署日期标记；
+  //    再向后吸收连续的签署上下文行（签订时间/年月日/授权代表等）。
+  let strongIndex = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (isStrongSignatureMarkerLine(lines[i]!.text)) {
+      strongIndex = i;
+      break;
+    }
   }
-  const lines = buildLines(text).filter((line) => line.trimEnd > line.trimStart);
-  const last = lines[lines.length - 1]!;
-  return makeEvidence(structure, clauses, last.trimStart, last.trimEnd);
+  let weakIndex = -1;
+  if (strongIndex < 0) {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (SIGNATURE_DATE_RE.test(lines[i]!.text.trim())) {
+        weakIndex = i;
+        break;
+      }
+    }
+  }
+  const markerIndex = strongIndex >= 0 ? strongIndex : weakIndex;
+  if (markerIndex >= 0) {
+    let endIndex = markerIndex;
+    for (let i = markerIndex + 1; i < lines.length && i <= markerIndex + 4; i += 1) {
+      const prev = lines[i - 1]!;
+      const next = lines[i]!;
+      // 不跨过被过滤的噪声/页标题断层延伸（断层里含非空白文本）。
+      if (text.slice(prev.trimEnd, next.trimStart).trim().length > 0) break;
+      if (!looksLikeSignatureContextNextLine(next.text)) break;
+      endIndex = i;
+    }
+    const ev = makeEvidence(structure, clauses, lines[markerIndex]!.trimStart, lines[endIndex]!.trimEnd);
+    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote)) return ev;
+  }
+
+  // 2) 无签署区标记：最后一条真实条款正文行（已排除水印/页眉页脚/页标题），不取全文最后一行。
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    const ev = makeEvidence(structure, clauses, line.trimStart, line.trimEnd);
+    if (ev.quote.trim().length > 0 && !isOcrNoiseQuote(ev.quote)) return ev;
+  }
+  return null;
 }
 
 function extractAmount(

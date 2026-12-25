@@ -1,5 +1,6 @@
 import type { CheckerContext, CheckerOutcome } from '../types.js';
-import { anchorForRange, lineRangeAt, signatureTailAnchor } from '../extract-elements.js';
+import { isOcrNoiseQuote } from '../../../../../../packages/connectors/src/document/ocr-noise.js';
+import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome } from './helpers.js';
 
 const CN_NUM: Record<string, number> = {
@@ -83,9 +84,20 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
     }
     if (rates.length === 0) {
       const line = penaltyLine ?? breachLine;
-      const finding = makeFinding(line ? line.start : 0, `未见可量化的违约金/赔偿比例，未达到规则阈值要求（阈值 ${(threshold * 100).toFixed(2)}%）。`, {
-        threshold, rate: null, mode, reason: 'missing_rate',
-      });
+      const rationale = `未见可量化的违约金/赔偿比例，未达到规则阈值要求（阈值 ${(threshold * 100).toFixed(2)}%）。`;
+      const details = { threshold, rate: null, mode, reason: 'missing_rate' };
+      if (line && !isOcrNoiseQuote(line.text)) {
+        const finding = makeFinding(line.start, rationale, details);
+        return { status: 'fail', quote: finding.quote, anchor: finding.anchor, details: finding.details, findings: [finding] };
+      }
+      const located = signatureTailAnchor(ctx.structure, ctx.clauses);
+      const tail = located ?? unlocatedEvidence();
+      const finding = {
+        quote: tail.quote,
+        anchor: tail.anchor,
+        rationale,
+        details: { ...details, anchorStatus: located ? 'located' : 'unlocated' },
+      };
       return { status: 'fail', quote: finding.quote, anchor: finding.anchor, details: finding.details, findings: [finding] };
     }
     return passOutcome(ctx, { threshold, rates, mode });
@@ -93,8 +105,14 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
 
   // 无阈值：只标缺失/明显不合理，不编造比例阈值。
   if (!penaltyLine) {
-    const tail = signatureTailAnchor(ctx.structure, ctx.clauses);
-    const details = { threshold: null, mode, reason: 'missing_penalty' };
+    const located = signatureTailAnchor(ctx.structure, ctx.clauses);
+    const tail = located ?? unlocatedEvidence();
+    const details = {
+      threshold: null,
+      mode,
+      reason: 'missing_penalty',
+      anchorStatus: located ? 'located' : 'unlocated',
+    };
     const finding = { quote: tail.quote, anchor: tail.anchor, rationale: '未见违约金/逾期付款违约责任约定；规则未给出固定比例阈值，不编造比例，请人工/法务确认。', details };
     return { status: 'fail', quote: tail.quote, anchor: tail.anchor, details, findings: [finding] };
   }

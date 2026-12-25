@@ -1,5 +1,5 @@
 import type { CheckerContext, CheckerOutcome } from '../types.js';
-import { signatureTailAnchor } from '../extract-elements.js';
+import { signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome, unknownOutcome } from './helpers.js';
 
 function normalizeForKeyword(text: string): string {
@@ -34,12 +34,20 @@ export function checkClausePresence(ctx: CheckerContext): CheckerOutcome {
     return passOutcome(ctx, { topic, foundKeywords: found, missingKeywords: missing });
   }
 
-  const tail = signatureTailAnchor(ctx.structure, ctx.clauses);
+  const located = signatureTailAnchor(ctx.structure, ctx.clauses);
+  const tail = located ?? unlocatedEvidence();
   const reasonText = failIf === 'any_required_keyword_missing'
     ? `缺少必要要素关键词：${missing.join('、')}`
     : `未找到「${topic}」相关条款/关键词（期望任一：${requiredKeywords.join('、')}）`;
   const rationale = `缺失条款主题「${topic}」：${reasonText}。`;
-  const details = { topic, requiredKeywords, foundKeywords: found, missingKeywords: missing, failIf };
+  const details = {
+    topic,
+    requiredKeywords,
+    foundKeywords: found,
+    missingKeywords: missing,
+    failIf,
+    anchorStatus: located ? 'located' : 'unlocated',
+  };
   const finding = { quote: tail.quote, anchor: tail.anchor, rationale, details };
   return {
     status: 'fail',

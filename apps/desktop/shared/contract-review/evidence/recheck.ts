@@ -10,6 +10,7 @@
  * - 知识引用仅接受本次检索 KnowledgeChunk（重写 documentName/quote 等）。
  */
 import type { DocumentStructure } from '../../../../../packages/connectors/src/document/types.js';
+import { isOcrNoiseQuote } from '../../../../../packages/connectors/src/document/ocr-noise.js';
 import type {
   Anchor,
   DiagnosticsSummary,
@@ -234,6 +235,8 @@ function locateQuote(
   hint?: { clauseNo?: string; page?: number; paragraph?: number },
 ): LocatedQuote | null {
   const quote = typeof rawQuote === 'string' ? rawQuote : '';
+  // 水印/页眉页脚/OCR 页标题黑名单：绝不作为 quote 回查命中。
+  if (isOcrNoiseQuote(quote)) return null;
   const needle = normalizeForMatch(quote);
   if (!needle) return null;
   const hay = normalizeForMatchWithMap(structure.text);
@@ -555,6 +558,10 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       continue;
     }
     const checkPoint = rule?.checkPoints.find((cp) => cp.id === rawItem.checkPointId);
+    if (isOcrNoiseQuote(rawItem.quote ?? '') || !normalizeForMatch(rawItem.quote ?? '')) {
+      diagnostics.droppedUnverified += 1;
+      continue;
+    }
     // 确定性项优先采信引擎已有 anchor（若其 slice 与 quote 归一化一致），避免同文多处误判。
     let located: LocatedQuote | null = null;
     if (rawItem.anchor && Number.isFinite(rawItem.anchor.charStart) && Number.isFinite(rawItem.anchor.charEnd)) {
