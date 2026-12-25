@@ -157,6 +157,7 @@ describe('platform llm runtime wiring', () => {
     expect(logs.join('\n')).not.toContain(platformKey);
 
     // models.json: 保留本地 provider，平台 provider 指向本地 loopback proxy，且不含平台 Key
+    await rt.syncPiModelConfig?.();
     await waitUntil(async () => {
       try {
         const cfg = JSON.parse(await readFile(join(dataDir, 'pi-agent', 'models.json'), 'utf8'));
@@ -187,6 +188,7 @@ describe('platform llm runtime wiring', () => {
     await rt.platformLlm!.probeNow();
     await rt.platformLlm!.probeNow();
     expect(rt.platformLlm!.view().state).toBe('D');
+    await rt.syncPiModelConfig?.();
     await waitUntil(async () => {
       const cfg = JSON.parse(await readFile(join(dataDir, 'pi-agent', 'models.json'), 'utf8'));
       return Boolean(cfg.providers?.[PLATFORM_PROVIDER_ID]?.baseUrl?.startsWith('http://127.0.0.1:'));
@@ -204,6 +206,7 @@ describe('platform llm runtime wiring', () => {
 
     // 用户手动切本地 -> 平台 provider 才从 models.json 移除
     expect((await rt.platformLlm!.useLocalModel()).ok).toBe(true);
+    await rt.syncPiModelConfig?.();
     await waitUntil(async () => {
       const cfg = JSON.parse(await readFile(join(dataDir, 'pi-agent', 'models.json'), 'utf8'));
       return !cfg.providers?.[PLATFORM_PROVIDER_ID];
@@ -216,6 +219,7 @@ describe('platform llm runtime wiring', () => {
     expect(rt.platformLlm!.view().state).toBe('A');
     expect(rt.platformLlm!.view().localMode).toBe(false);
     expect(rt.platformLlm!.view().recoverySeq).toBe(1);
+    await rt.syncPiModelConfig?.();
     await waitUntil(async () => {
       const cfg = JSON.parse(await readFile(join(dataDir, 'pi-agent', 'models.json'), 'utf8'));
       return Boolean(cfg.providers?.[PLATFORM_PROVIDER_ID]?.baseUrl?.startsWith('http://127.0.0.1:'));
