@@ -11618,3 +11618,95 @@ describe('P0b-3 production IPC knowledge.fetch_document', () => {
     audit.close();
   });
 });
+
+describe('P0b-A11 production IPC non-win32 memory gateway', () => {
+  it('routes memory_remember/search/forget through memory-action-gateway when security/actionRouter is absent, with real Gate approval for forget', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-p0b4-memory-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const workspace = join(dataDir, 'workspace');
+    await mkdir(piAgentDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    const audit = new AuditStore(':memory:');
+    const rbac = new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]);
+    const gate = new ApprovalGate({ audit, policy: { requireApproval: [], timeoutMs: 60_000 }, rbac });
+    gate.configureProfile('general', { policy: { requireApproval: [], timeoutMs: 60_000 }, rbac });
+    const rows: Array<{ id: string; kind: string; text: string }> = [];
+    const memory: any = {
+      setEmitter: vi.fn(),
+      getSettings: () => ({ enabled: true }),
+      buildBlock: () => '',
+      ensureProject: vi.fn(),
+      markSourcesDeleted: vi.fn(),
+      searchMemory: vi.fn((query: string) => rows.filter((row) => row.text.includes(query))),
+      addMemory: vi.fn((req: any) => {
+        const entry = { id: `mem_${rows.length + 1}`, text: req.text, scope: req.scope, pinned: req.pinned };
+        rows.push({ id: entry.id, kind: 'memory', text: entry.text });
+        return entry;
+      }),
+      deleteMemory: vi.fn((id: string) => {
+        const index = rows.findIndex((row) => row.id === id);
+        if (index >= 0) rows.splice(index, 1);
+        return { ok: true, removed: [id] };
+      }),
+      store: {
+        search: vi.fn((query: string) => rows.filter((row) => row.text.includes(query))),
+        rowFor: (id: string) => rows.find((row) => row.id === id),
+      },
+    };
+    const approvalEvents: Proposal[] = [];
+    const client = new FakeHandle(async (command: any) => command.type === 'get_state'
+      ? { success: true, data: { sessionId: 's1', sessionFile: null, isStreaming: false } }
+      : { success: true });
+    const record = { id: 's1', profileId: 'general', workspacePath: workspace, workspaceKind: 'user', kind: 'chat', model: null, piSessionFile: null };
+    const rt = await makeRuntime({
+      dataDir, piAgentDir, client, audit, gate, memory,
+      profile: {
+        dir: join(dataDir, 'profiles', 'general'),
+        profile: {
+          manifest: { name: 'general', displayName: '通用', memory: { enabled: true } },
+          security: { approval: { requireApproval: [], timeoutMs: 60_000 }, roles: [{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }] },
+          agent: { tools: ['read'], prompts: { system: 'test' } },
+        },
+        router: { resolve: () => undefined },
+      } as any,
+      chatSession: record as any,
+      getWindow: () => ({
+        on: () => {}, isDestroyed: () => false,
+        webContents: { send: (channel: string, payload: Proposal) => { if (channel === 'sparkii:event:approval') approvalEvents.push(payload); } },
+      }) as any,
+    });
+    (rt as any).chatSessions.get = (id: string) => id === 's1' ? record : null;
+    (rt as any).chatSessions.update = vi.fn();
+    (rt as any).chatSessions.list = vi.fn(() => [record]);
+    const handlers = await registeredHandlers();
+    await handlers.get('sparkii:promptSession')!(null, 's1', 'start');
+    const onAction = (rt as any).__onAction as (req: any, originToken?: string) => Promise<any>;
+    const remembered = await onAction({ requestId: 'mem-1', toolName: 'memory_remember', args: { text: 'hello memory' } });
+    expect(remembered.status).toBe('executed');
+    expect(remembered.result).toMatchObject({ ok: true, id: 'mem_1' });
+    expect(memory.getSettings().enabled).toBe(true);
+    const searched = await onAction({ requestId: 'mem-2', toolName: 'memory_search', args: { query: 'hello' } });
+    expect(searched.status).toBe('executed');
+    expect(searched.result).toMatchObject({ ok: true, hits: [expect.objectContaining({ id: 'mem_1' })] });
+    const forgetting = onAction({ requestId: 'mem-3', toolName: 'memory_forget', args: { query: 'hello' } });
+    await waitUntil(() => approvalEvents.length === 1);
+    const proposal = approvalEvents[0]!;
+    expect(proposal).toMatchObject({ toolName: 'memory_forget', risk: 'high-risk', memoryEligible: null, executionMode: 'caller', auditMode: 'engine-action' });
+    expect(proposal.taskId).toBe('memory:s1');
+    await handlers.get('sparkii:decideApproval')!(null, proposal.id, true);
+    const forgotten = await forgetting;
+    expect(forgotten.status).toBe('executed');
+    expect(forgotten.result).toMatchObject({ ok: true, removed: 1 });
+    expect(rows).toHaveLength(0);
+    const auditRows = await audit.query({});
+    expect(auditRows.some((r) => r.action === 'action.allowed')).toBe(false);
+    expect(auditRows.some((r) => r.action === 'action.ask')).toBe(true);
+    expect(auditRows.some((r) => r.action === 'action.approved')).toBe(true);
+    expect(auditRows.some((r) => r.action === 'memory.remember')).toBe(true);
+    expect(auditRows.some((r) => r.action === 'memory.search')).toBe(true);
+    expect(auditRows.some((r) => r.action === 'memory.forget')).toBe(true);
+    expect(JSON.stringify(auditRows)).not.toContain('hello memory');
+    audit.close();
+  });
+});

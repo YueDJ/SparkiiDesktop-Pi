@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { ActionExecutionResult, ProposalDecision, RuntimeActionRequest } from '@sparkii/agent-host';
-import type { ProposalRequest, Proposal } from '@sparkii/approval';
+import { hashPayload, type SecurityAction } from '@sparkii/approval';
+import type { ConnectorExecutionOutcome } from '../security/connector-action-executor.js';
 import type { MemoryService } from './service.js';
 
-export interface MemoryToolDeps {
+export interface MemoryExecutionDeps {
   service: MemoryService;
   audit: {
     append(event: {
@@ -16,37 +16,21 @@ export interface MemoryToolDeps {
   profileId: string;
   workspacePath?: string;
   workspaceKind?: 'auto' | 'user';
-  propose(request: ProposalRequest & { requestId: string }): Promise<ProposalDecision>;
-  proposalOf(proposalId: string): Proposal | undefined;
   assertOwner(): void;
 }
 
-const ALLOW = { decision: 'allow' as const, ruleId: 'memory.trusted-branch', reason: '平台可信分支' };
-const DENY = { decision: 'deny' as const, ruleId: 'memory.trusted-branch', reason: '记忆工具不可用' };
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const querySummary = (query: string) => JSON.stringify({ length: query.length, sha256: sha(query) });
+const fail = (decision: 'denied' | 'failed', code: string, ruleId: string): ConnectorExecutionOutcome => ({
+  failure: { decision, code, ruleId, message: code, audited: false },
+});
 
-function querySummary(query: string): string {
-  return JSON.stringify({ length: query.length, sha256: createHash('sha256').update(query).digest('hex') });
-}
-
-function result(request: RuntimeActionRequest, value: unknown): ActionExecutionResult {
-  return { requestId: request.requestId, status: 'executed', decision: ALLOW, result: value };
-}
-
-/**
- * 平台可信分支：不经过 action-normalizer、不扩展 CapabilityKind、不登记
- * DEFAULT_TOOL_DESCRIPTORS。dataDir 本就是 closure 保护根，平台是唯一可信写者。
- */
-export async function handleMemoryToolAction(request: RuntimeActionRequest, deps: MemoryToolDeps): Promise<ActionExecutionResult> {
-  const args = request.args ?? {};
-  deps.assertOwner();
-  const settings = deps.service.getSettings();
-  if (!settings.enabled) {
-    return { requestId: request.requestId, status: 'denied', decision: DENY, error: { code: 'MEMORY_DISABLED', message: '记忆功能已关闭' } };
-  }
-  const record = async (action: string, decision: string, summary: string) => {
+export async function executeMemoryToolAction(action: SecurityAction, deps: MemoryExecutionDeps): Promise<ConnectorExecutionOutcome> {
+  const args = (action.payload ?? {}) as Record<string, unknown>;
+  const record = async (act: string, decision: string, summary: string) => {
     await deps.audit.append({
       actor: deps.actor,
-      action,
+      action: act,
       resource: 'memory',
       decision,
       ruleId: 'memory.trusted-branch',
@@ -54,11 +38,13 @@ export async function handleMemoryToolAction(request: RuntimeActionRequest, deps
       sessionId: deps.sessionId,
     }).catch(() => {});
   };
-
+  try { deps.assertOwner(); }
+  catch { return fail('denied', 'TASK_REVOKED', 'task-grant.revoked'); }
   try {
-    if (request.toolName === 'memory_remember') {
+    if (!deps.service.getSettings().enabled) return fail('denied', 'MEMORY_DISABLED', 'memory.disabled');
+    if (action.toolName === 'memory_remember') {
       const text = String(args.text ?? '').trim();
-      if (!text) throw new Error('请说明要记住的内容');
+      if (!text) return fail('failed', 'MEMORY_TOOL_FAILED', 'memory.execution-failed');
       const scope = String(args.scope ?? 'user');
       const entry = deps.service.addMemory({
         scope: scope === 'agent' ? `agent:${deps.profileId}` : scope,
@@ -71,69 +57,63 @@ export async function handleMemoryToolAction(request: RuntimeActionRequest, deps
         workspaceKind: deps.workspaceKind,
       });
       deps.assertOwner();
-      await record('memory.remember', 'allowed', `${scope}:${entry.id}`);      return result(request, { ok: true, id: entry.id, text: entry.text });
+      await record('memory.remember', 'allowed', `${scope}:${entry.id}`);
+      return { result: { ok: true, id: entry.id, text: entry.text } };
     }
-    if (request.toolName === 'memory_forget') {
-      const query = String(args.query ?? args.text ?? '').trim();
-      if (!query) throw new Error('请说明要忘记的内容');
-      const hits = deps.service.store.search(query, { limit: 5, includeHistory: true })
-        .filter((hit) => hit.kind === 'memory');
-      if (!hits.length) return result(request, { ok: false, reason: '未找到匹配的记忆' });
-      const lines = hits.map((h) => `- ${h.id} ${h.text}`);
-      const decision = await deps.propose({
-        requestId: request.requestId,
-        toolName: 'memory_forget',
-        targetSystem: 'memory',
-        summary: `删除 ${hits.length} 条记忆`,
-        preview: { kind: 'text', lines },
-        payload: { ids: hits.map((h) => h.id), sessionId: deps.sessionId },
-        risk: 'high-risk',
-        executionMode: 'caller',
-      });
-      deps.assertOwner();
-      if (!decision.approved) {
-        await record('memory.forget', 'denied', querySummary(query));
-        return result(request, { ok: false, reason: '用户未批准删除' });
-      }
-      const proposalId = decision.proposalId;
-      const proposal = typeof proposalId === 'string' && proposalId.length > 0 ? deps.proposalOf(proposalId) : undefined;
-      if (!proposal || proposal.status !== 'approved' || proposal.privacyRedacted) {
-        await record('memory.forget', 'denied', JSON.stringify({ proposalId: proposalId ?? '' }));
-        return result(request, { ok: false, reason: '审批已失效' });
-      }
-      let removed = 0;
-      for (const hit of hits) {
-        deps.assertOwner();
-        if (!deps.service.store.rowFor(hit.id)) continue;
-        deps.service.deleteMemory(hit.id, { mode: 'normal' });
-        removed += 1;
-      }
-      deps.assertOwner();
-      await record('memory.forget', 'allowed', JSON.stringify({ removed }));
-      return result(request, { ok: true, removed });
-    }
-    if (request.toolName === 'memory_search') {
-      const hits = deps.service.searchMemory(String(args.query ?? ''), {
+    if (action.toolName === 'memory_search') {
+      const query = String(args.query ?? '');
+      const hits = deps.service.searchMemory(query, {
         limit: Math.min(20, Math.max(1, Number(args.limit ?? 10))),
         includeHistory: args.includeHistory === true,
       });
       deps.assertOwner();
-      await record('memory.search', 'allowed', querySummary(String(args.query ?? '')));
-      return result(request, { ok: true, hits });
+      await record('memory.search', 'allowed', querySummary(query));
+      return { result: { ok: true, hits } };
     }
-    return {
-      requestId: request.requestId,
-      status: 'denied',
-      decision: DENY,
-      error: { code: 'UNKNOWN_MEMORY_TOOL', message: `未知记忆工具：${request.toolName}` },
-    };
+    if (action.toolName === 'memory_forget') {
+      const query = String(args.query ?? args.text ?? '').trim();
+      const boundIds = Array.isArray(args.hitIds) ? args.hitIds.map(String) : [];
+      const boundDigest = typeof args.hitDigest === 'string' ? args.hitDigest : '';
+      if (action.noopReason === 'memory-forget-empty' || boundIds.length === 0) {
+        await record('memory.forget', 'allowed', JSON.stringify({
+          removed: 0, empty: true, query: { length: query.length, sha256: sha(query) },
+        }));
+        return { result: { ok: false, reason: '未找到匹配的记忆' } };
+      }
+      const current = deps.service.store.search(query, { limit: 5, includeHistory: true })
+        .filter((hit) => hit.kind === 'memory')
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const currentIds = current.map((hit) => hit.id);
+      const currentDigest = hashPayload(current.map((hit) => ({ id: hit.id, textSha256: hashPayload(hit.text) })));
+      if (currentIds.length !== boundIds.length
+        || currentIds.some((id, index) => id !== boundIds[index])
+        || currentDigest !== boundDigest) {
+        await record('memory.forget', 'failed', JSON.stringify({
+          changed: true, query: { length: query.length, sha256: sha(query) }, currentDigest,
+        }));
+        return fail('failed', 'MEMORY_TARGETS_CHANGED', 'memory.targets-changed');
+      }
+      let removed = 0;
+      let ownerLost = false;
+      for (const hit of current) {
+        try { deps.assertOwner(); } catch { ownerLost = true; break; }
+        if (!deps.service.store.rowFor(hit.id)) continue;
+        deps.service.deleteMemory(hit.id, { mode: 'normal' });
+        removed += 1;
+      }
+      try { deps.assertOwner(); } catch { ownerLost = true; }
+      await record('memory.forget', ownerLost ? 'denied' : 'allowed', JSON.stringify({
+        removed, ...(ownerLost ? { ownerLost: true } : {}),
+      }));
+      if (ownerLost) return fail('denied', 'TASK_REVOKED', 'task-grant.revoked');
+      return { result: { ok: true, removed } };
+    }
+    return fail('denied', 'UNKNOWN_MEMORY_TOOL', 'memory.unknown-tool');
   } catch (error) {
-    await record(request.toolName, 'failed', 'memory-tool-error');
-    return {
-      requestId: request.requestId,
-      status: 'failed',
-      decision: DENY,
-      error: { code: 'MEMORY_TOOL_FAILED', message: '记忆工具执行失败' },
-    };
+    await record(action.toolName, 'failed', 'memory-tool-error');
+    if (/owner|revok|admission|no longer/i.test(error instanceof Error ? error.message : String(error))) {
+      return fail('denied', 'TASK_REVOKED', 'task-grant.revoked');
+    }
+    return fail('failed', 'MEMORY_TOOL_FAILED', 'memory.execution-failed');
   }
 }

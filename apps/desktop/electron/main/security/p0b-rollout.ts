@@ -6,6 +6,7 @@ export const P0B_UNIFIED_TOOL_NAMES = [
   'report.export',
   'document.read',
   'knowledge.fetch_document',
+  'memory_search', 'memory_remember', 'memory_forget',
 ] as const;
 export const P0B_UNIFIED_TOOLS: ReadonlySet<string> = new Set<string>(P0B_UNIFIED_TOOL_NAMES);
 export type LegacyProposalRejection = { rejected: true; error: { code: 'TOOL_ROUTE_MIGRATED' | 'TOOL_NOT_DECLARED'; message: string } };

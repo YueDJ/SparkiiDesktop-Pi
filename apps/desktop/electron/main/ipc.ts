@@ -70,7 +70,7 @@ import { buildProviderList, findReservedProviderConflict, isReservedKnowledgePro
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';
-import { ExtractionScheduler, IdleConsolidator, handleMemoryToolAction } from './memory/index.js';
+import { ExtractionScheduler, IdleConsolidator, executeMemoryToolAction } from './memory/index.js';
 import { buildAttachmentPrompt, stageAttachments } from './attachments.js';
 import { resizeImageForAttachment } from './image-resize.js';
 import { writePiModelsConfig } from './pi-model-config.js';
@@ -164,6 +164,7 @@ import { preparePendingFigures, type PendingChapter } from '../../shared/figures
 import type { FigureKind } from '../../shared/figure-size.js';
 import { figureBaseNameOf, figureKindOf } from '../../shared/manuscript/figure-kind.js';
 import { createRuntimeActionRouter, type ApprovalResolution } from './security/runtime-action-router.js';
+import { createMemoryActionGateway } from './security/memory-action-gateway.js';
 import { recordToolAuditEvent } from './security/tool-audit.js';
 import { authorizeDocumentReadPaths } from './security/document-access.js';
 import { buildApprovalPreview, buildOldFileSummaryLines } from './security/approval-preview.js';
@@ -610,6 +611,33 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     ...rt.agentOf(profileId).tools.map((tool) => tool.toLowerCase()),
     ...(memoryToolsEnabledFor(profileId) ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
   ]);
+  const memoryCallbacksForGateway = () => ({
+    resolveMemoryForgetTargets: (query: string) => rt.memory
+      ? rt.memory.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory')
+      : [],
+    redactMemoryPreview: (text: string) => (typeof rt.audit.redactText === 'function' ? rt.audit.redactText(text) : text),
+    containsValue: (value: unknown) => (typeof rt.audit.containsValue === 'function' ? rt.audit.containsValue(value) : false),
+    recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
+      try {
+        rt.errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() });
+      } catch { /* best effort */ }
+    },
+  });
+  let memoryGateway: ReturnType<typeof createMemoryActionGateway> | undefined;
+  const resolveMemoryGateway = () => {
+    if (!memoryGateway) {
+      memoryGateway = createMemoryActionGateway({
+        memoryEnabledFor,
+        profilePolicyOf: (id) => rt.security?.profilePolicies.get(id) ?? { requireApproval: [], timeoutMs: 300_000 },
+        profileOf: (id) => ({ tools: rt.agentOf(id).tools }),
+        memory: rt.memory!, audit: rt.audit as any, broker, subject: rt.subject,
+        ...memoryCallbacksForGateway(),
+        ownerAssert: () => { throw new Error('owner assert must be provided per request'); },
+        getProposal: (id) => rt.gate.get(id),
+      });
+    }
+    return memoryGateway;
+  };
   const executionStatePort: ConnectorExecutionStatePort = {
     assertExecutable: (p) => rt.gate.isApprovedExecutable(p),
     completeExecution: (p) => rt.gate.completeApprovedExecution(p),
@@ -862,7 +890,14 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
             : connectorActionExecutor.executeConnectorAction(action, grant, auth, exportAudit, { assertOwner: context.assertOwner, hints: context.executionHints });
         }
         if (action.capability === 'memory.read' || action.capability === 'memory.write') {
-          throw new Error('memory executor unavailable');
+          if (!context) return { failure: { decision: 'failed', code: 'OWNER_UNAVAILABLE', message: 'execute context missing', ruleId: 'action.execution-failed', audited: false } };
+          if (!rt.memory) return { failure: { decision: 'denied', code: 'MEMORY_DISABLED', message: 'memory unavailable', ruleId: 'memory.disabled', audited: false } };
+          const rec = rt.chatSessions.get(action.sessionId);
+          return executeMemoryToolAction(action, {
+            service: rt.memory, audit: rt.audit, actor: rt.subject.userId, sessionId: action.sessionId,
+            profileId: action.profileId, workspacePath: rec?.workspacePath,
+            workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto', assertOwner: context.assertOwner,
+          });
         }
         throw new Error(`execution backend unavailable for ${action.capability}`);
       },
@@ -1004,23 +1039,13 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         }
         assertTaskOwner(sessionId, owner, 'action');
       };
-      // 平台可信分支：记忆工具不进 action-normalizer、不依赖 rt.security（非 win32 也可用）。
-      if (rt.memory && typeof request.toolName === 'string' && request.toolName.startsWith('memory_')) {
-        const rec = rt.chatSessions.get(sessionId);
-        return handleMemoryToolAction(request, {
-          service: rt.memory,
-          audit: rt.audit,
-          actor: rt.subject.userId,
-          sessionId,
-          profileId: rec?.profileId ?? '',
-          workspacePath: rec?.workspacePath ?? undefined,
-          workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto',
-          propose: (proposal) => broker.route({ ...proposal, auditMode: 'engine-action' }, { sessionId, profileId: rec?.profileId ?? '', taskId, admission }, assertOwner),
-          proposalOf: (proposalId) => rt.gate.get(proposalId),
-          assertOwner,
-        });
-      }
       if (!actionRouter) {
+        if (rt.memory && typeof request.toolName === 'string' && request.toolName.startsWith('memory_')) {
+          const rec = rt.chatSessions.get(sessionId);
+          return resolveMemoryGateway().route(request, {
+            sessionId, profileId: rec?.profileId ?? '', ownerAssert: assertOwner,
+          });
+        }
         return {
           requestId: request.requestId,
           status: 'denied' as const,

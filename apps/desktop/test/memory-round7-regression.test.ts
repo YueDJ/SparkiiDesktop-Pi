@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AuditStore } from '@sparkii/approval';
+import { AuditStore, hashPayload } from '@sparkii/approval';
 import { ApprovalGate, type Proposal } from '@sparkii/approval';
 import { Rbac } from '@sparkii/identity';
 import { ChatSessionStore } from '../electron/main/chat-session-store.js';
 import { ErrorStore } from '../electron/main/error-store.js';
 import { Logger } from '../electron/main/logger.js';
-import { handleMemoryToolAction } from '../electron/main/memory/tools.js';
+import { executeMemoryToolAction } from '../electron/main/memory/tools.js';
+import { createMemoryActionGateway } from '../electron/main/security/memory-action-gateway.js';
 import { MemoryService } from '../electron/main/memory/service.js';
 import { memoryDbPath, projectMemoryFile, projectRegistryFile, removeProjectRef, userMemoryFile, episodesFile, workspacePathKey } from '../electron/main/memory/settings.js';
 import { parseMemoryFile, parseProjectMemoryFile } from '../electron/main/memory/store.js';
@@ -171,18 +172,18 @@ describe('R7 memory regressions', () => {
       proposals.push(retained);
     }
     await audit.append({ actor: 'other-actor', action: 'cross.session', resource: 'memory', payloadSummary: `${queryText} ${proposedText}`, sessionId: 'other-session' });
-    const toolResult = await handleMemoryToolAction({
-      requestId: 'forget-request', toolName: 'memory_forget', args: { query: queryText },
-    }, {
+    const hits = service.store.search(queryText, { limit: 5, includeHistory: true })
+      .filter((hit) => hit.kind === 'memory')
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const hitDigest = hashPayload(hits.map((hit) => ({ id: hit.id, textSha256: hashPayload(hit.text) })));
+    const toolResult = await executeMemoryToolAction({
+      toolName: 'memory_forget',
+      payload: { query: queryText, hitIds: hits.map((hit) => hit.id), hitDigest },
+    } as any, {
       service, audit, actor: 'agent', sessionId: 'private-session', profileId: 'general',
-      propose: async (request) => {
-        const proposal = await gate.submit(request, { profileId: 'general', sessionId: 'private-session', actor: 'agent' });
-        return { approved: false, proposalId: proposal.id, status: proposal.status };
-      },
-      proposalOf: (id) => gate.get(id),
       assertOwner: () => {},
     });
-    expect(toolResult.status).toBe('executed');
+    expect(toolResult).toMatchObject({ result: { ok: true, removed: hits.length } });
 
     service.privacyDeleteBySession('private-session');
 
@@ -457,26 +458,39 @@ describe('R7 memory regressions', () => {
     let proposalId = '';
     const invalidated: string[] = [];
     gate.onProposalInvalidated((proposal) => invalidated.push(proposal.id));
-    const out = await handleMemoryToolAction({
-      requestId: 'caller-forget', toolName: 'memory_forget', args: { query: secret },
-    }, {
-      service, audit, actor: 'agent', sessionId: 'caller-session', profileId: 'general',
-      propose: async (request) => {
-        const proposal = await gate.submit(request, { profileId: 'general', sessionId: 'caller-session', actor: 'agent' });
-        proposalId = proposal.id;
-        await gate.decide(proposal.id, { userId: 'admin', roles: ['admin'] }, true);
-        gate.redactTexts([secret]);
-        return { approved: true, proposalId: proposal.id, status: 'approved' };
+    const gateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true,
+      profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 60_000 }),
+      profileOf: () => ({ tools: ['memory_forget'] }),
+      memory: service,
+      audit,
+      broker: {
+        request: async (req, meta) => {
+          const proposal = await gate.submit(req as any, { profileId: meta.profileId, sessionId: meta.sessionId, actor: 'agent', taskId: meta.proposalTaskId });
+          proposalId = proposal.id;
+          await gate.decide(proposal.id, { userId: 'admin', roles: ['admin'] }, true);
+          gate.redactTexts([secret]);
+          return { approved: true, status: 'approved', proposalId: proposal.id };
+        },
       },
-      proposalOf: (id) => gate.get(id),
-      assertOwner: () => {},
+      subject: { userId: 'agent' },
+      resolveMemoryForgetTargets: (query) => service.store.search(query, { limit: 5, includeHistory: true }).filter((hit) => hit.kind === 'memory'),
+      redactMemoryPreview: (text) => audit.redactText(text),
+      containsValue: (value) => audit.containsValue(value),
+      recordPreviewDrop: () => {},
+      ownerAssert: () => {},
+      getProposal: (id) => gate.get(id),
     });
+    const out = await gateway.route(
+      { requestId: 'caller-forget', toolName: 'memory_forget', args: { query: secret } },
+      { sessionId: 'caller-session', profileId: 'general', ownerAssert: () => {} },
+    );
 
-    expect(out.result).toMatchObject({ ok: false });
+    expect(out.status).toBe('denied');
     expect(service.store.rowFor(target.id)).toBeTruthy();
     expect(gate.get(proposalId)?.privacyRedacted).toBe(true);
     expect(invalidated).toEqual([proposalId]);
-    expect((await audit.query({ action: 'memory.forget' })).map((event) => event.decision)).toContain('denied');
+    expect((await audit.query({ action: 'action.denied' })).map((event) => event.decision)).toContain('denied');
   });
 
   it('R7 production privacy retry succeeds in the same process after truth rows are gone', async () => {
@@ -533,17 +547,11 @@ describe('R7 memory regressions', () => {
   it('R7-P1-1 future memory-tool audit summaries contain no raw query or memory body', async () => {
     const secret = 'RAW_QUERY_MUST_NOT_BE_AUDITED_51C8';
     service.addMemory({ scope: 'user', text: secret, sessionId: 'private-session' });
-    await handleMemoryToolAction({ requestId: 'search-request', toolName: 'memory_search', args: { query: secret } }, {
-      service, audit, actor: 'agent', sessionId: 'private-session', profileId: 'general',
-      propose: async () => { throw new Error('not used'); },
-      proposalOf: () => undefined,
-      assertOwner: () => {},
+    await executeMemoryToolAction({ toolName: 'memory_search', payload: { query: secret } } as any, {
+      service, audit, actor: 'agent', sessionId: 'private-session', profileId: 'general', assertOwner: () => {},
     });
-    await handleMemoryToolAction({ requestId: 'forget-request', toolName: 'memory_forget', args: { query: secret } }, {
-      service, audit, actor: 'agent', sessionId: 'private-session', profileId: 'general',
-      propose: async () => ({ approved: false, proposalId: 'denied', status: 'denied' }),
-      proposalOf: () => undefined,
-      assertOwner: () => {},
+    await executeMemoryToolAction({ toolName: 'memory_forget', payload: { query: secret, hitIds: [], hitDigest: '' } } as any, {
+      service, audit, actor: 'agent', sessionId: 'private-session', profileId: 'general', assertOwner: () => {},
     });
     const summaries = (await audit.query({ action: 'memory.search' })).map((event) => event.payloadSummary);
     expect(summaries).toHaveLength(1);
