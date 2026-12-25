@@ -8,13 +8,18 @@ import {
   ApprovalGate,
   CapabilityGateway,
   TaskGrantRegistry,
+  createProposal,
+  evaluatePolicy,
+  hashPayload,
   type Proposal,
+  type SecurityAction,
   type TaskGrant,
 } from '@sparkii/approval';
 import { Rbac } from '@sparkii/identity';
 import {
   createActionNormalizer,
   DEFAULT_TOOL_DESCRIPTORS,
+  externalToolDescriptors,
   mergeToolDescriptors,
   PLATFORM_CONNECTOR_DESCRIPTORS,
   PLATFORM_MEMORY_DESCRIPTORS,
@@ -25,12 +30,16 @@ import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
 import { createRuntimeActionRouter } from '../electron/main/security/runtime-action-router.js';
 import {
+  buildBusinessAction,
   createConnectorActionExecutor,
   mapConnectorExportOutcome,
   toMainAdmissionToken,
 } from '../electron/main/security/connector-action-executor.js';
+import { runTool } from '../electron/main/workflow.js';
+import { makeP0bHarness } from './helpers/p0b-acceptance-harness.js';
 import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import { buildOldFileSummaryLines } from '../electron/main/security/approval-preview.js';
+import { TENDER_RADAR_TOOL_DECLARATIONS } from '../../../packages/connectors/src/tender-radar/tools.js';
 
 const bidWritingAgentDir = join(__dirname, '..', 'agents', 'bid-writing');
 const pathKey = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -385,5 +394,192 @@ describe('P0b-A1 engine report.export real end-to-end router/gate/audit/export c
     expect(rows.some((r) => r.action === 'action.denied' && r.ruleId === 'workspace.input-readonly')).toBe(true);
     expect(rows.filter((r) => r.action === 'action.denied')).toHaveLength(2);
     h.audit.close();
+  });
+});
+
+
+describe('P0b total acceptance A2-A13', () => {
+  it('P0b-A2 model tools have no propose bypass', () => {
+    const pi = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'agent-host', 'src', 'pi-runtime-tools.ts'), 'utf8');
+    const registry = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'agent-host', 'src', 'tool-registry.ts'), 'utf8');
+    const sdk = readFileSync(join(__dirname, '..', '..', '..', 'packages', 'agent-host', 'src', 'pi-sdk-runtime.ts'), 'utf8');
+    expect(pi).not.toContain('opts.propose');
+    expect(pi).not.toContain('connectorRead');
+    expect(registry).not.toContain('propose:');
+    expect(sdk).not.toContain('proposeFromTool');
+    expect(sdk).not.toContain('connectorReadFromTool');
+  });
+
+  it('P0b-A3 profile requireApproval and approval yaml', async () => {
+    const h = await makeP0bHarness({ toolName: 'read', profileId: 'bid-writing' });
+    const action = await h.normalizer.normalize({ requestId: 'r-a3', toolName: 'read', args: { path: join(h.dir, 'a.txt') } }, h.grant);
+    expect(evaluatePolicy({ action, grant: h.grant, profilePolicy: { requireApproval: ['read'], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'ask', ruleId: 'profile.require-approval', memoryEligible: null });
+    const profile = await loadProfile(bidWritingAgentDir, { allowUnsigned: true });
+    expect(Array.isArray(profile.security.approval.requireApproval)).toBe(true);
+    expect(profile.security.approval.timeoutMs).toBeGreaterThan(0);
+    expect(profile.security.roles.find((role) => role.name === 'admin')?.canApprove).toEqual(expect.arrayContaining(['write', 'high-risk']));
+    expect(readFileSync(join(bidWritingAgentDir, 'security', 'approval.yaml'), 'utf8')).toContain('requireApproval:');
+    h.audit.close();
+  });
+
+  it('P0b-A4 tender/document/knowledge policy assertions; P0b-A10 document/knowledge metadata without body', async () => {
+    const h = await makeP0bHarness({ toolName: 'knowledge.fetch_document', profileId: 'knowledge-qa' });
+    const action = await h.normalizer.normalize({ requestId: 'req-k', toolName: 'knowledge.fetch_document', args: { datasetId: 'ds', documentId: 'd1', fileName: 'a.pdf' } }, h.grant);
+    expect(evaluatePolicy({ action, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    const knowledgeSearch = await h.normalizer.normalize({ requestId: 'req-ks', toolName: 'knowledge.search', args: { query: 'q' } }, h.grant);
+    expect(evaluatePolicy({ action: knowledgeSearch, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    const doc = await h.normalizer.normalize({ requestId: 'req-d', toolName: 'document.read', args: { documents: [join(h.dir, 'a.pdf')] } }, h.grant);
+    expect(evaluatePolicy({ action: doc, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
+    const tenderNormalizer = createActionNormalizer({
+      descriptors: mergeToolDescriptors(DEFAULT_TOOL_DESCRIPTORS, PLATFORM_CONNECTOR_DESCRIPTORS, PLATFORM_MEMORY_DESCRIPTORS, externalToolDescriptors(TENDER_RADAR_TOOL_DECLARATIONS)),
+      protectedRoots: [], probe: h.probe, trustedDirs: () => [],
+      resolveMemoryForgetTargets: () => [], redactMemoryPreview: (line: string) => line,
+      containsValue: () => false, recordPreviewDrop: () => {},
+    });
+    const tender = await tenderNormalizer.normalize({ requestId: 'req-t', toolName: 'tender.search', args: { keyword: 'x' } }, { ...h.grant, agentId: 'tender-radar', profileId: 'tender-radar' });
+    expect(evaluatePolicy({ action: tender, grant: { ...h.grant, agentId: 'tender-radar', profileId: 'tender-radar' }, profilePolicy: { requireApproval: [], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'allow', ruleId: 'platform.connector-read' });
+    const external = (await import('@sparkii/agent-host')).actionResultToToolResult;
+    const stripped = external({ requestId: 'r-tool', status: 'executed', decision: { decision: 'allow', ruleId: 'x', reason: 'ok' }, result: { ok: true, data: { text: 'secret body' }, images: [{ data: 'BASE64' }] } }, { supportsImages: false });
+    expect(JSON.stringify(stripped)).not.toContain('BASE64');
+    h.audit.close();
+  });
+
+  it('P0b-A5 workflow tool steps and broker.route whitelist', async () => {
+    const root = join(__dirname, '..', '..', '..');
+    const count = (src: string, needle: string) => src.split('\n').filter((l) => l.includes(needle) && !l.trimStart().startsWith('//')).length;
+    const ipc = readFileSync(join(root, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const workflow = readFileSync(join(root, 'apps/desktop/electron/main/workflow.ts'), 'utf8');
+    const proposeContext = readFileSync(join(root, 'apps/desktop/electron/main/contract-review/propose-context.ts'), 'utf8');
+    expect(count(ipc, 'broker.route(') + count(workflow, 'broker.route(') + count(proposeContext, 'broker.route(')).toBe(3);
+    expect(count(workflow, 'broker.route(')).toBe(1);
+    const routeAction = vi.fn(async (req: any) => ({ requestId: req.requestId, status: 'executed' as const, decision: { decision: 'allow' as const, ruleId: 'platform.connector-read', reason: 'ok' }, result: { ok: true } }));
+    const out = await runTool({} as any, {} as any, 'knowledge.search', { query: 'x' }, 's1', 'general', undefined, { taskId: 't1' }, { routeAction }, new Set(['knowledge.search']));
+    expect(out).toMatchObject({ ok: true });
+    expect(routeAction).toHaveBeenCalledTimes(1);
+    const missingHook = await runTool({} as any, {} as any, 'knowledge.search', { query: 'x' }, 's1', 'general', undefined, { taskId: 't1' }, undefined, new Set(['knowledge.search']));
+    expect(missingHook).toMatchObject({ ok: false, error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED' } });
+    expect(routeAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('P0b-A6 decideApproval never issues lease or executes', () => {
+    const ipcSrc = readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const start = ipcSrc.indexOf("ipcMain.handle('sparkii:decideApproval'");
+    const end = ipcSrc.indexOf('// 审计查询', start);
+    const handler = ipcSrc.slice(start, end);
+    expect(handler).not.toContain('showSaveDialog');
+    expect(handler).not.toContain('updateApprovedPayload');
+    expect(handler).not.toContain('capabilityGateway.issue');
+    expect(handler).not.toContain('capabilityGateway.execute');
+    expect(handler).not.toContain('rt.executor.execute');
+    expect(handler).not.toContain('verifyContractExportWorkspaceTarget');
+    expect(handler).toContain('rt.gate.decide');
+    expect(handler).toContain('broker.decide');
+  });
+
+  it('P0b-A7 business requestExportReport full executor; P0b-A8 business-proposal audit matrix zero action.*', async () => {
+    const h = await makeP0bHarness({ toolName: 'report.export', args: { title: '合同', format: 'docx' } });
+    const out = join(h.dir, 'contract.docx');
+    const actionPayload = { title: '合同', format: 'docx' };
+    const action = await h.normalizer.normalize({ requestId: 'req-biz', toolName: 'report.export', args: actionPayload }, h.grant);
+    const p1raw = createProposal({ requestId: 'random-uuid', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《合同》', payload: actionPayload, risk: 'write' as any, executionMode: 'proposal', auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, presentation: { summary: '导出《合同》', details: ['章节'] } } as any, { profileId: h.profileId, sessionId: 's1', taskId: 't1' });
+    const submitted = await h.gate.submit({ requestId: p1raw.requestId, toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出《合同》', payload: actionPayload, risk: 'write', executionMode: 'proposal', auditMode: 'business-proposal', capability: 'connector.invoke', resourceKind: 'connector', memoryEligible: null, presentation: { summary: '导出《合同》', details: ['章节'] } } as any, { profileId: h.profileId, sessionId: 's1', actor: 'u1', taskId: 't1' });
+    const approved = await h.gate.decide(submitted.id, { userId: 'u1', roles: ['admin'] } as any, true);
+    const businessAction = buildBusinessAction(approved, h.grant);
+    const audit = createConnectorExportAudit({ audit: h.audit, actor: () => 'u1', containsValue: (v) => h.audit.containsValue(v) });
+    const state = { assertExecutable: (p: Proposal) => h.gate.isApprovedExecutable(p), completeExecution: (p: Proposal) => h.gate.completeApprovedExecution(p), failExecution: (p: Proposal, r: string) => h.gate.failApprovedExecution(p, r) };
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true, pathProbe: h.probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: h.dir, capabilityGateway: { issue: () => ({ id: 'lease' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {} as any, document: {} as any, knowledge: {} as any } as any);
+    const bind = createExportBindSavePath({ auditMode: 'business-proposal', resolvePath: async () => out, authorizeTarget: async (t) => ({ kind: 'path', value: t, scope: 'workspace' }), pathProbe: h.probe, buildOldFileSummaryLines: async () => [], broker: {} as any, gate: h.gate, audit, isCurrentAdmission: () => true });
+    const result = await executor.executeApprovedExport({ proposal: approved, action: businessAction, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'business-proposal', audit, state, assertOwner: () => {}, bindSavePath: bind });
+    expect(result.ok).toBe(true);
+    expect(existsSync(out)).toBe(true);
+    const rows = await h.audit.query({});
+    expect(rows.some((r) => String(r.action).startsWith('action.'))).toBe(false);
+    expect(rows.some((r) => r.action === 'proposal.executed')).toBe(true);
+    h.audit.close();
+  });
+
+  it('P0b-A9 undeclared tools are denied before normalization and execution', async () => {
+    const audits: any[] = [];
+    const normalize = vi.fn();
+    const h = await makeP0bHarness({ toolName: 'tender.status', args: {} });
+    const router = createRuntimeActionRouter({
+      lifecycle: { assertActive: () => h.grant, assertCurrentAdmission: () => {} } as any,
+      normalizer: { normalize, authorizeRead: normalize, authorizeTarget: normalize } as any,
+      profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 60000 }), platformReady: () => true,
+      approvalMemory: { allowsShell: () => false, allowsTool: () => false } as any, revalidate: async () => true,
+      validateApproval: (a: any) => a, audit: { append: async (e: any) => { audits.push(e); } } as any,
+      requestApproval: async () => ({ choice: 'once', proposalId: 'p1' }), execute: async () => ({ result: {} }),
+      declaredToolsOf: () => new Set(['read', 'document.read', 'knowledge.search', 'report.export']),
+    } as any);
+    const res = await router.route({ requestId: 'r1', toolName: 'tender.status', args: {} }, 's1');
+    expect(res).toMatchObject({ status: 'denied', error: { code: 'TOOL_NOT_DECLARED' } });
+    expect(normalize).not.toHaveBeenCalled();
+    expect(audits).toHaveLength(1);
+    h.audit.close();
+  });
+
+  it('P0b-A11 memory unified both platforms; P0b-A12 authorization/CAS/target/owner fail closed', async () => {
+    const h = await makeP0bHarness({ toolName: 'memory_search', profileId: 'knowledge-qa', args: { query: 'q' } });
+    const memAction = await h.normalizer.normalize({ requestId: 'req-mem', toolName: 'memory_search', args: { query: 'q' } }, h.grant);
+    expect(evaluatePolicy({ action: memAction, grant: h.grant, profilePolicy: { requireApproval: [], timeoutMs: 300_000 }, platformReady: true }))
+      .toMatchObject({ decision: 'allow', ruleId: 'platform.trusted-memory' });
+    const gatewaySrc = readFileSync(join(__dirname, '..', 'electron', 'main', 'security', 'memory-action-gateway.ts'), 'utf8');
+    expect(gatewaySrc).not.toMatch(/\brt\./);
+    const dir = mkdtempSync(join(tmpdir(), 'p0b-a12-e2e-'));
+    const out = join(dir, 'out.docx');
+    writeFileSync(out, 'ORIGINAL');
+    const audit = { containsValue: () => false, engineAction: vi.fn(async () => {}), businessProvenance: vi.fn(async () => {}), engineProvenance: vi.fn(async () => {}) };
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'p1', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'p1', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: { inspect: async () => ({ canonicalPath: out, isReparsePoint: false, linkCount: 1 }) } as any, authorizeTarget: async (t: string) => ({ kind: 'path', value: `${t}.changed`, scope: 'workspace' }), buildOldFileSummaryLines: async () => [], dataDir: dir, capabilityGateway: { issue: () => ({ id: 'l' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {} as any, document: {} as any, knowledge: {} as any } as any);
+    const res = await executor.executeApprovedExport({ proposal: P1, action, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'engine-action', audit, state: { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 } as any, assertOwner: () => {}, bindSavePath: async () => ({ ok: true, canonicalPath: out, approvedAction: action, canonicalProposal: P1, authorization: { approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash } }) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'TARGET_CHANGED' } });
+    expect(readFileSync(out, 'utf8')).toBe('ORIGINAL');
+    h.audit.close();
+  });
+
+  it('P0b-A12 rejects mismatched authorization and owner revocation on real disk without writing', async () => {
+    const h = await makeP0bHarness({ toolName: 'report.export', args: { title: 'T', format: 'docx' } });
+    const out = join(h.dir, 'auth-out.docx');
+    writeFileSync(out, 'ORIGINAL');
+    const audit = createConnectorExportAudit({ audit: h.audit, actor: () => 'u1', containsValue: (v) => h.audit.containsValue(v) });
+    const P1 = { id: 'p1', requestId: 'a0', profileId: 'bid-writing', sessionId: 's1', taskId: 't1', toolName: 'report.export', targetSystem: 'platform:connector.invoke', summary: '导出', payload: { title: 'T', format: 'docx' }, payloadHash: hashPayload({ title: 'T', format: 'docx' }), risk: 'write', executionMode: 'caller', auditMode: 'engine-action', status: 'approved', createdAt: 1 } as Proposal;
+    const action = { id: 'a0', subjectId: 'u1', taskId: 't1', sessionId: 's1', agentId: 'a1', profileId: 'bid-writing', toolName: 'report.export', capability: 'connector.invoke', approvalClass: 'human_required', resources: [{ kind: 'connector', value: 'report.export', scope: 'external' }], payload: P1.payload, payloadHash: P1.payloadHash, risk: 'write', reason: '导出', externalEffect: 'connector' } as SecurityAction;
+    const executor = createConnectorActionExecutor({ broker: {} as any, gate: {} as any, audit, isCurrentAdmission: () => true, pathProbe: h.probe, buildOldFileSummaryLines: async () => [], authorizeTarget: async (t: string) => ({ kind: 'path', value: t, scope: 'workspace' }), dataDir: h.dir, capabilityGateway: { issue: () => ({ id: 'l' }), execute: async (_a: any, _l: any, _g: any, fn: any) => ({ result: await fn() }) } as any, resolveExportPath: async () => out, external: {} as any, document: {} as any, knowledge: {} as any } as any);
+    const baseState = { assertExecutable: () => true, completeExecution: async () => P1, failExecution: async () => P1 };
+    const bound = (authorization: any) => ({ ok: true as const, canonicalPath: out, approvedAction: action, canonicalProposal: P1, authorization });
+    const badAuth = await executor.executeApprovedExport({ proposal: P1, action, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'engine-action', audit, state: baseState as any, assertOwner: () => {}, bindSavePath: async () => bound({ approvedHighRisk: false, actionId: action.id, approvedPayloadHash: 'tampered' }) });
+    expect(badAuth).toMatchObject({ ok: false, error: { code: 'AUTHORIZATION_INVALID' } });
+    const revoked = await executor.executeApprovedExport({ proposal: P1, action, grant: h.grant, admission: toMainAdmissionToken({ sessionId: 's1', generation: 1 }), auditMode: 'engine-action', audit, state: baseState as any, assertOwner: () => { throw new Error('runtime origin owner inactive'); }, bindSavePath: async () => bound({ approvedHighRisk: false, actionId: action.id, approvedPayloadHash: P1.payloadHash }) });
+    expect(revoked).toMatchObject({ ok: false, error: { code: 'TASK_REVOKED' }, kind: 'task-revoked' });
+    expect(readFileSync(out, 'utf8')).toBe('ORIGINAL');
+    h.audit.close();
+  });
+
+  it('P0b-A13 legacy propose and connectorRead tool routing are removed', () => {
+    const root = join(__dirname, '..', '..', '..');
+    const files = [
+      'packages/agent-host/src/pi-runtime-tools.ts',
+      'packages/agent-host/src/pi-sdk-runtime.ts',
+      'packages/agent-host/src/tool-registry.ts',
+      'apps/desktop/electron/main/ipc.ts',
+      'apps/desktop/electron/main/workflow.ts',
+    ];
+    for (const f of files) {
+      const src = readFileSync(join(root, f), 'utf8');
+      expect(src, f).not.toContain('opts.propose');
+      expect(src, f).not.toContain('connectorReadFromTool');
+    }
+    const ipc = readFileSync(join(root, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    expect(ipc).not.toContain('bindProposalRequests');
+    expect(ipc).not.toContain('P0B_UNIFIED_TOOLS');
+    const workflow = readFileSync(join(root, 'apps/desktop/electron/main/workflow.ts'), 'utf8');
+    expect(workflow).not.toMatch(/\bonProposal\(/);
+    expect(existsSync(join(root, 'apps/desktop/electron/main/security/p0b-rollout.ts'))).toBe(false);
   });
 });

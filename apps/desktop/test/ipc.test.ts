@@ -11117,7 +11117,7 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     h.audit.close();
   });
 
-  it('sparkii:requestExportReport real business export strips renderer path, writes disk, appends journal, keeps task and writes zero action.*', async () => {
+  it('P0b-A7 ipcMain sparkii:requestExportReport real business export strips renderer path, writes disk, appends journal, keeps task and writes zero action.*', async () => {
     const h = await p0bProductionRuntime();
     const out = join(h.workspace, 'business.docx');
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: out } as any);
