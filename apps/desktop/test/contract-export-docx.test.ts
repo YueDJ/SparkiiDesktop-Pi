@@ -45,7 +45,7 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(text).toContain('采购合同.docx');
     expect(text).toContain('采购合同');
     expect(text).toContain('企业配置 v3');
-    expect(text).toContain('seed-2026.12');
+    expect(text).not.toContain('seed-2026.12');
     expect(text).toContain('企业审查清单');
     expect(text).toContain('采购');
     expect(text).toContain('合同编号');
@@ -54,9 +54,9 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(text).toContain('发现总数');
     expect(text).toContain('发现总数5');
     // 四数分开：必改 / 建议争取 / 需确认 / 需法务（B9：low+priority 不进需法务）
-    expect(text).toContain('必改（high）');
-    expect(text).toContain('建议争取（medium）');
-    expect(text).toContain('需确认（low）');
+    expect(text).toContain('必改');
+    expect(text).toContain('建议争取');
+    expect(text).toContain('需确认');
     expect(text).toContain('需法务确认');
     expect(text).toContain('生成时 1 项；复核后 1 项');
     // 模板 evaluated 结论
@@ -69,8 +69,13 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(text).toContain('付款金额大小写一致');
     expect(text).toContain('大小写金额不一致');
     expect(text).toContain('《中华人民共和国民法典》第五百七十七条（v2026.12）');
-    expect(text).toContain('civil-577');
-    expect(text).toContain('a'.repeat(64));
+    // 内部字段（entryId/checksum/seedVersion/reviewPointId/rule:）不得进入 Word 正文
+    expect(text).not.toContain('civil-577');
+    expect(text).not.toContain('a'.repeat(64));
+    expect(text).not.toContain('checksum');
+    expect(text).not.toContain('entryId');
+    expect(text).not.toContain('rule:');
+    expect(text).not.toMatch(/[0-9a-f]{64}/);
     expect(text).toContain('未在法规库找到对应依据');
     expect(text).toContain('公司采购管理办法.pdf');
     expect(text).toContain('账期原则上不超过30日');
@@ -90,12 +95,15 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(ignoredSection).toContain('争议由乙方所在地法院管辖');
     const beforeIgnored = text.slice(0, text.indexOf('六、已忽略项'));
     expect(beforeIgnored).not.toContain('争议管辖地点');
-    // 法规依据附录
+    // 法规依据附录（人类可读：法规名+条号+版本+片段）
     const appendix = text.slice(text.indexOf('七、法规依据附录'));
-    expect(appendix).toContain('civil-577');
     expect(appendix).toContain('《中华人民共和国民法典》第五百七十七条（v2026.12）');
-    expect(appendix).toContain('a'.repeat(64));
-    expect(appendix).toContain('civil-584');
+    expect(appendix).toContain('《中华人民共和国民法典》第五百八十四条（v2026.12）');
+    expect(appendix).toContain('片段：');
+    expect(appendix).not.toContain('civil-577');
+    expect(appendix).not.toContain('civil-584');
+    expect(appendix).not.toContain('checksum');
+    expect(appendix).not.toContain('a'.repeat(64));
     // 无裸 JSON / base64
     expect(text).not.toMatch(/\{"/);
     expect(text).not.toContain('"content"');
@@ -505,7 +513,11 @@ describe('contract export docx — revised（真实修订+批注）与 clean（�
     const visible = visibleText(xml);
     for (const word of NO_PASS_WORDS) expect(visible).not.toContain(word);
     expect(visible).not.toContain('采购合同标准模板');
-    expect(built.warnings).toEqual([]);
+    // 有 pending 需法务确认项时给出人话提示，且内部标识不进正文
+    expect(built.warnings.some((w) => w.includes('需法务确认'))).toBe(true);
+    for (const bad of ['rule:', 'checksum', 'entryId', 'civil-584', 'e'.repeat(64)]) {
+      expect(visible).not.toContain(bad);
+    }
   });
 
   it('clean has no revisions/comments, body equals revised accepted-all text, table rows/cells rebuilt', async () => {

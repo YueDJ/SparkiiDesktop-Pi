@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type {
   ApprovalGate, Proposal, ProposalSubmission, SecurityAction, TaskGrant, ExecutionAuthorization,
   WorkspacePathProbe, ConnectorExportRequest, ConnectorExportResult, ConnectorExportAudit,
@@ -424,6 +426,9 @@ export function createConnectorActionExecutor(deps: {
           backupPath = backup?.backupPath;
         } catch { throw new AtomicWriteError('BACKUP_FAILED', 'backup failed'); }
         const buffer = await renderReportOutput((approvedAction.payload ?? {}) as Record<string, unknown>);
+        // 首次导出到新工作区时固定导出目录（output/contract-review）可能尚不存在；
+        // 已验证目标在受信工作区内，写入前创建父目录，避免原子写 ENOENT 被映射成 IO_FAILED。
+        await mkdir(dirname(canonicalPath), { recursive: true });
         await atomicWriteBytes(canonicalPath, buffer);
         return { path: canonicalPath, backupPath };
       });

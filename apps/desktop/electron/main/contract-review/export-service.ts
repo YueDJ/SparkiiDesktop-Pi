@@ -44,6 +44,7 @@ import {
 import { summarizeDecisions } from '../../../shared/contract-review/decisions.js';
 import { assertSafeContractUserKey, contractUserDir } from './config-cache.js';
 import type { WorkspaceFileFence } from '../security/workspace-file-service.js';
+import { writeDocumentStructure } from './review-store.js';
 import { buildContractExportDocx } from './export-docx.js';
 
 export const REVIEW_ID_RE = /^rv_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -284,21 +285,109 @@ async function defaultLoadReview(
   };
 }
 
+interface LoadedStructure {
+  structure: DocumentStructure;
+  source: 'stored' | 'rebuilt';
+}
+
+function normalizeStructure(raw: unknown, label: string): DocumentStructure {
+  if (
+    !isRecord(raw)
+    || !Array.isArray(raw.blocks)
+    || typeof raw.text !== 'string'
+  ) {
+    throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+  }
+  const parserVersion = typeof raw.parserVersion === 'string' && raw.parserVersion.trim()
+    ? raw.parserVersion
+    : 'unknown';
+  return { ...(raw as unknown as DocumentStructure), parserVersion };
+}
+
+function assertStructureMatchesMeta(
+  structure: DocumentStructure,
+  meta: ContractReviewMeta,
+  storedTextSha?: string,
+): void {
+  const actual = sha256Hex(structure.text);
+  if (storedTextSha && storedTextSha !== actual) {
+    throw new ExportFailure('STRUCTURE_INVALID', '合同结构记录校验失败，请重新审核后再导出', false);
+  }
+  const expected = typeof meta?.document?.sha256 === 'string' ? meta.document.sha256.trim() : '';
+  if (expected && expected !== actual) {
+    throw new ExportFailure('STRUCTURE_MISMATCH', '合同结构记录与审核时的原文不一致，请重新审核后再导出', false);
+  }
+}
+
+function assertStructureHasContractBody(structure: DocumentStructure): void {
+  if (!structure || !Array.isArray(structure.blocks) || structure.blocks.length === 0 || !structure.text.trim()) {
+    throw new ExportFailure('STRUCTURE_EMPTY', '合同正文结构为空，无法导出修订版/清洁版，请重新审核后再试', true);
+  }
+}
+
+/**
+ * 结构单一真相：只读 reviewDir/structure.json，并校验与 meta.document.sha256 一致。
+ * 历史记录缺 structure.json 时才走注入的审核同链路重建（executeDocumentRead/OCR），
+ * 重建结果必须非空、校验一致、原子写回 structure.json 并标记 source=rebuilt。
+ * 绝不再让导出层用另一套 pdfjs 原生解析重解析扫描 PDF。
+ */
 async function loadStructureFor(
   deps: ContractExportServiceDeps,
-  reviewDir: string,
-  meta: ContractReviewMeta,
-): Promise<DocumentStructure | null> {
-  const fromFile = await readJsonFile(join(reviewDir, 'structure.json')).catch(() => null);
-  if (isRecord(fromFile) && Array.isArray((fromFile as { blocks?: unknown }).blocks)) {
-    return fromFile as unknown as DocumentStructure;
-  }
-  if (!deps.loadStructure) return null;
+  args: {
+    userKey: string;
+    reviewId: string;
+    reviewDir: string;
+    meta: ContractReviewMeta;
+  },
+): Promise<LoadedStructure> {
+  const file = join(args.reviewDir, 'structure.json');
+  let rawText: string | null = null;
   try {
-    return await deps.loadStructure(meta);
-  } catch {
-    return null;
+    rawText = await readFile(file, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code && code !== 'ENOENT') {
+      throw new ExportFailure('STRUCTURE_UNAVAILABLE', '合同结构记录无法读取，请重新审核后再导出', true);
+    }
   }
+  if (rawText !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText) as unknown;
+    } catch {
+      throw new ExportFailure('STRUCTURE_INVALID', '合同结构记录损坏，请重新审核后再导出', false);
+    }
+    const structure = normalizeStructure(parsed, '合同结构记录');
+    const storedTextSha = isRecord(parsed) && typeof parsed.textSha256 === 'string' ? parsed.textSha256 : undefined;
+    assertStructureMatchesMeta(structure, args.meta, storedTextSha);
+    return { structure, source: 'stored' };
+  }
+  if (!deps.loadStructure) {
+    throw new ExportFailure('STRUCTURE_UNAVAILABLE', '合同结构缺失，请重新审核后再导出', true);
+  }
+  let rebuilt: DocumentStructure | null;
+  try {
+    rebuilt = await deps.loadStructure(args.meta);
+  } catch (error) {
+    if (error instanceof ExportFailure) throw error;
+    const message = error instanceof Error && error.message.trim() ? error.message.trim() : '';
+    throw new ExportFailure(
+      'STRUCTURE_UNAVAILABLE',
+      message ? `合同结构缺失且重建失败：${message}` : '合同结构缺失且重建失败，请重新审核后再导出',
+      true,
+    );
+  }
+  if (!rebuilt) {
+    throw new ExportFailure('STRUCTURE_UNAVAILABLE', '合同结构缺失且重建结果为空，请重新审核后再导出', true);
+  }
+  const structure = normalizeStructure(rebuilt, '重建的合同结构');
+  assertStructureMatchesMeta(structure, args.meta);
+  try {
+    await writeDocumentStructure(deps.dataDir, args.userKey, args.reviewId, structure, { source: 'rebuilt' });
+  } catch {
+    throw new ExportFailure('STRUCTURE_UNAVAILABLE', '合同结构重建后无法保存，请检查磁盘空间后重试', true);
+  }
+  return { structure, source: 'rebuilt' };
 }
 
 export function buildExportPresentation(input: {
@@ -310,14 +399,18 @@ export function buildExportPresentation(input: {
   const kindLabel = input.kind === 'opinion' ? '审查意见书' : input.kind === 'revised' ? '修订版' : '清洁版';
   const contractName = input.result.document.fileName || '合同';
   const counts = input.result.summary;
-  const decisionNeedsLegal = summarizeDecisions(
+  const decisionSummary = summarizeDecisions(
     input.result.items,
     input.decisions?.decisions ?? null,
-  ).needsLegal;
-  const summary = `导出${kindLabel}：${contractName} → ${input.fileName}（必改 ${counts.mustFix} / 建议争取 ${counts.negotiate} / 需确认 ${counts.lowConfirm} / 需法务 ${decisionNeedsLegal}）`;
+  );
+  const decisionNeedsLegal = decisionSummary.needsLegal;
+  const summary = `导出${kindLabel}：${contractName} → ${input.fileName}（必改 ${counts.mustFix} / 建议争取 ${counts.negotiate} / 需确认 ${counts.lowConfirm} / 需法务 ${decisionNeedsLegal} / 已采纳 ${decisionSummary.accepted}）`;
   const details = [
     `导出位置：当前工作区 ${CONTRACT_EXPORT_REL_DIR}/${input.fileName}`,
-    `发现总数：${counts.total}；必改 ${counts.mustFix}；建议争取 ${counts.negotiate}；需确认 ${counts.lowConfirm}；需法务确认 ${decisionNeedsLegal}`,
+    `发现总数：${counts.total}；必改 ${counts.mustFix}；建议争取 ${counts.negotiate}；需确认 ${counts.lowConfirm}；需法务确认 ${decisionNeedsLegal}；已采纳 ${decisionSummary.accepted}`,
+    ...(input.kind !== 'opinion'
+      ? [`${kindLabel}始终包含完整原合同正文${decisionSummary.accepted === 0 ? '（当前已采纳 0 条：仅原文）' : ''}；未定位项列入文末「未自动应用的建议」。`]
+      : []),
     '此操作将写入本地工作区文件，需要你的审批。',
   ];
   return { summary, details };
@@ -502,6 +595,7 @@ export class ContractExportService {
 
     let loaded: LoadedReviewBundle | null = null;
     let structure: DocumentStructure | null = null;
+    let structureSource: 'stored' | 'rebuilt' | undefined;
     try {
       let base: Omit<LoadedReviewBundle, 'structure'> | null = null;
       if (this.deps.loadReview) {
@@ -518,7 +612,18 @@ export class ContractExportService {
         base = disk?.bundle ?? null;
       }
       if (base) {
-        structure = (base as LoadedReviewBundle).structure ?? await loadStructureFor(this.deps, reviewDir, base.meta);
+        // 意见书不需要合同结构，也不允许借导出触发结构重解析。
+        if (kind === 'revised' || kind === 'clean') {
+          const loadedStructure = await loadStructureFor(this.deps, {
+            userKey,
+            reviewId,
+            reviewDir,
+            meta: base.meta,
+          });
+          structure = loadedStructure.structure;
+          structureSource = loadedStructure.source;
+          assertStructureHasContractBody(structure);
+        }
         loaded = { ...base, structure };
       }
     } catch (error) {
@@ -554,7 +659,14 @@ export class ContractExportService {
       });
       docxBuffer = built.buffer;
       warnings = built.warnings;
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message === 'DOCUMENT_STRUCTURE_EMPTY') {
+        return errorResult('STRUCTURE_EMPTY', '合同正文结构为空，无法导出修订版/清洁版，请重新审核后再试', true, kind);
+      }
+      if (message === 'DOCUMENT_STRUCTURE_UNAVAILABLE') {
+        return errorResult('STRUCTURE_UNAVAILABLE', '合同结构缺失，请重新审核后再导出', true, kind);
+      }
       return errorResult('EXPORT_GENERATION_FAILED', '生成导出文档失败，请稍后重试', true, kind);
     }
 
@@ -728,7 +840,7 @@ export class ContractExportService {
         return errorResult('EXPORT_WRITE_FAILED', '导出文件写入失败，请检查工作区是否可写后重试', true, kind);
       }
       const digest = sha256Hex(docxBuffer);
-      await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath: result.path, proposalId: result.canonicalProposalId, approvedAt: this.now().toISOString(), at: this.now().toISOString(), size: written.size, sha256: digest, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest, status: 'succeeded', ...(warnings.length ? { warnings } : {}) }, sessionId);
+      await this.writeLog(reviewDir, reviewId, { kind, fileName, targetPath: result.path, proposalId: result.canonicalProposalId, approvedAt: this.now().toISOString(), at: this.now().toISOString(), size: written.size, sha256: digest, resultDigest: loaded.resultDigest, decisionsDigest: loaded.decisionsDigest, ...(structureSource ? { structureSource } : {}), ...(structureSource === 'rebuilt' ? { structureRebuilt: true } : {}), ...(structure ? { structureParserVersion: structure.parserVersion } : {}), status: 'succeeded', ...(warnings.length ? { warnings } : {}) }, sessionId);
       return { ok: true, kind, fileName, targetPath: result.path, ...(warnings.length ? { warnings } : {}) };
     } finally {
       await release?.();

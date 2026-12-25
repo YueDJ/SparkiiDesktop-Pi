@@ -35,6 +35,8 @@ import type {
   ContractReviewMetaFile,
   ContractReviewWindowDocumentMeta,
 } from '../../../shared/contract-review/runtime-types.js';
+import type { DocumentStructure } from '@sparkii/connectors';
+import { sha256Hex } from '../../../shared/manuscript/hash.js';
 
 export const REVIEW_ID_RE = /^rv_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const LOCAL_REVIEW_SCOPE = 'local';
@@ -320,6 +322,61 @@ export async function readPinnedSnapshot(
     return { ok: false, code: 'CORRUPT', message: '配置快照格式无效，无法继续审核，请重新发起审核' };
   }
   return { ok: true, snapshot: raw as unknown as PinnedConfigSnapshot };
+}
+
+// ── structure.json（审核阶段真实使用的 DocumentStructure；导出单一真相）────
+
+export interface StoredDocumentStructure extends DocumentStructure {
+  schemaVersion?: 1;
+  /** sha256Hex(structure.text)：与 meta.document.sha256 校验，避免结构/审核错配。 */
+  textSha256?: string;
+  /** 结构来源（审核阶段写入=review；历史重建=rebuilt，由导出层记录日志）。 */
+  source?: 'review' | 'rebuilt';
+}
+
+export async function writeDocumentStructure(
+  dataDir: string,
+  userKey: string,
+  reviewId: string,
+  structure: DocumentStructure,
+  options: { parserVersion?: string; source?: 'review' | 'rebuilt' } = {},
+): Promise<StoredDocumentStructure> {
+  if (!isValidReviewId(reviewId)) throw new Error('无效的审核标识');
+  if (!structure || typeof structure.text !== 'string' || !Array.isArray(structure.blocks)) {
+    throw new Error('合同结构无效，拒绝写入');
+  }
+  const parserVersion = options.parserVersion?.trim()
+    || (typeof structure.parserVersion === 'string' && structure.parserVersion.trim())
+    || 'unknown';
+  const stored: StoredDocumentStructure = {
+    schemaVersion: 1,
+    ...structure,
+    parserVersion,
+    textSha256: sha256Hex(structure.text),
+    ...(options.source ? { source: options.source } : {}),
+  };
+  const dir = await ensureReviewDir(dataDir, userKey, reviewId);
+  await atomicWriteText(join(dir, 'structure.json'), JSON.stringify(stored));
+  return stored;
+}
+
+export async function readDocumentStructure(
+  dataDir: string,
+  userKey: string,
+  reviewId: string,
+): Promise<StoredDocumentStructure | null> {
+  if (!isValidReviewId(reviewId)) return null;
+  const file = join(reviewDirPath(dataDir, userKey, reviewId), 'structure.json');
+  const read = await readJsonFile(file, '合同结构');
+  if (!read.ok) return null;
+  const raw = read.value;
+  if (!isRecord(raw)
+    || typeof raw.parserVersion !== 'string'
+    || typeof raw.text !== 'string'
+    || !Array.isArray(raw.blocks)) {
+    return null;
+  }
+  return raw as unknown as StoredDocumentStructure;
 }
 
 // ── effective-rules.json / engine.json ─────────────────────────────────

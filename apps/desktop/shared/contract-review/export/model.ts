@@ -200,12 +200,13 @@ export function resolveDecisionForItem(item: ReviewItem, decisions: ReviewDecisi
   };
 }
 
+/** 面向用户的人类可读依据：法规名 + 条号 + 版本 + 片段；不输出 entryId/checksum 等内部标识。 */
 export function legalBasisInline(item: ReviewItem): string {
   if (item.legalBasisStatus === 'not_found' || !item.legalBasisRefs || item.legalBasisRefs.length === 0) {
     return '未在法规库找到对应依据';
   }
   return item.legalBasisRefs
-    .map((ref) => `《${ref.lawName}》${ref.articleNo}（v${ref.version}）[entryId=${ref.entryId}, checksum=${ref.checksum}]：${ref.quote}`)
+    .map((ref) => `《${ref.lawName}》${ref.articleNo}（v${ref.version}）：${ref.quote}`)
     .join('；');
 }
 
@@ -218,8 +219,8 @@ export function formatExportCommentText(
   const parts: string[] = [];
   if (mode === 'accepted') parts.push(decision.edited ? '已采纳修改（用户编辑）' : '已采纳修改');
   if (decision.needsLegal || mode === 'legal') parts.push('需法务确认');
-  parts.push(`级别：${severityLabel(item.severity)}（${item.severity}）`);
-  parts.push(`档位：${negotiationTierLabel(tier)}（${tier}）`);
+  parts.push(`级别：${severityLabel(item.severity)}`);
+  parts.push(`档位：${negotiationTierLabel(tier)}`);
   parts.push(`理由：${item.rationale}`);
   const basis = legalBasisInline(item);
   if (basis) parts.push(`依据：${basis}`);

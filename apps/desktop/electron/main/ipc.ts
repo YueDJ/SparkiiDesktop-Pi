@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
-import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
+import { knowledgeConnector, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
 import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, createWorkflowRouteAction, type WorkflowRunHooks } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
@@ -6403,10 +6403,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       audit: exportAudit,
       bindSavePath: contractBindSavePath,
       loadStructure: async (meta) => {
+        // 历史 review 无 structure.json 时才走这里：必须与审核同一 executeDocumentRead/OCR 链路重建，
+        // 禁止再用 @sparkii/connectors 的 pdfjs 原生解析（扫描 PDF 文本层为空 -> 0 blocks 空结构）。
         const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
         if (!documentPath) return null;
-        const parsed = await parseDocument(documentPath, { includeStructure: true });
-        return parsed.structure ?? null;
+        const sessionId = typeof meta?.sessionId === 'string' ? meta.sessionId : '';
+        const result = await executeDocumentRead(
+          { documents: [documentPath], includeStructure: true },
+          {
+            profileId: 'contract-review',
+            sessionId,
+            actor: rt.subject.userId,
+            agentDisplayName: '合同审核',
+            supportsVision: false,
+          },
+        );
+        if (!result.ok) {
+          throw new Error(result.error?.message ?? '合同文档解析失败，请确认文件可读后重试');
+        }
+        const data = result.data as {
+          text?: string;
+          meta?: { fileName?: string; pageCount?: number };
+          structure?: DocumentStructure;
+        };
+        if (data?.structure) return data.structure;
+        if (typeof data?.text === 'string' && data.text.trim()) return fallbackContractStructure(data.text);
+        return null;
       },
       propose: createContractExportProposeContext({
         rt,
