@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
 import { DecisionCard } from '../../../../shared/feedback/index.js';
@@ -15,8 +15,10 @@ function useDialog(open: boolean, onClose: () => void) {
   // Keep the latest callback without re-running the effect: re-renders while the dialog
   // is open (busy toggles) must not steal focus back to the first control.
   const closeRef = useRef(onClose);
-  useEffect(() => { closeRef.current = onClose; }, [onClose]);
-  useEffect(() => {
+  closeRef.current = onClose;
+  // layout effect：对话框 DOM 一提交就同步挂上 focus/keydown，避免异步打开时
+  // 「DOM 已出现但 passive effect 尚未 flush」的窗口里 Esc 落空。
+  useLayoutEffect(() => {
     if (!open) return;
     const node = ref.current;
     if (!node) return;

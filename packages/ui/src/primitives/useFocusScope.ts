@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
@@ -8,7 +8,9 @@ export function useFocusScope<T extends HTMLElement>(open: boolean, onClose: () 
   const previousRef = useRef<HTMLElement | null>(null);
   onCloseRef.current = onClose;
 
-  useEffect(() => {
+  // layout effect：浮层 DOM 一提交就同步挂上焦点/Esc 监听，异步打开时不会出现
+  // 「已可见但 passive effect 尚未 flush」的按键落空窗口。
+  useLayoutEffect(() => {
     if (!open) return;
 
     previousRef.current = document.activeElement as HTMLElement | null;

@@ -27,7 +27,7 @@
  * 的原文被当成一段普通 DOM 追加到工作台末尾（`.bw-modal-*` 当时一个 CSS 都没有），
  * 页面因此整体上移。
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { isComposing } from '@sparkii/ui';
 import { runWithLoading } from '../run-with-loading.js';
 
@@ -426,8 +426,15 @@ export function ConfirmModal({
   const closeRef = useRef(onClose);
   const cancelRef = useRef(onCancel);
   const busyRef = useRef(busy);
-  useEffect(() => { closeRef.current = onClose; cancelRef.current = onCancel; busyRef.current = busy; }, [onClose, onCancel, busy]);
-  useEffect(() => {
+  // 每次都取最新回调：模态可能由异步动作（先 await 再 setState）打开，
+  // 首帧就必须拿到正确的 close/busy，不能等 passive effect。
+  closeRef.current = onClose;
+  cancelRef.current = onCancel;
+  busyRef.current = busy;
+  // 用 layout effect：模态 DOM 一提交就同步挂上 focus/keydown。
+  // 若用 passive useEffect，异步打开的模态在 DOM 已可见但 effect 尚未 flush 的窗口里，
+  // Esc（当帧按下的普通 Escape）会落空/只打到上一个已卸载模态的旧监听上，模态关不掉。
+  useLayoutEffect(() => {
     returnFocusRef.current = (document.activeElement as HTMLElement | null) ?? null;
     const body = document.body;
     const previousOverflow = body.style.overflow;

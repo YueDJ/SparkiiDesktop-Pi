@@ -1210,6 +1210,33 @@ describe('P1-4 review blockers — UI refresh, retry keys, IME, migration and re
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
+  it('B7 shared ConfirmModal attaches Escape before first paint for async-open modals', async () => {
+    const onClose = vi.fn();
+    function AsyncHarness() {
+      const [open, setOpen] = useState(false);
+      return <div>
+        <button data-testid="open-modal-async" onClick={() => { setTimeout(() => setOpen(true), 0); }}>open</button>
+        {open ? <ConfirmModal title="异步模态" onClose={() => { onClose(); setOpen(false); }} onConfirm={vi.fn()}><p>正文</p></ConfirmModal> : null}
+      </div>;
+    }
+    render(<AsyncHarness />);
+    // 复现 B7 的异步打开路径：DOM 一入树就按普通 Esc（早于 passive useEffect），
+    // 必须已经由 layout effect 挂上监听并关闭，不能把 Esc 丢给上一个已卸载模态的旧监听。
+    const mountedAndEscaped = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[role="dialog"][aria-label="异步模态"]')) return;
+        observer.disconnect();
+        fireEvent.keyDown(document, { key: 'Escape' });
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    fireEvent.click(screen.getByTestId('open-modal-async'));
+    await mountedAndEscaped;
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '异步模态' })).toBeNull());
+  });
+
   it('B7 annotation publish/delete/import/local-delete modals ignore composing Esc and keyCode 229', async () => {
     const fixture = createUiFixture();
     fixture.transport.handler = (request) => request.method === 'GET' && request.path === '/v1/tenders/T1/annotations'
