@@ -641,6 +641,9 @@ describe('gateway proxy and 401 reload-once semantics', () => {
     expect(h.controller.view().localMode).toBe(false);
     expect(h.controller.activeModelTarget()).not.toBeNull();
     expect(h.getTicket()).toBe('spk_test_ticket');
+    // BLOCK-9：恢复 A 后必须重新挂上 30s ping 探活（refresh 5min 之外）
+    expect(h.scheduler.delays()).toContain(30_000);
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
   });
 
   it('401 invalid_api_key persists: reload called once total, error surfaced, no D/logout/local', async () => {
@@ -811,8 +814,10 @@ describe('review BLOCK fixes', () => {
     await h2.controller.refreshFromPlatform('manual');
     expect(h2.controller.view().state).toBe('unavailable');
     expect(await h2.controller.proxyProvider()).not.toBeNull();
+    // unavailable 下本地本来可直接用；useLocalModel 不应置 localMode 打断自动恢复
     expect((await h2.controller.useLocalModel()).ok).toBe(true);
-    expect(await h2.controller.proxyProvider()).toBeNull();
+    expect(h2.controller.view().localMode).toBe(false);
+    expect(await h2.controller.proxyProvider()).not.toBeNull();
   });
 
   it('B4: blocksLocalFallback only for B/D with local_fallback=off; unavailable/B(on) allow local', async () => {
@@ -1015,13 +1020,13 @@ describe('loopback proxy session-invalid response timing', () => {
     const body = await res.json() as { error?: { code?: string } };
     expect(body.error?.code).toBe('session_revoked');
     expect(h.controller.view().state).toBe('C');
-    // listener 仍在：下一次请求得到 503（凭据已清）而不是连接拒绝
-    const second = await fetch(`${provider!.baseUrl}/chat/completions`, {
+    // 旧 listener 已停止接新连接或旧 token 立即失效（不再返回 200/继续使用旧凭据）
+    const secondOutcome = await fetch(`${provider!.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${provider!.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
-    });
-    expect(second.status).toBe(503);
+    }).then((res) => ({ status: res.status }), () => ({ status: null }));
+    expect(secondOutcome.status === null || secondOutcome.status >= 400).toBe(true);
     await h.controller.close();
   });
 });
@@ -1095,6 +1100,13 @@ describe('R2 BLOCK-8 and non-blocking fixes', () => {
     expect(second).not.toBeNull();
     expect(second!.baseUrl).not.toBe(first!.baseUrl);
     expect(second!.token).not.toBe(first!.token);
+    // 旧 token 不能拿来打新 listener（立即失效）
+    const staleAuth = await fetch(`${second!.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${first!.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(staleAuth.status).toBe(401);
     await h.controller.close();
   });
 
@@ -1134,5 +1146,19 @@ describe('R2 BLOCK-8 and non-blocking fixes', () => {
     expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
     expect(await secrets.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
     expect(await secrets.get('apiKey.deepseek')).toBe('sk-local');
+  });
+});
+
+describe('R3 non-blocking local mode in unavailable', () => {
+  it('useLocalModel in unavailable does not set localMode or cancel 5-min refresh auto recovery', async () => {
+    const h = makeHarness({ llm: () => json({ code: 500, message: 'down' }, 500) });
+    await activate(h);
+    expect(h.controller.view().state).toBe('unavailable');
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+    const result = await h.controller.useLocalModel();
+    expect(result.ok).toBe(true);
+    expect(h.controller.view().localMode).toBe(false);
+    expect(h.controller.view().state).toBe('unavailable');
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
   });
 });

@@ -292,11 +292,9 @@ export class PlatformLlmController {
     this.proxy = null;
     this.proxyTokenValue = randomUUID();
     if (oldProxy) {
+      // listener 立即停止接新连接并等待进行中的响应写完（不截断长流）；旧 token getter 立即失效。
       this.retiredProxies.add(oldProxy);
-      this.scheduler.setTimeout(() => {
-        this.retiredProxies.delete(oldProxy);
-        void oldProxy.close().catch(() => undefined);
-      }, 250);
+      void oldProxy.retire().finally(() => { this.retiredProxies.delete(oldProxy); });
     }
     await this.deleteStoredKey();
     this.key = null;
@@ -827,8 +825,11 @@ export class PlatformLlmController {
     if (!this.config || this.localMode) return null;
     if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
     if (!this.proxy) {
-      this.proxy = new LocalPlatformGatewayProxy({
-        authToken: this.proxyTokenValue,
+      const token = this.proxyTokenValue;
+      let createdProxy: LocalPlatformGatewayProxy | null = null;
+      const proxy: LocalPlatformGatewayProxy = new LocalPlatformGatewayProxy({
+        // 退场后 this.proxy 不再指向该 listener -> expectedToken 为 null，旧 token 立即失效。
+        authToken: (): string | null => (createdProxy && this.proxy === createdProxy ? token : null),
         credential: async () => {
           const cred = await this.gatewayCredential();
           return cred ? { baseUrl: cred.baseUrl, bearer: cred.bearer } : null;
@@ -842,8 +843,12 @@ export class PlatformLlmController {
         fetchImpl: this.fetchImpl,
         ...(this.options.log ? { log: this.options.log } : {}),
       });
+      createdProxy = proxy;
+      this.proxy = proxy;
     }
-    const origin = await this.proxy.ensureStarted();
+    const activeProxy = this.proxy;
+    if (!activeProxy) return null;
+    const origin = await activeProxy.ensureStarted();
     return {
       id: PLATFORM_PROVIDER_ID,
       baseUrl: `${origin}/api/v1/llm/v1`,
@@ -897,6 +902,8 @@ export class PlatformLlmController {
         && (this.error?.code === 'config_unavailable' || this.error?.code?.startsWith('platform_code_'))) {
         this.state = 'A';
         this.error = beforeError;
+        // BLOCK-9：setUnavailable() 已取消 ping 探活，恢复 A 后必须重新 armProbe。
+        this.armProbe(this.healthIntervalMs);
         this.emit();
         return null;
       }
@@ -1057,6 +1064,8 @@ export class PlatformLlmController {
     if (this.state === 'A') return { ok: false, error: LOCAL_MODE_UNAVAILABLE_IN_A_MESSAGE };
     // B(on) 本来就允许直接使用本地配置，无需特别 localMode；D 需手动选本地以避免自动切本地。
     if (this.state === 'B') return { ok: true };
+    // unavailable 下本地本来已可直接使用；不置 localMode、不取消刷新，避免打断自动恢复。
+    if (this.state === 'unavailable') return { ok: true };
     this.localMode = true;
     this.cancelRefreshTimer();
     this.emit();

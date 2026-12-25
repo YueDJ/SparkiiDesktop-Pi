@@ -17,8 +17,8 @@ export interface GatewayProxyCredential {
 }
 
 export interface GatewayProxyHandlerDeps {
-  /** loopback 请求必须携带的一次性 token（不是平台 Key）。 */
-  authToken: string;
+  /** loopback 请求必须携带的一次性 token（不是平台 Key）；函数形式用于退场后立即失效。 */
+  authToken: string | (() => string | null);
   credential: () => Promise<GatewayProxyCredential | null>;
   /** 第一次 401 invalid_api_key：重拉 `/client/llm` 一次并返回新凭据（失败返回 null）。 */
   onInvalidApiKey: () => Promise<GatewayProxyCredential | null>;
@@ -136,7 +136,8 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
       return jsonError(404, 'not_found', 'not found', 'invalid_request_error');
     }
     const auth = headerValue(req.headers, 'authorization') ?? '';
-    if (auth !== `Bearer ${deps.authToken}`) {
+    const expectedToken = typeof deps.authToken === 'function' ? deps.authToken() : deps.authToken;
+    if (!expectedToken || auth !== `Bearer ${expectedToken}`) {
       return jsonError(401, 'invalid_api_key', 'invalid local proxy token', 'authentication_error');
     }
     const bodyText = typeof req.body === 'string' ? req.body : Buffer.from(req.body).toString('utf8');
@@ -206,6 +207,7 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
 export class LocalPlatformGatewayProxy {
   private server: Server | null = null;
   private originValue: string | null = null;
+  private retired = false;
   private readonly handler: (req: ProxyRequest) => Promise<ProxyResponse>;
   private readonly log?: GatewayProxyHandlerDeps['log'];
 
@@ -219,6 +221,7 @@ export class LocalPlatformGatewayProxy {
   }
 
   async ensureStarted(): Promise<string> {
+    if (this.retired) throw new Error('loopback proxy already retired');
     if (this.originValue) return this.originValue;
     if (this.server) {
       await new Promise<void>((resolve, reject) => {
@@ -245,13 +248,31 @@ export class LocalPlatformGatewayProxy {
     return this.originValue;
   }
 
+  /**
+   * 退场：停止接受新连接并等待进行中的响应写完（不 closeAllConnections，不截断长流）。
+   * 调用方应同时让旧 token 立即失效；新登录会创建全新 listener/token。
+   */
+  retire(): Promise<void> {
+    this.retired = true;
+    this.originValue = null;
+    const server = this.server;
+    if (!server || !server.listening) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      try { server.close(() => resolve()); } catch { resolve(); }
+    });
+  }
+
   async close(): Promise<void> {
+    this.retired = true;
     const server = this.server;
     this.server = null;
     this.originValue = null;
     if (!server) return;
     (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      if (!server.listening) return resolve();
+      server.close(() => resolve());
+    });
   }
 
   private async onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
