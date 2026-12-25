@@ -11238,7 +11238,7 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
     expect(timeout.errors.length).toBeGreaterThan(0);
     expect(vi.mocked(dialog.showSaveDialog)).toHaveBeenCalledTimes(2);
     timeout.audit.close();
-  });
+  }, 20_000); // 4 次真实 fs/audit 的 production runtime 初始化 + 4 条审批路径，CI 并行负载下默认 5s 会超时
 
   it('sparkii:requestExportReport fails closed with APPROVAL_INVALIDATED when approved P1 is no longer executable', async () => {
     const h = await p0bProductionRuntime();
