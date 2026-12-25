@@ -56,6 +56,7 @@ export interface ProjectSourceTag {
   targetTenderId?: string;
   importedAt?: number;
   accountId?: string;
+  opportunityId?: string;
   snapshot?: ProjectSourceSnapshot;
 }
 
@@ -189,12 +190,16 @@ function sourceTag(value: unknown): ProjectSourceTag | undefined {
   const accountId = typeof record.accountId === 'string' && record.accountId.trim()
     ? record.accountId.trim()
     : undefined;
+  const opportunityId = typeof record.opportunityId === 'string' && record.opportunityId.trim()
+    ? record.opportunityId.trim()
+    : undefined;
   const snapshot = normalizeSourceSnapshot(record.snapshot);
   return {
     ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
     targetTenderId,
     ...(typeof record.importedAt === 'number' && Number.isFinite(record.importedAt) ? { importedAt: record.importedAt } : {}),
     ...(accountId !== undefined ? { accountId } : {}),
+    ...(opportunityId !== undefined ? { opportunityId } : {}),
     ...(snapshot !== undefined ? { snapshot } : {}),
   };
 }

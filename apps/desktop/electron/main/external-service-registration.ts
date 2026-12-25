@@ -7,7 +7,7 @@ import { ExternalServiceHub, type ExternalServiceDefinition } from './external-s
 import { createTenderRadarLocalExecutor } from './tender-radar-local-tools.js';
 import { TenderRadarViewSnapshots } from './tender-radar-view-snapshot.js';
 import { createTenderRadarLocalActions } from './tender-radar-local-actions.js';
-import { P2_WRITE_ACTIONS } from './radar-opportunity-write.js';
+import { P2_WRITE_ACTIONS, finalizeOpportunityWrite } from './radar-opportunity-write.js';
 import { handleTenderRadarAnnotationAction } from './tender-radar-annotations.js';
 import type { Runtime } from './runtime.js';
 import type { ConnectorExecutor } from '@sparkii/approval';
@@ -394,8 +394,45 @@ export const WRITE_ACTION_LABELS: Record<string, string> = {
   'tender.status': '更新商机跟进状态',
   'attachment.upload': '上传附件到团队',
   'opportunity.share': '共享商机给团队',
+  'opportunity.stage': '更新机会阶段',
+  'opportunity.archive': '放弃并归档',
+  'account.contact.create': '添加联系人',
+  'contact.update': '编辑联系人',
   'tenant.update': '更新租户配置',
 };
+
+const CONTACT_FIELD_LIMITS: Record<string, number> = { title: 128, phone: 64, email: 256, wechat: 128, note: 1024 };
+const CONTACT_KEYS = ['name', 'title', 'phone', 'email', 'wechat', 'isPrimary', 'note'];
+
+function codePointLength(value: string): number {
+  return [...value].length;
+}
+
+function validContactFields(json: Record<string, unknown>, creating: boolean): boolean {
+  if (creating) {
+    if (typeof json.name !== 'string') return false;
+    const name = json.name.trim();
+    if (!name || codePointLength(name) > 128) return false;
+    for (const [key, limit] of Object.entries(CONTACT_FIELD_LIMITS)) {
+      if (json[key] === undefined) continue;
+      if (typeof json[key] !== 'string' || codePointLength(json[key] as string) > limit) return false;
+    }
+    if (json.isPrimary !== undefined && typeof json.isPrimary !== 'boolean') return false;
+    return true;
+  }
+  if (!Object.keys(json).length) return false;
+  if (json.name !== undefined) {
+    if (typeof json.name !== 'string') return false;
+    const name = json.name.trim();
+    if (!name || codePointLength(name) > 128) return false;
+  }
+  for (const [key, limit] of Object.entries(CONTACT_FIELD_LIMITS)) {
+    if (json[key] === undefined) continue;
+    if (json[key] !== null && (typeof json[key] !== 'string' || codePointLength(json[key] as string) > limit)) return false;
+  }
+  if (json.isPrimary !== undefined && typeof json.isPrimary !== 'boolean') return false;
+  return true;
+}
 
 export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalServiceDefinition['rendererAction']> {
   const denied = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
@@ -448,6 +485,27 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
     };
     const targetMatch = request.path.match(/^\/v1\/tenders\/([^/]+)\/(claim|status|analyses)$/);
     const analysisMatch = request.path.match(/^\/v1\/analyses\/([^/]+)\/(cancel|feedback|export)$/);
+    const idempotencyKeyValue = request.idempotencyKey ?? headerOf(headers, 'idempotency-key')?.value;
+    const hasValidIdempotency = typeof idempotencyKeyValue === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKeyValue);
+    const opportunityStageMatch = /^\/v1\/opportunities\/([^/]+)\/stage$/.exec(request.path);
+    const opportunityArchiveMatch = /^\/v1\/opportunities\/([^/]+)\/archive$/.exec(request.path);
+    const accountContactCreateMatch = /^\/v1\/accounts\/([^/]+)\/contacts$/.exec(request.path);
+    const contactUpdateMatch = /^\/v1\/contacts\/([^/]+)$/.exec(request.path);
+    let opportunityId: string | undefined;
+    if (opportunityStageMatch || opportunityArchiveMatch) {
+      try { opportunityId = decodeURIComponent((opportunityStageMatch ?? opportunityArchiveMatch)![1]!); } catch { return fail('INVALID_ARGS', 'invalid opportunity id'); }
+      if (!safeTargetId(opportunityId)) return fail('INVALID_ARGS', 'invalid opportunity id');
+    }
+    if (accountContactCreateMatch) {
+      let accountId: string;
+      try { accountId = decodeURIComponent(accountContactCreateMatch[1]!); } catch { return fail('INVALID_ARGS', 'invalid account id'); }
+      if (!safeTargetId(accountId)) return fail('INVALID_ARGS', 'invalid account id');
+    }
+    if (contactUpdateMatch) {
+      let contactId: string;
+      try { contactId = decodeURIComponent(contactUpdateMatch[1]!); } catch { return fail('INVALID_ARGS', 'invalid contact id'); }
+      if (!safeTargetId(contactId)) return fail('INVALID_ARGS', 'invalid contact id');
+    }
     let targetTenderId: string | undefined;
     if (targetMatch) {
       try { targetTenderId = decodeURIComponent(targetMatch[1]); } catch { return fail('INVALID_ARGS', 'invalid target id'); }
@@ -531,6 +589,30 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
       if (request.method !== 'POST' || request.path !== '/v1/opportunities' || !json || !exactKeys(json, ['title', 'buyer', 'region', 'category', 'budget', 'deadline', 'description', 'sourceUrl', 'uploadIds'])) return fail('INVALID_ARGS', 'invalid shared opportunity');
       if (typeof json.title !== 'string' || !json.title.trim() || json.title.length > 300 || containsContactData(JSON.stringify(json))) return fail('PRIVACY_DENIED', 'shared opportunity contains private contact data');
       if (json.uploadIds !== undefined && (!Array.isArray(json.uploadIds) || json.uploadIds.some((id) => !safeTargetId(id)))) return fail('INVALID_ARGS', 'invalid upload ids');
+    } else if (action === 'opportunity.stage') {
+      if (request.method !== 'PUT' || !opportunityStageMatch || !json || !exactKeys(json, ['stage', 'paused', 'note'])) return fail('INVALID_ARGS', 'invalid stage request');
+      if (!['lead', 'following', 'bidding', 'submitted', 'won', 'lost'].includes(String(json.stage))) return fail('INVALID_ARGS', 'invalid stage');
+      if (json.paused !== undefined && typeof json.paused !== 'boolean') return fail('INVALID_ARGS', 'invalid paused flag');
+      if (json.note !== undefined && (typeof json.note !== 'string' || codePointLength(json.note.trim()) > 4000)) return fail('INVALID_ARGS', 'invalid status note');
+      if (!headerOf(headers, 'if-match')) return fail('INVALID_ARGS', 'If-Match required');
+      if (!hasValidIdempotency) return fail('INVALID_ARGS', 'Idempotency-Key required');
+    } else if (action === 'opportunity.archive') {
+      if (request.method !== 'POST' || !opportunityArchiveMatch) return fail('INVALID_ARGS', 'invalid archive request');
+      const body = request.json === undefined ? {} : json;
+      if (!body || !exactKeys(body, ['reason'])) return fail('INVALID_ARGS', 'invalid archive request');
+      if (body.reason !== undefined && body.reason !== 'manual_abandoned') return fail('INVALID_ARGS', 'invalid archive reason');
+      json = body;
+      request = { ...request, json: body };
+      if (!headerOf(headers, 'if-match')) return fail('INVALID_ARGS', 'If-Match required');
+      if (!hasValidIdempotency) return fail('INVALID_ARGS', 'Idempotency-Key required');
+    } else if (action === 'account.contact.create') {
+      if (request.method !== 'POST' || !accountContactCreateMatch || !json || !exactKeys(json, CONTACT_KEYS) || !validContactFields(json, true)) return fail('INVALID_ARGS', 'invalid contact request');
+      if (!headerOf(headers, 'if-match')) return fail('INVALID_ARGS', 'If-Match required');
+      if (!hasValidIdempotency) return fail('INVALID_ARGS', 'Idempotency-Key required');
+    } else if (action === 'contact.update') {
+      if (request.method !== 'PATCH' || !contactUpdateMatch || !json || !exactKeys(json, CONTACT_KEYS) || !validContactFields(json, false)) return fail('INVALID_ARGS', 'invalid contact request');
+      if (!headerOf(headers, 'if-match')) return fail('INVALID_ARGS', 'If-Match required');
+      if (!hasValidIdempotency) return fail('INVALID_ARGS', 'Idempotency-Key required');
     } else if (action === 'tenant.update') {
       if (request.method !== 'PUT' || request.path !== '/v1/config/tenant' || !json || !exactKeys(json, ['tenantId', 'knowledgeDatasetIds', 'budget', 'automaticAnalysis', 'features'])) return fail('INVALID_ARGS', 'invalid tenant config');
       if (typeof json.tenantId !== 'string' || !Array.isArray(json.knowledgeDatasetIds) || !object(json.automaticAnalysis) || !object(json.features)) return fail('INVALID_ARGS', 'invalid tenant config');
@@ -589,6 +671,14 @@ export function tenderRadarRendererAction(rt?: Runtime): NonNullable<ExternalSer
       const progress = object(status.data);
       if (progress?.analysisId === analysisId && progress.tenderId === targetTenderId
         && ['succeeded', 'failed', 'cancelled'].includes(String(progress.status))) return status;
+    }
+    if (opportunityId && P2_WRITE_ACTIONS.has(action)) {
+      await finalizeOpportunityWrite(rt, account?.accountKey, opportunityId, action, result, async (tenderId) => {
+        const refreshed = await transport({ method: 'GET', path: `/v1/tenders/${encodeURIComponent(tenderId)}` });
+        return refreshed.ok
+          ? { ok: true, status: refreshed.status, data: refreshed.data }
+          : { ok: false, status: refreshed.error.status };
+      });
     }
     return result;
   };

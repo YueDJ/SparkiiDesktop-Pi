@@ -1,4 +1,4 @@
-import type { Analysis, DocumentPage, NewsDetailItem, NewsItem, OpportunityArchiveReason, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
+import type { AccountListItem, AccountMatch, Analysis, Contact, DocumentPage, NewsDetailItem, NewsItem, OpportunityArchiveReason, ScoreBand, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, Stage, Tender, TenderAttachment, TenderContentGap, TenderDocument, TenderFacts, TenderScore, TenderTimelineItem, TenderVersion, Usage } from '@sparkii/connectors';
 import { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT } from '@sparkii/connectors/src/tender-radar/index.js';
 export { NEWS_CLIENT_LIMIT_MAX, NEWS_PAGE_LIMIT };
 import { redactContactData } from '@sparkii/connectors/src/tender-radar/index.js';
@@ -321,12 +321,16 @@ export interface DeadlineState {
 }
 export interface ChangeEntry {
   id: string; at: string; title: string;
+  kind?: string;
   /** One readable sentence (legacy path). */
   detail?: string;
   /** Platform sentences, rendered one per line and never re-formatted. */
   details?: string[];
   /** 标题的 tooltip：认领人只有 UUID 时把 id 放这里，不把它拼进标题。 */
   hint?: string;
+  /** P2 additive: rollback badge / actor name (never raw unknown title). */
+  badge?: string;
+  actorName?: string;
 }
 /* ------------------------------------------------------------------ *
  * 招标原文：按来源分区（公告 / 各附件 / 附件文本 / 未标注来源）。
@@ -1237,18 +1241,24 @@ export function claimDisplay(claim?: { userId?: string; userName?: string; claim
  *
  * 任何地方都不许把 UUID 当可见人名印出来。
  */
-export function ownerDisplay(item: Opportunity): { value: string; title?: string } {
-  const followUp = 'followUp' in item ? item.followUp : undefined;
-  const claim = 'claim' in item ? item.claim : undefined;
-  const ownerName = followUp?.ownerName?.trim();
-  const ownerId = followUp?.ownerUserId?.trim();
-  const claimId = claim?.userId?.trim();
-  if (ownerName && !isOpaqueUserId(ownerName)) return { value: ownerName, ...(ownerId ? { title: `认领人 id：${ownerId}` } : {}) };
-  const fromClaim = claimDisplay(claim);
-  if (fromClaim.value !== '某成员' && fromClaim.value !== '未认领') return fromClaim;
-  const id = ownerId ?? claimId;
-  if (!id) return fromClaim;
-  return { value: '某成员', title: `认领人 id：${id}（平台没有下发显示名）` };
+export function ownerDisplay(item: Opportunity): { value: string; title?: string };
+export function ownerDisplay(ownerName?: string | null, ownerId?: string | null): string;
+export function ownerDisplay(itemOrName: Opportunity | string | null | undefined, ownerId?: string | null): { value: string; title?: string } | string {
+  if (itemOrName && typeof itemOrName === 'object') {
+    const item = itemOrName;
+    const followUp = 'followUp' in item ? item.followUp : undefined;
+    const claim = 'claim' in item ? item.claim : undefined;
+    const ownerName = followUp?.ownerName?.trim();
+    const ownerId = followUp?.ownerUserId?.trim();
+    const claimId = claim?.userId?.trim();
+    if (ownerName && !isOpaqueUserId(ownerName)) return { value: ownerName, ...(ownerId ? { title: `认领人 id：${ownerId}` } : {}) };
+    const fromClaim = claimDisplay(claim);
+    if (fromClaim.value !== '某成员' && fromClaim.value !== '未认领') return fromClaim;
+    const id = ownerId ?? claimId;
+    if (!id) return fromClaim;
+    return { value: '某成员', title: `认领人 id：${id}（平台没有下发显示名）` };
+  }
+  return opportunityOwnerLabel(itemOrName ?? null, ownerId ?? null).value;
 }
 
 export function claimActorName(item: Opportunity, actor?: string, actorName?: string): { name: string; hint?: string } {
@@ -1339,9 +1349,12 @@ export function buildChangeFeed(item: Opportunity, timeline: TenderTimelineItem[
       entries.push({ id: event.id, at: event.occurredAt, title: '商机已恢复', ...(eventChange(event)) });
     } else if (event.kind === 'shared') {
       entries.push({ id: event.id, at: event.occurredAt, title: '商机已共享', ...eventChange(event) });
+    } else if (event.kind === 'stage_changed' || event.kind === 'opportunity_archived'
+      || event.kind === 'opportunity_unarchived' || event.kind === 'account_linked') {
+      entries.push(timelineEventDetail(event));
     } else {
       // Unknown server kinds degrade neutrally: always `其他动态`; never leak the raw title into hint/tooltip/detail (B14).
-      entries.push({ id: event.id, at: event.occurredAt, title: '其他动态', ...eventChange(event) });
+      entries.push({ id: event.id, at: event.occurredAt, title: '其他动态' });
     }
   }
   // 变更流按时间从新到旧：打开详情先看到最新一条，而不是从最早的事件往下翻。
@@ -2276,4 +2289,247 @@ export function newsDetailCopy(item: Partial<NewsDetailItem> | NewsItem | null |
   const url = typeof source.url === 'string' && source.url.trim() ? source.url.trim() : null;
   return { summary, sourceLine, timeLine, effectiveLine, kindLine, url };
 }
+
+/* ------------------------------------------------------------------ *
+ * P2 CRM-A model helpers (spec §3.1#21)
+ * ------------------------------------------------------------------ */
+
+export const STAGE_LABELS: Record<Stage, string> = {
+  lead: '线索',
+  following: '跟进',
+  bidding: '投标中',
+  submitted: '已投标',
+  won: '已中标',
+  lost: '未中标',
+};
+export const STAGE_FILTER_LABELS: Record<Stage, string> = STAGE_LABELS;
+export const STAGE_FILTER_OPTIONS: ReadonlyArray<{ value: Stage | ''; label: string }> = [
+  { value: '', label: '全部' },
+  { value: 'lead', label: STAGE_LABELS.lead },
+  { value: 'following', label: STAGE_LABELS.following },
+  { value: 'bidding', label: STAGE_LABELS.bidding },
+  { value: 'submitted', label: STAGE_LABELS.submitted },
+  { value: 'won', label: STAGE_LABELS.won },
+  { value: 'lost', label: STAGE_LABELS.lost },
+];
+
+export function stageLabel(stage?: string | null): string {
+  if (stage && Object.prototype.hasOwnProperty.call(STAGE_LABELS, stage)) return STAGE_LABELS[stage as Stage];
+  return stage ?? '';
+}
+
+/** Legacy `status` mirror fallback for abnormal responses missing `stage` (spec §3.3). */
+export function stageFromStatusMirror(status?: string | null): { stage: Stage; paused: boolean; hint?: string } {
+  if (status === 'won') return { stage: 'won', paused: false };
+  if (status === 'lost') return { stage: 'lost', paused: false };
+  if (status === 'paused') return { stage: 'following', paused: true, hint: '旧状态字段：已暂停，按阶段规则显示为跟进' };
+  if (status === 'following') return { stage: 'following', paused: false };
+  return { stage: 'lead', paused: false };
+}
+
+export function accountMatchBaseCopy(accountMatch?: AccountMatch | string | null): string | null {
+  if (accountMatch === 'exact_credit') return '客户按统一社会信用代码精确匹配';
+  if (accountMatch === 'exact_name') return '客户信息由平台按名称精确匹配建立，待管理员核实/可归并';
+  if (accountMatch === 'created') return '客户由平台按名称新建，待管理员核实/可归并';
+  return null;
+}
+
+export function accountMatchCopy(accountMatch?: AccountMatch | string | null, creditCodeMissing = false): string | null {
+  const base = accountMatchBaseCopy(accountMatch);
+  if (!base) return null;
+  return creditCodeMissing ? `${base} · 统一社会信用代码缺失` : base;
+}
+
+export function creditCodeMissingMarker(creditCodeMissing?: boolean): string | null {
+  return creditCodeMissing === true ? '统一社会信用代码缺失' : null;
+}
+
+export function opportunityOwnerLabel(ownerName?: string | null, ownerId?: string | null): { value: string; title?: string } {
+  const id = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!id) return { value: '未认领' };
+  const name = typeof ownerName === 'string' ? ownerName.trim() : '';
+  if (name && !isOpaqueUserId(name)) return { value: name, title: `认领人 id：${id}` };
+  return { value: '已认领（其他成员）', title: `认领人 id：${id}（平台没有下发显示名）` };
+}
+
+export function ownerDisplayByFields(ownerName?: string | null, ownerId?: string | null): string {
+  return opportunityOwnerLabel(ownerName, ownerId).value;
+}
+
+export function opportunityClientCol(accountId?: string | null, accountName?: string | null): string {
+  if (!accountId) return '未关联客户';
+  return accountName?.trim() || '未关联客户';
+}
+
+export function accountDisplayName(account?: { name?: string } | null, fallback?: string | null): string {
+  return account?.name?.trim() || fallback?.trim() || '未关联客户';
+}
+
+export function accountListCols(item: AccountListItem): {
+  name: string;
+  creditCode: string | null;
+  creditCodeMissing: boolean;
+  aliasCount: number;
+  opportunityCount: number;
+  updatedAt: string;
+} {
+  return {
+    name: item.name,
+    creditCode: item.creditCode ?? null,
+    creditCodeMissing: item.creditCodeMissing === true,
+    aliasCount: item.aliasCount,
+    opportunityCount: item.opportunityCount,
+    updatedAt: item.updatedAt,
+  };
+}
+
+export function opportunityTitle(title?: string | null): string {
+  return title?.trim() || '未命名机会';
+}
+
+export function opportunityUpdatedAt(value?: string | null): string {
+  return formatWhen(value ?? '') || (value ?? '');
+}
+
+export function opportunityEmptyCopy(filtered: boolean): { title: string; hint: string } {
+  return filtered
+    ? { title: '没有符合条件的机会', hint: '清除筛选后可查看全部机会。' }
+    : { title: '还没有机会', hint: '机会来自平台同步；可在「公告」查看公告，或手动录入本机商机。' };
+}
+
+/** B8/B17: unified local contact write-back (upsert + primary clearing + createdAt/id sort; no second GET). */
+export function applyContactWriteLocal(contacts: readonly Contact[], contact: Contact): Contact[] {
+  const exists = contacts.some((item) => item.id === contact.id);
+  let next: Contact[] = exists
+    ? contacts.map((item) => (item.id === contact.id ? contact : item))
+    : [...contacts, contact];
+  if (contact.isPrimary === true) {
+    next = next.map((item) => (
+      item.id !== contact.id && item.accountId === contact.accountId && item.isPrimary
+        ? { ...item, isPrimary: false }
+        : item
+    ));
+  }
+  return next.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+}
+
+const P1_TIMELINE_KINDS = new Set([
+  'published', 'correction', 'claimed', 'released', 'analysis', 'status', 'news',
+  'annotation', 'feedback', 'export', 'attachment', 'archived', 'restored', 'shared',
+]);
+const P2_TIMELINE_KINDS = new Set(['stage_changed', 'opportunity_archived', 'opportunity_unarchived', 'account_linked']);
+
+export function timelineKindLabel(kind: string): string {
+  if (kind === 'stage_changed') return '阶段变更';
+  if (kind === 'opportunity_archived') return '商机归档';
+  if (kind === 'opportunity_unarchived') return '商机恢复';
+  if (kind === 'account_linked') return '关联客户';
+  return '其他动态';
+}
+
+function timelineActorLine(event: TenderTimelineItem): string | undefined {
+  const name = event.actorName?.trim();
+  if (name && !isOpaqueUserId(name)) return name;
+  const id = event.actor?.trim();
+  if (id && !isOpaqueUserId(id)) return id;
+  return undefined;
+}
+
+/** Shared P2/P1 event renderer; unknown kinds are always neutral `其他动态` and never leak raw titles. */
+export function timelineEventDetail(event: TenderTimelineItem): ChangeEntry {
+  const base: ChangeEntry = { id: event.id, at: event.occurredAt, title: event.title, kind: event.kind };
+  const actorName = timelineActorLine(event);
+  const withActor = actorName ? { ...base, actorName } : base;
+  if (!P1_TIMELINE_KINDS.has(event.kind) && !P2_TIMELINE_KINDS.has(event.kind)) {
+    return { id: event.id, at: event.occurredAt, title: '其他动态', kind: event.kind, ...(actorName ? { actorName } : {}) };
+  }
+  if (event.kind === 'stage_changed') {
+    const payload = event.payload ?? {};
+    const from = typeof payload.from === 'string' ? payload.from : undefined;
+    const to = typeof payload.to === 'string' ? payload.to : undefined;
+    const rollback = payload.rollback === true;
+    const pausedFrom = payload.pausedFrom === true;
+    const pausedTo = payload.pausedTo === true;
+    const note = typeof payload.note === 'string' && payload.note.trim() ? payload.note.trim() : undefined;
+    const title = event.title?.trim() || (rollback ? '阶段回退' : '阶段变更');
+    let detail: string | undefined;
+    if (from && to && from === to) {
+      if (pausedFrom !== pausedTo) detail = `暂停状态：${pausedTo ? '已暂停' : '未暂停'}`;
+    } else if (from || to) detail = `${stageLabel(from)} → ${stageLabel(to)}`;
+    if (note) detail = detail ? `${detail} · ${note}` : note;
+    return {
+      ...withActor,
+      title,
+      ...(detail ? { detail } : {}),
+      ...(rollback ? { badge: '管理员回退' } : {}),
+    };
+  }
+  if (event.kind === 'opportunity_archived') {
+    const payload = event.payload ?? {};
+    const reasonLabel = opportunityArchiveReasonLabel(typeof payload.reason === 'string' ? payload.reason : null);
+    return {
+      ...withActor,
+      title: event.title?.trim() || '商机归档',
+      ...(reasonLabel ? { detail: reasonLabel } : {}),
+    };
+  }
+  if (event.kind === 'opportunity_unarchived') {
+    const payload = event.payload ?? {};
+    const reasonLabel = opportunityArchiveReasonLabel(typeof payload.previousReason === 'string' ? payload.previousReason : null);
+    return {
+      ...withActor,
+      title: event.title?.trim() || '商机恢复',
+      ...(reasonLabel ? { detail: `原归档原因：${reasonLabel}` } : {}),
+    };
+  }
+  if (event.kind === 'account_linked') {
+    const payload = event.payload ?? {};
+    const copy = accountMatchBaseCopy(typeof payload.accountMatch === 'string' ? payload.accountMatch : null);
+    const missing = payload.creditCodeMissing === true ? '统一社会信用代码缺失' : undefined;
+    const detail = [copy, missing].filter(Boolean).join(' · ') || undefined;
+    return { ...withActor, title: event.title?.trim() || '关联客户', ...(detail ? { detail } : {}) };
+  }
+  if (event.kind === 'claimed' || event.kind === 'released') {
+    const name = timelineActorLine(event) ?? '某成员';
+    return { ...withActor, title: `${name}${event.kind === 'claimed' ? '认领' : '取消认领'}商机`, ...eventChange(event) };
+  }
+  if (event.kind === 'analysis') return analysisEntry(event);
+  if (event.kind === 'status') {
+    const status = event.detail?.trim();
+    return { ...withActor, title: `状态改为 ${status ? STATUS_FILTER_LABELS[status as FilterStatus] ?? status : '已更新'}` };
+  }
+  if (event.kind === 'published' || event.kind === 'correction') {
+    return { ...withActor, title: event.title?.trim() || `公告${event.kind === 'correction' ? '修正' : '发布'}`, ...eventChange(event) };
+  }
+  return { ...withActor, title: event.title?.trim() || timelineKindLabel(event.kind), ...eventChange(event) };
+}
+
+/** Opportunity detail timeline: keep strict server order, dedupe by id (first wins), no local re-sort. */
+export function buildOpportunityTimeline(events: TenderTimelineItem[]): Array<ChangeEntry & { rollback?: boolean }> {
+  const seen = new Set<string>();
+  const entries: Array<ChangeEntry & { rollback?: boolean }> = [];
+  for (const event of events) {
+    if (!event) continue;
+    const id = typeof event.id === 'string' && event.id ? event.id : `${event.kind}-${event.occurredAt ?? ''}-${event.title}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const entry = timelineEventDetail({ ...event, id });
+    entries.push({ ...entry, ...(event.kind === 'stage_changed' && event.payload?.rollback === true ? { rollback: true } : {}) });
+  }
+  return entries;
+}
+
+export const P2_ARCHIVE_BANNER_NOTE = ARCHIVED_BANNER_NOTE;
+export const CONTACTS_READONLY_NOTE = '已归档机会的联系人仅供查看；新增或编辑联系人请在客户详情页操作。';
+export const UNLINKED_ACCOUNT_CONTACT_NOTE = '该机会尚未关联客户，暂不能添加联系人';
+export const CONTACTS_MANAGE_IN_ACCOUNT_LABEL = '在客户详情中管理联系人';
+export const LOCAL_CONTACT_ISOLATION_NOTE = '本机联系人不会自动同步到平台客户；需要共享请在平台联系人中重新录入';
+export const ACCOUNT_ORIGINAL_BUYER_NOTE = '公告中的原始采购人名称保留在公告层，不因客户归并而改写。';
+export const ACCOUNT_EMPTY_HINT = '客户由平台按公告采购人归并生成；疑似重复由管理员确认。';
+export const MULTI_TENDER_NOTE = '多条公告由平台归并到同一机会';
+export const ACCOUNT_LINK_ORIGINAL_BUYER_NOTE = '原始采购人保留在公告中，客户归并由平台完成';
 

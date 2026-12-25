@@ -311,6 +311,69 @@ export const TENDER_RADAR_DEMO_FIXTURE = Object.freeze({
   } satisfies TenantConfig,
 });
 
+const demoAccount = {
+  id: 'demo-account-001', name: '演示客户有限公司', creditCode: null, creditCodeMissing: true,
+  revision: 12, aliases: [{ id: 'demo-alias-001', alias: '演示客户' }],
+  createdAt: '2026-12-01T09:00:00+08:00', updatedAt: '2026-12-24T17:30:00+08:00',
+};
+
+const demoContact = {
+  id: 'demo-contact-001', accountId: demoAccount.id, name: '演示联系人', title: '采购经理',
+  phone: '13800000000', email: null, wechat: null, isPrimary: true, note: null,
+  revision: 13, createdAt: '2026-12-24T19:00:00+08:00', updatedAt: '2026-12-24T19:00:00+08:00',
+};
+
+const demoOpportunities = [
+  {
+    id: 'demo-opportunity-001', opportunityId: 'demo-opportunity-001',
+    primaryTenderId: 'demo-tender-001', tenderId: 'demo-tender-001',
+    title: '[演示] 某园区直饮水设备采购', stage: 'following', paused: false, status: 'following',
+    archiveState: 'active', ownerId: 'demo-user', ownerName: '演示用户',
+    accountId: demoAccount.id, accountName: demoAccount.name,
+    accountMatch: 'exact_name', creditCodeMissing: true, tenderCount: 1,
+    revision: 1, updatedAt: '2026-12-24T18:00:00+08:00',
+  },
+  {
+    id: 'demo-opportunity-002', opportunityId: 'demo-opportunity-002',
+    primaryTenderId: 'demo-tender-002', tenderId: 'demo-tender-002',
+    title: '[演示] 某医院直饮水年度维保', stage: 'lead', paused: false, status: 'new',
+    archiveState: 'active', ownerId: null, ownerName: null,
+    accountId: null, accountName: null,
+    accountMatch: null, creditCodeMissing: false, tenderCount: 1,
+    revision: 2, updatedAt: '2026-12-24T17:00:00+08:00',
+  },
+];
+
+const demoOpportunityDetail = {
+  ...demoOpportunities[0],
+  stageChangedAt: '2026-12-24T18:00:00+08:00',
+  archivedAt: null, archiveReason: null, archiveOverride: false,
+  account: { id: demoAccount.id, name: demoAccount.name, creditCode: null, revision: demoAccount.revision },
+  contacts: [demoContact],
+  tenders: [{ id: 'demo-tender-001', title: '[演示] 某园区直饮水设备采购', isPrimary: true, archiveState: 'active', stage: 'following', paused: false, revision: 1 }],
+  estimatedAmount: null,
+  allowedNextStages: ['bidding'], adminRollbackStages: [],
+  createdAt: '2026-12-01T09:00:00+08:00',
+};
+
+const demoOpportunityTimeline = [
+  { id: 'audit-1', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '阶段变更', actor: 'demo-user', actorName: '演示用户', edited: false, visibility: 'team',
+    payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'demo-tender-001' } },
+  { id: 'audit-2', kind: 'opportunity_archived', occurredAt: '2026-12-24T17:00:00+08:00', title: '商机归档', edited: false, visibility: 'team',
+    payload: { reason: 'manual_abandoned', previousStage: 'following', archiveStateBefore: 'active', archiveStateAfter: 'archived', tenderId: 'demo-tender-001' } },
+];
+
+function demoOpportunityWriteResult(id: string): Record<string, unknown> {
+  const base = demoOpportunities.find((row) => row.opportunityId === id) ?? demoOpportunities[0]!;
+  return {
+    id: base.opportunityId, opportunityId: base.opportunityId, tenderId: base.tenderId, revision: base.revision + 1,
+    contentVersion: 1, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null,
+    stage: base.stage, paused: base.paused, status: base.status, allowedNextStages: ['bidding'], adminRollbackStages: [],
+    ownerId: base.ownerId, ownerName: base.ownerName, accountId: base.accountId, accountMatch: base.accountMatch,
+    creditCodeMissing: base.creditCodeMissing, title: base.title, updatedAt: timestamp,
+  };
+}
+
 function demoData<T>(data: T): T {
   if (data instanceof Uint8Array) return data;
   const marker = { demonstrationOnly: true as const, fixture: TENDER_RADAR_FIXTURE_KIND };
@@ -499,9 +562,108 @@ export class TenderRadarMockTransport implements TenderRadarTransport {
     if (/^\/v1\/tenders\/[^/]+\/status$/.test(path)) {
       return response({ status: 'following', updatedAt: timestamp, ...record(request.json) }) as TenderRadarTransportResponse<T>;
     }
-    if (path === '/v1/opportunities') {
+    if (path === '/v1/opportunities' && request.method === 'POST') {
       const result: SharedOpportunityResult = { opportunityId: 'demo-opportunity-001', tenderId: 'demo-tender-002', privacy: 'team' };
       return response(result) as TenderRadarTransportResponse<T>;
+    }
+    if (path === '/v1/opportunities' && request.method === 'GET') {
+      const query = request.query ?? {};
+      const scope = String(query.scope ?? 'active');
+      const stage = query.stage === undefined ? undefined : String(query.stage).split(',');
+      const accountId = query.accountId === undefined ? undefined : String(query.accountId);
+      const q = query.q === undefined ? undefined : String(query.q).trim().toLowerCase();
+      const mine = query.mine === undefined ? 0 : Number(query.mine);
+      if (scope !== 'active' && scope !== 'archived' && scope !== 'all') {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'invalid scope' } } } as TenderRadarTransportResponse<T>;
+      }
+      if (stage && stage.some((entry) => !['lead','following','bidding','submitted','won','lost'].includes(entry))) {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'invalid stage' } } } as TenderRadarTransportResponse<T>;
+      }
+      if (query.accountId !== undefined && !accountId) {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'accountId must be a non-empty id' } } } as TenderRadarTransportResponse<T>;
+      }
+      if (query.q !== undefined && [...String(query.q)].length > 128) {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'q must be at most 128 characters' } } } as TenderRadarTransportResponse<T>;
+      }
+      if (query.mine !== undefined && mine !== 0 && mine !== 1) {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'mine must be 0 or 1' } } } as TenderRadarTransportResponse<T>;
+      }
+      if (query.limit !== undefined) {
+        const limit = Number(query.limit);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+          return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'limit must be between 1 and 100' } } } as TenderRadarTransportResponse<T>;
+        }
+      }
+      if (query.cursor === 'invalid' || query.cursor === 'bad') {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'invalid cursor' } } } as TenderRadarTransportResponse<T>;
+      }
+      const items = demoOpportunities.filter((row) => {
+        if (scope !== 'all' && row.archiveState !== scope) return false;
+        if (stage && !stage.includes(row.stage)) return false;
+        if (accountId !== undefined && row.accountId !== accountId) return false;
+        if (q && !row.title.toLowerCase().includes(q)) return false;
+        if (mine === 1 && row.ownerId !== 'demo-user') return false;
+        return true;
+      });
+      return response({ items, page: { hasMore: false } }) as TenderRadarTransportResponse<T>;
+    }
+    const opportunityTimelineMatch = /^\/v1\/opportunities\/([^/]+)\/timeline$/.exec(path);
+    if (opportunityTimelineMatch && request.method === 'GET') {
+      return response(demoOpportunityTimeline) as TenderRadarTransportResponse<T>;
+    }
+    const opportunityStageMatch = /^\/v1\/opportunities\/([^/]+)\/stage$/.exec(path);
+    if (opportunityStageMatch && request.method === 'PUT') {
+      const id = decodeURIComponent(opportunityStageMatch[1]!);
+      return response(demoOpportunityWriteResult(id)) as TenderRadarTransportResponse<T>;
+    }
+    const opportunityArchiveMatch = /^\/v1\/opportunities\/([^/]+)\/archive$/.exec(path);
+    if (opportunityArchiveMatch && request.method === 'POST') {
+      const id = decodeURIComponent(opportunityArchiveMatch[1]!);
+      const result = demoOpportunityWriteResult(id);
+      result.archiveState = 'archived';
+      result.archiveReason = 'manual_abandoned';
+      result.archivedAt = timestamp;
+      return response(result) as TenderRadarTransportResponse<T>;
+    }
+    const opportunityMatch = /^\/v1\/opportunities\/([^/]+)$/.exec(path);
+    if (opportunityMatch && request.method === 'GET') {
+      const id = decodeURIComponent(opportunityMatch[1]!);
+      if (id === 'missing') return notFound() as TenderRadarTransportResponse<T>;
+      const base = demoOpportunities.find((row) => row.opportunityId === id);
+      if (!base) return notFound() as TenderRadarTransportResponse<T>;
+      const detail = base.accountId === null
+        ? { ...demoOpportunityDetail, ...base, account: null, contacts: [], accountName: null, accountMatch: null, creditCodeMissing: false }
+        : { ...demoOpportunityDetail, ...base };
+      return response({ ...detail, id: base.opportunityId }) as TenderRadarTransportResponse<T>;
+    }
+    if (path === '/v1/accounts' && request.method === 'GET') {
+      const query = request.query ?? {};
+      if (query.q !== undefined && [...String(query.q)].length > 128) {
+        return { status: 400, headers: {}, data: { error: { code: 'VALIDATION_ERROR', message: 'q must be at most 128 characters' } } } as TenderRadarTransportResponse<T>;
+      }
+      const q = query.q === undefined ? undefined : String(query.q).trim().toLowerCase();
+      const items = [{ id: demoAccount.id, name: demoAccount.name, creditCode: demoAccount.creditCode, creditCodeMissing: demoAccount.creditCodeMissing, aliasCount: 1, opportunityCount: 1, revision: demoAccount.revision, updatedAt: demoAccount.updatedAt }]
+        .filter((row) => !q || row.name.toLowerCase().includes(q));
+      return response({ items, page: { hasMore: false } }) as TenderRadarTransportResponse<T>;
+    }
+    const accountContactsMatch = /^\/v1\/accounts\/([^/]+)\/contacts$/.exec(path);
+    if (accountContactsMatch && request.method === 'GET') {
+      return response({ items: [demoContact], page: { hasMore: false } }) as TenderRadarTransportResponse<T>;
+    }
+    if (accountContactsMatch && request.method === 'POST') {
+      const body = record(request.json);
+      return response({ ...demoContact, ...body, id: 'demo-contact-002', revision: 14 }, 201) as TenderRadarTransportResponse<T>;
+    }
+    const contactMatch = /^\/v1\/contacts\/([^/]+)$/.exec(path);
+    if (contactMatch && request.method === 'PATCH') {
+      const body = record(request.json);
+      return response({ ...demoContact, ...body, revision: demoContact.revision + 1 }) as TenderRadarTransportResponse<T>;
+    }
+    const accountMatch = /^\/v1\/accounts\/([^/]+)$/.exec(path);
+    if (accountMatch && request.method === 'GET') {
+      const id = decodeURIComponent(accountMatch[1]!);
+      if (id !== demoAccount.id) return notFound() as TenderRadarTransportResponse<T>;
+      return response(demoAccount) as TenderRadarTransportResponse<T>;
     }
     if (path === '/v1/uploads') {
       const result: UploadAttachmentResult = { uploadId: 'demo-upload-001', fileId: 'demo-file-001' };
