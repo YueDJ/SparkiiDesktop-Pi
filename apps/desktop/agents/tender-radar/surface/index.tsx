@@ -3201,7 +3201,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       onOpenAll={newsAllowed ? () => setNewsPanelOpen(true) : undefined}
       error={tickerNewsError}
       onRetry={() => void loadNewsNow()}
-      badge={modeLabel === 'mock' ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}
+      badge={modeLabel === 'mock' && !newsLoading ? <span className="badge purple" data-testid="mock-badge">演示数据</span> : null}
     />
     {effectiveIdentity === 'unconfirmed' ? <div className="radar-account-confirming" role="status" data-testid="account-confirming">正在确认账号…</div> : null}
     {effectiveIdentity === 'expired' ? <div className="radar-account-confirming" role="alert" data-testid="account-login-required">平台登录已失效，请重新登录</div> : null}
