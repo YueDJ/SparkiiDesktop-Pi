@@ -514,7 +514,9 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(put.idempotencyKey).toBeTruthy();
     expect(put.query ?? {}).toEqual({});
     expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailGetsBefore + 1);
-    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1/timeline')).toHaveLength(2);
+    // initial + manual refresh + exactly one post-write timeline refresh
+    await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities/opp_1/timeline')).toHaveLength(3));
+    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailGetsBefore + 1);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull());
     // after success backfill, new allowedNextStages + primary tender summary shown without second GET
     await screen.findByTestId('opp-stage-submitted');
@@ -654,6 +656,226 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(card.textContent).toContain('内容已下线');
     expect(card.textContent).toContain('这条商机已从平台删除');
     expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(2);
+  });
+
+  it('stage write success refreshes only timeline once: new event appears, old timeline stays while loading, no extra detail GET, no duplicate submit', async () => {
+    let detailCalls = 0;
+    let timelineCalls = 0;
+    let resolveRefresh: ((value: TenderRadarTransportResponse<unknown>) => void) | undefined;
+    const oldEvent: TenderTimelineItem = {
+      id: 'audit-old', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '旧事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const newEvent: TenderTimelineItem = {
+      id: 'audit-new', kind: 'stage_changed', occurredAt: '2026-12-24T20:00:00+08:00', title: '阶段变更', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'following', to: 'bidding', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') {
+        detailCalls += 1;
+        return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following', 'bidding'], adminRollbackStages: [], revision: 501 });
+      }
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') {
+        timelineCalls += 1;
+        if (timelineCalls === 1) return json([oldEvent]);
+        return new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveRefresh = resolve; });
+      }
+      if (request.path === '/v1/opportunities/opp_1/stage' && request.method === 'PUT') return json(WRITE_RESULT, 200, { etag: 'W/"502"' });
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    fireEvent.click(screen.getByText('智慧城市一期'));
+    await screen.findByTestId('opp-header');
+    await screen.findByText('旧事件');
+    expect(detailCalls).toBe(1);
+    expect(timelineCalls).toBe(1);
+    fireEvent.click(screen.getByTestId('opp-stage-bidding'));
+    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    const confirm = within(dialog).getByRole('button', { name: '确认更新' });
+    fireEvent.click(confirm); fireEvent.click(confirm); fireEvent.click(confirm);
+    await waitFor(() => expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1));
+    await waitFor(() => expect(resolveRefresh).toBeTruthy());
+    expect(timelineCalls).toBe(2);
+    expect(detailCalls).toBe(1);
+    // Old events stay visible while the post-write timeline refresh is in flight (no blank flash).
+    expect(screen.getByText('旧事件')).toBeTruthy();
+    expect(screen.queryByTestId('opp-timeline-empty')).toBeNull();
+    await act(async () => { resolveRefresh?.(json([newEvent, oldEvent])); });
+    await screen.findByText('阶段变更');
+    expect(screen.getByTestId('opp-timeline').textContent).toContain('跟进 → 投标中');
+    expect(screen.getByTestId('opp-stage-pill').textContent).toContain('投标中');
+    expect(screen.getByTestId('opp-tender-tender_1').textContent).toContain('r502');
+    expect(detailCalls).toBe(1);
+    expect(timelineCalls).toBe(2);
+    expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1);
+    expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull());
+  });
+
+  it('post-write timeline refresh failure keeps old events + persistent retryable/closable error card, no auto retry or write replay', async () => {
+    let timelineCalls = 0;
+    let timelineMode: 'ok' | 'fail' | 'recovered' = 'ok';
+    let putCalls = 0;
+    const oldEvent: TenderTimelineItem = {
+      id: 'audit-old', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '旧事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const recoveredEvent: TenderTimelineItem = {
+      id: 'audit-recovered', kind: 'stage_changed', occurredAt: '2026-12-24T20:00:00+08:00', title: '恢复事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'following', to: 'bidding', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following', 'bidding', 'submitted'], adminRollbackStages: [], revision: 501 });
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') {
+        timelineCalls += 1;
+        if (timelineCalls === 1) return json([oldEvent]);
+        if (timelineMode === 'fail') return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'timeline down' } }, 503);
+        if (timelineMode === 'recovered') return json([recoveredEvent]);
+        return json([]);
+      }
+      if (request.path === '/v1/opportunities/opp_1/stage' && request.method === 'PUT') {
+        putCalls += 1;
+        return json(putCalls === 1 ? WRITE_RESULT : { ...WRITE_RESULT, revision: 503, stage: 'submitted', allowedNextStages: [] });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    fireEvent.click(screen.getByText('智慧城市一期'));
+    await screen.findByText('旧事件');
+    timelineMode = 'fail';
+    fireEvent.click(screen.getByTestId('opp-stage-bidding'));
+    let dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(putCalls).toBe(1));
+    const card = await screen.findByTestId('opp-timeline-error');
+    expect(card.textContent).toContain('时间线读取失败：');
+    expect(screen.getByText('旧事件')).toBeTruthy();
+    expect(screen.queryByTestId('opp-timeline-empty')).toBeNull();
+    const callsAfterFailure = timelineCalls;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // No auto retry, no automatic write replay.
+    expect(timelineCalls).toBe(callsAfterFailure);
+    expect(putCalls).toBe(1);
+    timelineMode = 'recovered';
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }));
+    await screen.findByText('恢复事件');
+    expect(screen.queryByTestId('opp-timeline-error')).toBeNull();
+    expect(timelineCalls).toBe(callsAfterFailure + 1);
+    expect(putCalls).toBe(1);
+    // A second failed post-write refresh has a manually closable card; events stay visible.
+    timelineMode = 'fail';
+    fireEvent.click(screen.getByTestId('opp-stage-submitted'));
+    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(putCalls).toBe(2));
+    const card2 = await screen.findByTestId('opp-timeline-error');
+    expect(screen.getByText('恢复事件')).toBeTruthy();
+    fireEvent.click(within(card2).getByTestId('opp-timeline-error-close'));
+    expect(screen.queryByTestId('opp-timeline-error')).toBeNull();
+    expect(screen.getByText('恢复事件')).toBeTruthy();
+    expect(putCalls).toBe(2);
+  });
+
+  it('archive success triggers exactly one timeline refresh showing opportunity_archived without a detail GET or duplicate submit', async () => {
+    let timelineCalls = 0;
+    let detailCalls = 0;
+    const oldEvent: TenderTimelineItem = {
+      id: 'audit-old', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '旧事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const archivedEvent: TenderTimelineItem = {
+      id: 'audit-archive', kind: 'opportunity_archived', occurredAt: '2026-12-24T20:05:00+08:00', title: '商机归档', actorName: '张三', edited: false, visibility: 'team',
+      payload: { reason: 'manual_abandoned', previousStage: 'following', archiveStateBefore: 'active', archiveStateAfter: 'archived', tenderId: 'tender_1' },
+    };
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') {
+        detailCalls += 1;
+        return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following'], adminRollbackStages: [], revision: 501 });
+      }
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') {
+        timelineCalls += 1;
+        return json(timelineCalls === 1 ? [oldEvent] : [archivedEvent, oldEvent]);
+      }
+      if (request.path === '/v1/opportunities/opp_1/archive' && request.method === 'POST') {
+        return json({
+          ...WRITE_RESULT, revision: 502, stage: 'following', archiveState: 'archived',
+          archivedAt: '2026-12-24T20:05:00+08:00', archiveReason: 'manual_abandoned',
+          allowedNextStages: ['won', 'lost'], adminRollbackStages: [],
+        });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    fireEvent.click(screen.getByText('智慧城市一期'));
+    await screen.findByText('旧事件');
+    fireEvent.click(screen.getByTestId('opp-archive-button'));
+    const dialog = await screen.findByRole('dialog', { name: '放弃并归档' });
+    const confirm = within(dialog).getByRole('button', { name: '确认归档' });
+    fireEvent.click(confirm); fireEvent.click(confirm); fireEvent.click(confirm);
+    await waitFor(() => expect(f.transport.filtered('POST', '/v1/opportunities/opp_1/archive')).toHaveLength(1));
+    await screen.findByTestId('opp-archive-banner');
+    await waitFor(() => expect(timelineCalls).toBe(2));
+    await screen.findByText('商机归档');
+    expect(screen.getByTestId('opp-timeline').textContent).toContain('主动放弃');
+    expect(detailCalls).toBe(1);
+    expect(screen.queryByRole('dialog', { name: '放弃并归档' })).toBeNull();
+  });
+
+  it('concurrent write-triggered and manual timeline refreshes discard the stale out-of-order response', async () => {
+    let detailCalls = 0;
+    let timelineCalls = 0;
+    let resolveStale: ((value: TenderRadarTransportResponse<unknown>) => void) | undefined;
+    const oldEvent: TenderTimelineItem = {
+      id: 'audit-old', kind: 'stage_changed', occurredAt: '2026-12-24T18:00:00+08:00', title: '旧事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'lead', to: 'following', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const freshEvent: TenderTimelineItem = {
+      id: 'audit-fresh', kind: 'stage_changed', occurredAt: '2026-12-24T20:10:00+08:00', title: '最新事件', actorName: '张三', edited: false, visibility: 'team',
+      payload: { from: 'following', to: 'bidding', pausedFrom: false, pausedTo: false, rollback: false, tenderId: 'tender_1' },
+    };
+    const staleEvent: TenderTimelineItem = { ...oldEvent, id: 'audit-stale', title: '陈旧响应事件' };
+    const f = createFixture({ capability: readyCapability({ crm: true }) });
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [LIST_A], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') {
+        detailCalls += 1;
+        return json({ ...DETAIL_ACTIVE, allowedNextStages: ['following', 'bidding'], adminRollbackStages: [], revision: 501 });
+      }
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') {
+        timelineCalls += 1;
+        if (timelineCalls === 1) return json([oldEvent]);
+        if (timelineCalls === 2) return new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveStale = resolve; });
+        return json([freshEvent, oldEvent]);
+      }
+      if (request.path === '/v1/opportunities/opp_1/stage' && request.method === 'PUT') return json(WRITE_RESULT);
+      return undefined;
+    });
+    f.renderSurface();
+    await screen.findByText('智慧城市一期');
+    fireEvent.click(screen.getByText('智慧城市一期'));
+    await screen.findByText('旧事件');
+    fireEvent.click(screen.getByTestId('opp-stage-bidding'));
+    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(timelineCalls).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('最新事件');
+    expect(detailCalls).toBe(2);
+    expect(timelineCalls).toBe(3);
+    await act(async () => { resolveStale?.(json([staleEvent])); });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText('最新事件')).toBeTruthy();
+    expect(screen.queryByText('陈旧响应事件')).toBeNull();
+    expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1);
   });
 
   it('timeline 404 fixed copy; empty state only on success empty; retry keeps old content', async () => {
@@ -1256,22 +1478,43 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('DELETE /v1/tenders/:id/claim additive response merges top-level Tender fields (claim removed; accountMatch hint surfaces)', async () => {
+  it('DELETE /v1/tenders/:id/claim additive response merges top-level Tender fields, clears owner immediately (claim removed; accountMatch hint surfaces; old owner name gone; GET detail agrees)', async () => {
     const tender = {
       id: 'T-1', title: '带认领公告', kind: 'announcement', buyer: '采购人', region: '深圳', category: '直饮水',
       publishedAt: '2026-12-01T00:00:00+08:00', updatedAt: '2026-12-02T00:00:00+08:00', version: 1,
       contentVersion: 1, attachmentsVersion: 1, revision: 5, archiveState: 'active', archivedAt: null, archiveReason: null,
       sources: [], summary: '', hasDetail: false, privacy: 'team', opportunityId: 'opp_1', stage: 'following', paused: false,
       claim: { userId: 'u1', userName: '张三', claimedAt: '2026-12-24T18:00:00+08:00' },
+      followUp: { status: 'following', ownerUserId: 'u1', ownerName: '张三', updatedAt: '2026-12-02T00:00:00+08:00' },
+    };
+    let released = false;
+    const releasedOpp = {
+      ...LIST_A, id: 'opp_1', opportunityId: 'opp_1', primaryTenderId: 'T-1', tenderId: 'T-1', title: '带认领公告',
+      stage: 'following', paused: false, status: 'following', archiveState: 'active',
+      ownerId: null, ownerName: null, accountId: 'acc_1', accountName: '某客户有限公司', revision: 6,
+    };
+    const releasedDetail = {
+      ...DETAIL_ACTIVE, ...releasedOpp, archivedAt: null, archiveReason: null,
+      accountMatch: null, creditCodeMissing: false, contacts: [],
+      tenders: [{ id: 'T-1', title: '带认领公告', isPrimary: true, archiveState: 'active', stage: 'following', paused: false, revision: 6 }],
+      allowedNextStages: ['bidding'], adminRollbackStages: [],
     };
     const f = createFixture({ capability: readyCapability({ crm: true }) });
     baseRoutes(f.transport, (request) => {
-      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [tender], page: { hasMore: false } });
-      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') return json({ ...tender, attachments: [], versions: [] });
+      if (request.path === '/v1/opportunities' && request.method === 'GET') return json({ items: [releasedOpp], page: { hasMore: false } });
+      if (request.path === '/v1/opportunities/opp_1' && request.method === 'GET') return json(releasedDetail);
+      if (request.path === '/v1/opportunities/opp_1/timeline' && request.method === 'GET') return json([]);
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [released ? { ...tender, claim: undefined, followUp: { status: 'following', updatedAt: '2026-12-02T00:00:00+08:00' } } : tender], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/T-1' && request.method === 'GET') {
+        return json(released
+          ? { ...tender, claim: undefined, followUp: { status: 'following', updatedAt: '2026-12-02T00:00:00+08:00' }, attachments: [], versions: [] }
+          : { ...tender, attachments: [], versions: [] });
+      }
       if (request.path === '/v1/tenders/T-1/timeline' && request.method === 'GET') return json([]);
       if (request.path === '/v1/tenders/T-1/similar' && request.method === 'GET') return json({ items: [], page: { hasMore: false, total: 0 } });
       if (request.path === '/v1/tenders/T-1/document' && request.method === 'GET') return json({ tenderId: 'T-1', pages: [] });
       if (request.path === '/v1/tenders/T-1/claim' && request.method === 'DELETE') {
+        released = true;
         return json({
           released: true, opportunityId: 'opp_1', stage: 'following', paused: false,
           allowedNextStages: ['bidding'], adminRollbackStages: [], accountId: 'acc_1',
@@ -1288,13 +1531,29 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     fireEvent.click(screen.getByText('带认领公告'));
     await screen.findByTestId('claim-toggle');
     expect(screen.getByTestId('claim-toggle').textContent).toContain('取消认领');
+    expect((document.querySelector('[data-who="claim"]') as HTMLElement).textContent).toContain('张三');
+    const detailGetsBefore = f.transport.requests.filter((r) => r.method === 'GET' && r.path === '/v1/tenders/T-1').length;
     fireEvent.click(screen.getByTestId('claim-toggle'));
     const dialog = await screen.findByRole('dialog', { name: '取消认领' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认取消' }));
     await waitFor(() => expect(f.transport.filtered('DELETE', '/v1/tenders/T-1/claim')).toHaveLength(1));
     await waitFor(() => expect(screen.getByTestId('claim-toggle').textContent).toContain('认领并跟进'));
+    // Release clears local claim + followUp owner immediately; no stale owner name remains on screen.
+    const who = document.querySelector('[data-who="claim"]') as HTMLElement;
+    expect(who.textContent).toContain('未认领');
+    expect(document.body.textContent).not.toContain('张三');
+    // Release clears local state from the write response, without a follow-up GET detail.
+    expect(f.transport.requests.filter((r) => r.method === 'GET' && r.path === '/v1/tenders/T-1')).toHaveLength(detailGetsBefore);
     const hint = await screen.findByTestId('detail-match-hint');
     expect(hint.textContent).toContain('客户按统一社会信用代码精确匹配');
+    // P2 opportunity list/detail fetched after release also show unclaimed (no stale owner).
+    fireEvent.click(within(nav).getByRole('tab', { name: '机会' }));
+    const row = await screen.findByTestId('opportunity-row-opp_1');
+    expect(row.textContent).toContain('未认领');
+    expect(row.textContent).not.toContain('张三');
+    fireEvent.click(row);
+    await screen.findByTestId('opp-header');
+    expect(screen.getByTestId('opp-header').textContent).toContain('负责人：未认领');
   });
 });
 
