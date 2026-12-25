@@ -69,13 +69,19 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(text).toContain('付款金额大小写一致');
     expect(text).toContain('大小写金额不一致');
     expect(text).toContain('《中华人民共和国民法典》第五百七十七条（v2026.12）');
-    // 内部字段（entryId/checksum/seedVersion/reviewPointId/rule:）不得进入 Word 正文
+    // fixture 具体内部值（entryId/checksum/seedVersion/reviewPointId）不得进入 Word 正文
     expect(text).not.toContain('civil-577');
+    expect(text).not.toContain('civil-584');
     expect(text).not.toContain('a'.repeat(64));
-    expect(text).not.toContain('checksum');
-    expect(text).not.toContain('entryId');
-    expect(text).not.toContain('rule:');
-    expect(text).not.toMatch(/[0-9a-f]{64}/);
+    expect(text).not.toContain('checksum：');
+    expect(text).not.toContain('entryId：');
+    expect(text).not.toContain('rule:pay-001#cp1');
+    expect(text).not.toContain('rule:breach-001#cp1');
+    expect(text).not.toContain('seed-2026.12');
+    expect(text).toContain('必改：1 项');
+    expect(text).toContain('建议争取：2 项');
+    expect(text).not.toContain('必改（必改）');
+    expect(text).not.toContain('建议争取（建议争取）');
     expect(text).toContain('未在法规库找到对应依据');
     expect(text).toContain('公司采购管理办法.pdf');
     expect(text).toContain('账期原则上不超过30日');
@@ -102,7 +108,8 @@ describe('contract export docx — opinion（审查意见书）', () => {
     expect(appendix).toContain('片段：');
     expect(appendix).not.toContain('civil-577');
     expect(appendix).not.toContain('civil-584');
-    expect(appendix).not.toContain('checksum');
+    expect(appendix).not.toContain('checksum：');
+    expect(appendix).not.toContain('entryId：');
     expect(appendix).not.toContain('a'.repeat(64));
     // 无裸 JSON / base64
     expect(text).not.toMatch(/\{"/);
@@ -513,10 +520,11 @@ describe('contract export docx — revised（真实修订+批注）与 clean（�
     const visible = visibleText(xml);
     for (const word of NO_PASS_WORDS) expect(visible).not.toContain(word);
     expect(visible).not.toContain('采购合同标准模板');
-    // 有 pending 需法务确认项时给出人话提示，且内部标识不进正文
+    // 有 pending 需法务确认项时给出人话提示，且内部标识不进正文/批注
     expect(built.warnings.some((w) => w.includes('需法务确认'))).toBe(true);
-    for (const bad of ['rule:', 'checksum', 'entryId', 'civil-584', 'e'.repeat(64)]) {
+    for (const bad of ['rule:delivery-date#cp1', 'rule:equipment#cp1', 'civil-584', 'e'.repeat(64), 'checksum：', 'entryId：']) {
       expect(visible).not.toContain(bad);
+      expect(allComments).not.toContain(bad);
     }
   });
 

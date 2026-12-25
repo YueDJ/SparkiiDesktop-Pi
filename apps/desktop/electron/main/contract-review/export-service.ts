@@ -295,8 +295,23 @@ function normalizeStructure(raw: unknown, label: string): DocumentStructure {
     !isRecord(raw)
     || !Array.isArray(raw.blocks)
     || typeof raw.text !== 'string'
+    || (raw.tables !== undefined && !Array.isArray(raw.tables))
   ) {
     throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+  }
+  const allowedKinds = new Set(['heading', 'paragraph', 'table', 'listItem', 'pageBreak']);
+  for (const block of raw.blocks) {
+    if (
+      !isRecord(block)
+      || typeof block.id !== 'string'
+      || typeof block.kind !== 'string'
+      || !allowedKinds.has(block.kind)
+      || typeof block.text !== 'string'
+      || typeof block.charStart !== 'number'
+      || typeof block.charEnd !== 'number'
+    ) {
+      throw new ExportFailure('STRUCTURE_INVALID', `${label}损坏，请重新审核后再导出`, false);
+    }
   }
   const parserVersion = typeof raw.parserVersion === 'string' && raw.parserVersion.trim()
     ? raw.parserVersion
@@ -308,12 +323,14 @@ function assertStructureMatchesMeta(
   structure: DocumentStructure,
   meta: ContractReviewMeta,
   storedTextSha?: string,
+  fallbackSha?: string,
 ): void {
   const actual = sha256Hex(structure.text);
   if (storedTextSha && storedTextSha !== actual) {
     throw new ExportFailure('STRUCTURE_INVALID', '合同结构记录校验失败，请重新审核后再导出', false);
   }
-  const expected = typeof meta?.document?.sha256 === 'string' ? meta.document.sha256.trim() : '';
+  const metaSha = typeof meta?.document?.sha256 === 'string' ? meta.document.sha256.trim() : '';
+  const expected = metaSha || (typeof fallbackSha === 'string' ? fallbackSha.trim() : '');
   if (expected && expected !== actual) {
     throw new ExportFailure('STRUCTURE_MISMATCH', '合同结构记录与审核时的原文不一致，请重新审核后再导出', false);
   }
@@ -338,6 +355,7 @@ async function loadStructureFor(
     reviewId: string;
     reviewDir: string;
     meta: ContractReviewMeta;
+    expectedSha?: string;
   },
 ): Promise<LoadedStructure> {
   const file = join(args.reviewDir, 'structure.json');
@@ -358,8 +376,9 @@ async function loadStructureFor(
       throw new ExportFailure('STRUCTURE_INVALID', '合同结构记录损坏，请重新审核后再导出', false);
     }
     const structure = normalizeStructure(parsed, '合同结构记录');
+    assertStructureHasContractBody(structure);
     const storedTextSha = isRecord(parsed) && typeof parsed.textSha256 === 'string' ? parsed.textSha256 : undefined;
-    assertStructureMatchesMeta(structure, args.meta, storedTextSha);
+    assertStructureMatchesMeta(structure, args.meta, storedTextSha, args.expectedSha);
     return { structure, source: 'stored' };
   }
   if (!deps.loadStructure) {
@@ -381,7 +400,9 @@ async function loadStructureFor(
     throw new ExportFailure('STRUCTURE_UNAVAILABLE', '合同结构缺失且重建结果为空，请重新审核后再导出', true);
   }
   const structure = normalizeStructure(rebuilt, '重建的合同结构');
-  assertStructureMatchesMeta(structure, args.meta);
+  // 先校验非空/一致性再写盘：空的 OCR/重建结果绝不能先落 structure.json 毒化后续导出。
+  assertStructureHasContractBody(structure);
+  assertStructureMatchesMeta(structure, args.meta, undefined, args.expectedSha);
   try {
     await writeDocumentStructure(deps.dataDir, args.userKey, args.reviewId, structure, { source: 'rebuilt' });
   } catch {
@@ -409,7 +430,7 @@ export function buildExportPresentation(input: {
     `导出位置：当前工作区 ${CONTRACT_EXPORT_REL_DIR}/${input.fileName}`,
     `发现总数：${counts.total}；必改 ${counts.mustFix}；建议争取 ${counts.negotiate}；需确认 ${counts.lowConfirm}；需法务确认 ${decisionNeedsLegal}；已采纳 ${decisionSummary.accepted}`,
     ...(input.kind !== 'opinion'
-      ? [`${kindLabel}始终包含完整原合同正文${decisionSummary.accepted === 0 ? '（当前已采纳 0 条：仅原文）' : ''}；未定位项列入文末「未自动应用的建议」。`]
+      ? [`${kindLabel}始终包含完整原合同正文${decisionSummary.accepted === 0 ? '（当前已采纳 0 条：仅原文）' : ''}；无法定位或重叠的已采纳/需法务项列入文末「未自动应用的建议」。`]
       : []),
     '此操作将写入本地工作区文件，需要你的审批。',
   ];
@@ -612,13 +633,23 @@ export class ContractExportService {
         base = disk?.bundle ?? null;
       }
       if (base) {
+        // 归属校验必须在任何结构加载/重建/写盘副作用之前。
+        if (base.meta.sessionId !== sessionId || base.meta.userKey !== userKey) {
+          return errorResult('REVIEW_FORBIDDEN', '无权导出该审核记录', false, kind);
+        }
+        if (base.result.sessionId !== sessionId || base.result.reviewId !== reviewId) {
+          return errorResult('REVIEW_FORBIDDEN', '审核记录与会话不匹配', false, kind);
+        }
         // 意见书不需要合同结构，也不允许借导出触发结构重解析。
         if (kind === 'revised' || kind === 'clean') {
+          const resultShaRaw = (base.result.document as { sha256?: unknown } | undefined)?.sha256;
+          const expectedSha = typeof resultShaRaw === 'string' ? resultShaRaw : undefined;
           const loadedStructure = await loadStructureFor(this.deps, {
             userKey,
             reviewId,
             reviewDir,
             meta: base.meta,
+            ...(expectedSha ? { expectedSha } : {}),
           });
           structure = loadedStructure.structure;
           structureSource = loadedStructure.source;
@@ -634,12 +665,6 @@ export class ContractExportService {
     }
     if (!loaded) {
       return errorResult('REVIEW_NOT_FOUND', '未找到审核记录，请重新审核', false, kind);
-    }
-    if (loaded.meta.sessionId !== sessionId || loaded.meta.userKey !== userKey) {
-      return errorResult('REVIEW_FORBIDDEN', '无权导出该审核记录', false, kind);
-    }
-    if (loaded.result.sessionId !== sessionId || loaded.result.reviewId !== reviewId) {
-      return errorResult('REVIEW_FORBIDDEN', '审核记录与会话不匹配', false, kind);
     }
     if ((kind === 'revised' || kind === 'clean') && !loaded.structure) {
       return errorResult('STRUCTURE_UNAVAILABLE', '合同结构缺失，请重新审核后再导出', true, kind);

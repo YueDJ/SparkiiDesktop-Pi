@@ -12,6 +12,10 @@ import {
 } from '../electron/main/contract-review/export-service.js';
 import { runContractOrchestrator } from '../electron/main/contract-review/orchestrator.js';
 import { readReviewMeta, reviewDirPath } from '../electron/main/contract-review/review-store.js';
+import { rebuildContractStructure } from '../electron/main/contract-review/structure-rebuild.js';
+import { deriveFindingCounts, humanizeExportError } from '../agents/contract-review/surface/state/contract-view-state.js';
+import { editableModelFromStructure, planEditableDoc } from '../shared/contract-review/export/model.js';
+import { buildContractExportDocx } from '../electron/main/contract-review/export-docx.js';
 import { buildBusinessAction, toMainAdmissionToken } from '../electron/main/security/connector-action-executor.js';
 import { createConnectorExportAudit } from '../electron/main/security/action-audit.js';
 import { adaptContractConfig } from '../shared/contract-review/config/platform-adapter.js';
@@ -31,6 +35,7 @@ import {
   makePlainStructure,
   makeResult,
   makeReviewItem,
+  makeTemplateCheck,
   readJson,
   reviewDirOf,
   writeReviewFiles,
@@ -218,13 +223,16 @@ async function baseDirs() {
   return { base, dataDir, workspace };
 }
 
-async function docText(buffer: Buffer): Promise<string> {
-  const xml = zipText(buffer, 'word/document.xml');
+function xmlVisibleText(xml: string): string {
   const out: string[] = [];
   for (const match of xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)) {
     out.push((match[1] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
   }
   return out.join('');
+}
+
+async function docText(buffer: Buffer): Promise<string> {
+  return xmlVisibleText(zipText(buffer, 'word/document.xml'));
 }
 
 describe('contract export — structure single source of truth', () => {
@@ -426,23 +434,16 @@ describe('contract export — structure single source of truth', () => {
 });
 
 describe('contract export — three kinds semantics, de-internalization and DOCX styles', () => {
-  it('zero accepted / all accepted / needsLegal-only all render full original body with distinguishable content', async () => {
+  it('zero-accepted-no-legal / needs-legal-only / all-accepted all render full original body with correct semantics', async () => {
     const scenarios = [
       {
-        name: 'zero-accepted',
+        name: 'zero-accepted-no-legal',
         decisions: makeDecisionsFile({
           'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'pending', chosenTier: 'must_hold', finalText: '验收后 30 日内付款', needsLegal: false }),
-          'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'pending', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: true }),
+          'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'pending', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: false }),
         }),
         expectAccepted: false,
-      },
-      {
-        name: 'all-accepted',
-        decisions: makeDecisionsFile({
-          'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'accepted', chosenTier: 'must_hold', finalText: '验收合格后 20 日内付款', needsLegal: false }),
-          'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'accepted', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: false }),
-        }),
-        expectAccepted: true,
+        expectLegalComments: false,
       },
       {
         name: 'needs-legal-only',
@@ -451,6 +452,16 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
           'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'pending', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: true }),
         }),
         expectAccepted: false,
+        expectLegalComments: true,
+      },
+      {
+        name: 'all-accepted',
+        decisions: makeDecisionsFile({
+          'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'accepted', chosenTier: 'must_hold', finalText: '验收合格后 20 日内付款', needsLegal: false }),
+          'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'accepted', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: false }),
+        }),
+        expectAccepted: true,
+        expectLegalComments: false,
       },
     ];
 
@@ -488,15 +499,21 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
         const xml = zipText(bytes, 'word/document.xml');
         const text = await docText(bytes);
         docs[kind] = { bytes, xml, text, warnings: res.warnings ?? [] };
-        expect(text).not.toMatch(/[0-9a-f]{64}/);
-        expect(text).not.toContain('checksum');
-        expect(text).not.toContain('entryId');
-        expect(text).not.toContain('rule:');
-        expect(text).not.toContain('seed-2026');
-        // all three kinds have real, content-distinct bodies; revised/clean always include original contract body
+        // fixture 具体内部值不得进入正文（不用全局 checksum/rule: 以免误杀真实合同原文）
+        expect(text).not.toContain('e'.repeat(64));
+        expect(text).not.toContain('civil-584');
+        expect(text).not.toContain('rule:pay-term#cp1');
+        expect(text).not.toContain('rule:legal-cap#cp1');
+        expect(text).not.toContain('seed-2026.12');
+        expect(text).not.toContain('checksum：');
+        expect(text).not.toContain('entryId：');
         if (kind === 'opinion') {
           expect(text).toContain('合同审查意见书');
           expect(text).toContain('《中华人民共和国民法典》第五百八十四条');
+          expect(text).toContain('必改：1 项');
+          expect(text).toContain('建议争取：1 项');
+          expect(text).not.toContain('必改（必改）');
+          expect(text).not.toContain('建议争取（建议争取）');
         } else {
           expect(text).toContain('第一条 付款');
           expect(text).toContain('第二条 赔偿');
@@ -509,14 +526,13 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
           }
         }
       }
-      // 三版内容真实可区分
       expect(docs.opinion.text).not.toBe(docs.revised.text);
       expect(docs.opinion.text).not.toBe(docs.clean.text);
-      expect(docs.revised.xml).toMatch(/<w:(?:ins|del|commentRangeStart)\b/);
-      expect(docs.clean.xml).not.toMatch(/<w:(?:ins|del|commentRangeStart)\b/);
       if (scenario.expectAccepted) {
         expect(docs.revised.xml).toContain('<w:ins');
         expect(docs.revised.xml).toContain('<w:del');
+        expect(docs.revised.xml).toMatch(/<w:commentRangeStart\b/);
+        expect(docs.clean.xml).not.toMatch(/<w:(?:ins|del|commentRangeStart)\b/);
         expect(docs.clean.text).toContain('验收合格后 20 日内付款');
         expect(docs.clean.text).not.toContain('验收后 60 日内付款');
       } else {
@@ -524,19 +540,157 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
         expect(docs.revised.xml).not.toContain('<w:del');
         expect(docs.clean.text).toContain('验收后 60 日内付款');
       }
-      // 零 accepted / needsLegal-only 时修订版通过批注与清洁版区分（正文都必须是完整原合同）
-      expect(docs.revised.xml).not.toBe(docs.clean.xml);
-      if (!scenario.expectAccepted) {
+      if (scenario.expectLegalComments) {
         expect(zipNames(docs.revised.bytes)).toContain('word/comments.xml');
         expect(zipNames(docs.clean.bytes)).not.toContain('word/comments.xml');
         expect(zipText(docs.revised.bytes, 'word/comments.xml')).toContain('需法务确认');
+        expect(docs.revised.xml).not.toBe(docs.clean.xml);
+      } else if (!scenario.expectAccepted) {
+        expect(zipNames(docs.revised.bytes)).not.toContain('word/comments.xml');
+        expect(zipNames(docs.clean.bytes)).not.toContain('word/comments.xml');
+        expect(docs.revised.warnings).toContain('当前没有已采纳的修改，修订版仅包含原合同正文。');
+        expect(docs.clean.warnings).toContain('当前没有已采纳的修改，清洁版仅包含原合同正文。');
+      }
+      if (!scenario.expectAccepted) {
         expect(docs.revised.warnings.some((w) => w.includes('没有已采纳'))).toBe(true);
         expect(docs.clean.warnings.some((w) => w.includes('没有已采纳'))).toBe(true);
       }
     }
   });
 
-  it('DOCX style system: eastAsia font, 1.5 line spacing, paragraph spacing, explicit table column widths and readable layout', async () => {
+  it('sanitizes internal snake_case rationale topics and never emits templateId into document/comments/docProps', async () => {
+    const { dataDir, workspace } = await baseDirs();
+    const structure = bodyStructure();
+    const { pay, legal } = makeItems(structure);
+    pay.rationale = '缺失条款主题「party_basic_info」：缺少必要要素关键词：统一社会信用代码。';
+    legal.rationale = '缺失条款主题「confidentiality_scope_and_term」：未找到相关条款。';
+    const result = makeResult({
+      items: [pay, legal],
+      templateCheck: makeTemplateCheck({
+        template: { templateId: 'tpl-secret-internal-001' } as any,
+        templateAccess: 'ok',
+        comparisonEnabled: true,
+        status: 'evaluated',
+      }),
+    });
+    const decisions = makeDecisionsFile({
+      'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'accepted', chosenTier: 'must_hold', finalText: '验收后 30 日内付款', needsLegal: false }),
+      'rule:legal-cap#cp1': makeDecision({ reviewPointId: 'rule:legal-cap#cp1', status: 'pending', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: true }),
+    });
+    await writeReviewFiles({
+      dataDir,
+      result,
+      decisions,
+      structure,
+      meta: {
+        document: {
+          fileName: '合同.docx',
+          path: join(workspace, 'input', '合同.docx'),
+          kind: 'docx',
+          parserVersion: structure.parserVersion,
+          sha256: sha256Hex(structure.text),
+        },
+      },
+    });
+    const h = await makeService({ dataDir, workspace });
+    for (const kind of ['opinion', 'revised'] as const) {
+      const res = await h.service.export({
+        sessionId: TEST_SESSION_ID,
+        reviewId: TEST_REVIEW_ID,
+        kind,
+        fileName: `sanitize_${kind}.docx`,
+      });
+      expect(res.ok).toBe(true);
+      const bytes = await readFile(res.targetPath!);
+      const docXml = zipText(bytes, 'word/document.xml');
+      const commentsXml = zipNames(bytes).includes('word/comments.xml') ? zipText(bytes, 'word/comments.xml') : '';
+      const props = ['docProps/core.xml', 'docProps/app.xml', 'docProps/custom.xml']
+        .filter((name) => zipNames(bytes).includes(name))
+        .map((name) => zipText(bytes, name))
+        .join('\n');
+      const visible = [xmlVisibleText(docXml), xmlVisibleText(commentsXml)].join('\n');
+      for (const text of [visible, props]) {
+        expect(text).not.toContain('party_basic_info');
+        expect(text).not.toContain('confidentiality_scope_and_term');
+        expect(text).not.toContain('tpl-secret-internal-001');
+      }
+      expect(visible).not.toMatch(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/);
+      if (kind === 'opinion') {
+        expect(visible).toContain('当前模板');
+        expect(visible).not.toContain('付款账期上限（');
+      }
+      if (kind === 'revised') {
+        expect(xmlVisibleText(commentsXml)).toContain('付款账期上限');
+        expect(xmlVisibleText(commentsXml)).toContain('赔偿责任上限');
+      }
+    }
+  });
+
+  it('records overlapping needsLegal items in appendix/warnings and unappliedCount counts all unapplied entries', async () => {
+    const structure = makePlainStructure('第一条 付款\n甲方应于验收后 60 日内付款。');
+    const quote = '验收后 60 日内付款';
+    const pay = makeReviewItem({
+      reviewPointId: 'rule:pay-term#cp1',
+      ruleId: 'pay-term',
+      quote,
+      anchor: findQuoteAnchor(structure, quote),
+      rationale: '账期过长',
+      proposedText: '验收后 30 日内付款',
+      evidence: [{ kind: 'rule', ruleId: 'pay-term', title: '付款账期上限' }],
+    });
+    const legal = makeReviewItem({
+      reviewPointId: 'rule:legal-overlap#cp1',
+      ruleId: 'legal-overlap',
+      category: 'breach',
+      severity: 'medium',
+      negotiationTier: 'legal_confirm',
+      quote,
+      anchor: findQuoteAnchor(structure, quote),
+      rationale: '与已采纳修改重叠，需法务确认',
+      proposedText: '乙方赔偿以合同总价为上限',
+      legalBasisStatus: 'not_found',
+      legalBasisRefs: [],
+      legalConfirmDefault: true,
+      needsConfirm: false,
+      evidence: [{ kind: 'rule', ruleId: 'legal-overlap', title: '重叠需法务确认' }],
+    });
+    const result = makeResult({ items: [pay, legal] });
+    const decisions = makeDecisionsFile({
+      'rule:pay-term#cp1': makeDecision({ reviewPointId: 'rule:pay-term#cp1', status: 'accepted', chosenTier: 'must_hold', finalText: '验收后 30 日内付款', needsLegal: false }),
+      'rule:legal-overlap#cp1': makeDecision({ reviewPointId: 'rule:legal-overlap#cp1', status: 'pending', chosenTier: 'legal_confirm', finalText: '乙方赔偿以合同总价为上限', needsLegal: true }),
+    });
+    const model = editableModelFromStructure(structure);
+    const plan = planEditableDoc(model, [pay, legal], decisions);
+    const overlap = plan.unapplied.find((entry) => entry.item.reviewPointId === 'rule:legal-overlap#cp1');
+    expect(overlap?.reason).toBe('overlap');
+    const built = await buildContractExportDocx('revised', { result, decisions, structure, timestamp: '2026-12-24T12:00:00.000Z' });
+    expect(built.unappliedCount).toBe(1);
+    expect(built.warnings.some((w) => w.includes('需法务确认事项未能定位或与其他批注重叠'))).toBe(true);
+    expect(xmlVisibleText(zipText(built.buffer, 'word/document.xml'))).toContain('未自动应用的建议');
+    expect(xmlVisibleText(zipText(built.buffer, 'word/document.xml'))).toContain('重叠需法务确认');
+  });
+
+  it('UI anchor-degraded count uses shared predicate excluding ignored, and structure errors humanize readably', () => {
+    const structure = bodyStructure();
+    const degraded = makeReviewItem({ reviewPointId: 'rule:a#cp1', anchor: { charStart: 0, charEnd: 4, verified: false } });
+    const normal = makeReviewItem({ reviewPointId: 'rule:b#cp1', anchor: { charStart: 0, charEnd: 4, verified: true, confidence: 'exact' } });
+    const ignoredDegraded = makeReviewItem({ reviewPointId: 'rule:c#cp1', anchor: { charStart: 0, charEnd: 4, verified: false } });
+    const decisions = {
+      'rule:a#cp1': makeDecision({ reviewPointId: 'rule:a#cp1', status: 'pending', needsLegal: false }),
+      'rule:b#cp1': makeDecision({ reviewPointId: 'rule:b#cp1', status: 'pending', needsLegal: false }),
+      'rule:c#cp1': makeDecision({ reviewPointId: 'rule:c#cp1', status: 'ignored', needsLegal: false }),
+    };
+    const counts = deriveFindingCounts([degraded, normal, ignoredDegraded], decisions);
+    expect(counts.unlocated).toBe(1);
+    expect(structure.blocks.length).toBeGreaterThan(0);
+    for (const code of ['STRUCTURE_EMPTY', 'STRUCTURE_MISMATCH', 'STRUCTURE_INVALID', 'STRUCTURE_UNAVAILABLE']) {
+      const human = humanizeExportError({ code, message: 'x' });
+      expect(human.title).toContain('合同结构');
+      expect(human.detail).toContain('重新审核');
+    }
+  });
+
+  it('DOCX style system: eastAsia font, 12pt, 1.5 line spacing, paragraph spacing, explicit table column widths and readable layout', async () => {
     const { dataDir, workspace } = await baseDirs();
     const structure = bodyStructure();
     const { pay, legal } = makeItems(structure);
@@ -570,6 +724,7 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
       const styles = zipText(bytes, 'word/styles.xml');
       expect(xml).toContain('w:eastAsia="微软雅黑"');
       expect(styles).toContain('w:eastAsia="微软雅黑"');
+      expect(xml).toContain('w:sz w:val="24"');
       // 1.5 倍行距（line>240）与段后间距（after>0）
       const lines = [...xml.matchAll(/w:line="(\d+)"/g)].map((m) => Number(m[1]));
       expect(lines.length).toBeGreaterThan(0);
@@ -580,21 +735,235 @@ describe('contract export — three kinds semantics, de-internalization and DOCX
       expect(Math.min(...afters)).toBeGreaterThan(0);
       // 页边距
       expect(xml).toMatch(/<w:pgMar\b[^>]*w:left="1134"/);
-      // 表格显式列宽（不能是默认 100 twips）
-      const gridCols = [...xml.matchAll(/<w:gridCol\b[^>]*w:w="(\d+)"/g)].map((m) => Number(m[1]));
-      if (gridCols.length > 0) {
-        expect(gridCols.every((w) => w >= 1000)).toBe(true);
-        expect(gridCols.some((w) => w >= 2000)).toBe(true);
-        expect(gridCols.every((w) => w !== 100)).toBe(true);
+      // 表格显式列宽（不能是默认 100 twips；每张表总宽不超过版心 9638）
+      const tableGrids = [...xml.matchAll(/<w:tbl>[\s\S]*?<\/w:tbl>/g)].map((tableMatch) =>
+        [...tableMatch[0].matchAll(/<w:gridCol\b[^>]*w:w="(\d+)"/g)].map((m) => Number(m[1])),
+      );
+      if (tableGrids.length > 0) {
+        for (const gridCols of tableGrids) {
+          expect(gridCols.length).toBeGreaterThan(0);
+          expect(gridCols.every((w) => w >= 1000)).toBe(true);
+          expect(gridCols.some((w) => w >= 2000)).toBe(true);
+          expect(gridCols.every((w) => w !== 100)).toBe(true);
+          expect(gridCols.reduce((sum, w) => sum + w, 0)).toBeLessThanOrEqual(9638);
+        }
       } else {
-        // 修订/清洁版无表格时至少应保证正文样式存在
         expect(xml).toContain('w:spacing');
       }
       if (kind === 'opinion') {
-        expect(gridCols.length).toBeGreaterThan(0);
+        expect(tableGrids.length).toBeGreaterThan(0);
         expect(xml).toContain('<w:tblBorders>');
         expect(xml).toContain('<w:tblCellMar>');
       }
     }
+  });
+
+  it('editable table widths stay within content width for many columns and favor longer text columns', async () => {
+    const columns = 20;
+    const cells = Array.from({ length: columns }, (_, colIndex) => ({
+      colIndex,
+      text: colIndex === 0 ? '短' : `第${colIndex + 1}列内容较长文本`,
+      charStart: 0,
+      charEnd: 1,
+    }));
+    const manyColStructure: DocumentStructure = {
+      parserVersion: 'doc-struct-v1',
+      text: '表',
+      blocks: [{ id: 'b0', kind: 'table', charStart: 0, charEnd: 1, text: '表', tableId: 't1' }],
+      tables: [{
+        id: 't1',
+        blockId: 'b0',
+        charStart: 0,
+        charEnd: 1,
+        rows: [{ rowIndex: 0, cells }],
+      }],
+    };
+    const emptyResult = makeResult({ items: [] });
+    const builtMany = await buildContractExportDocx('revised', {
+      result: emptyResult,
+      decisions: makeDecisionsFile({}),
+      structure: manyColStructure,
+      timestamp: '2026-12-24T12:00:00.000Z',
+    });
+    const manyGrid = [...zipText(builtMany.buffer, 'word/document.xml').matchAll(/<w:gridCol\b[^>]*w:w="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(manyGrid).toHaveLength(columns);
+    expect(manyGrid.every((w) => w >= 1)).toBe(true);
+    expect(manyGrid.reduce((sum, w) => sum + w, 0)).toBeLessThanOrEqual(9638);
+
+    const twoCells = (left: string, right: string) => ([
+      { colIndex: 0, text: left, charStart: 0, charEnd: 1 },
+      { colIndex: 1, text: right, charStart: 0, charEnd: 1 },
+    ]);
+    const twoColStructure: DocumentStructure = {
+      parserVersion: 'doc-struct-v1',
+      text: '表',
+      blocks: [{ id: 'b0', kind: 'table', charStart: 0, charEnd: 1, text: '表', tableId: 't1' }],
+      tables: [{
+        id: 't1',
+        blockId: 'b0',
+        charStart: 0,
+        charEnd: 1,
+        rows: [
+          { rowIndex: 0, cells: twoCells('项', '说明') },
+          { rowIndex: 1, cells: twoCells('1', '这是一段明显更长的合同条款内容说明文字') },
+        ],
+      }],
+    };
+    const builtTwo = await buildContractExportDocx('revised', {
+      result: emptyResult,
+      decisions: makeDecisionsFile({}),
+      structure: twoColStructure,
+      timestamp: '2026-12-24T12:00:00.000Z',
+    });
+    const twoGrid = [...zipText(builtTwo.buffer, 'word/document.xml').matchAll(/<w:gridCol\b[^>]*w:w="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(twoGrid).toHaveLength(2);
+    expect(twoGrid[1]!).toBeGreaterThan(twoGrid[0]!);
+    expect(twoGrid[0]! + twoGrid[1]!).toBeLessThanOrEqual(9638);
+  });
+});
+
+describe('contract export — structure rebuild guards and validation hardening', () => {
+  it('empty rebuild returns STRUCTURE_EMPTY without writing/poisoning structure.json; retry can rebuild', async () => {
+    const { dataDir, workspace } = await baseDirs();
+    const structure = bodyStructure();
+    const { pay, legal } = makeItems(structure);
+    const result = makeResult({ items: [pay, legal] });
+    await writeReviewFiles({
+      dataDir,
+      result,
+      decisions: makeDecisionsFile({}),
+      meta: {
+        document: {
+          fileName: 'old-empty-rebuild.pdf',
+          path: join(workspace, 'input', 'old-empty-rebuild.pdf'),
+          kind: 'pdf',
+          parserVersion: structure.parserVersion,
+          sha256: sha256Hex(structure.text),
+        },
+      },
+    });
+    const reviewDir = reviewDirOf(dataDir);
+    let calls = 0;
+    const h = await makeService({
+      dataDir,
+      workspace,
+      loadStructure: async () => {
+        calls += 1;
+        return calls === 1 ? { ...structure, blocks: [] } : structure;
+      },
+    });
+    const first = await h.service.export({
+      sessionId: TEST_SESSION_ID,
+      reviewId: TEST_REVIEW_ID,
+      kind: 'revised',
+      fileName: 'empty_rebuild_first.docx',
+    });
+    expect(first.ok).toBe(false);
+    expect(first.error?.code).toBe('STRUCTURE_EMPTY');
+    expect(calls).toBe(1);
+    expect(h.events).toEqual([]);
+    expect(existsSync(join(reviewDir, 'structure.json'))).toBe(false);
+
+    const second = await h.service.export({
+      sessionId: TEST_SESSION_ID,
+      reviewId: TEST_REVIEW_ID,
+      kind: 'revised',
+      fileName: 'empty_rebuild_second.docx',
+    });
+    expect(second.ok).toBe(true);
+    expect(calls).toBe(2);
+    const stored = await readJson<any>(join(reviewDir, 'structure.json'));
+    expect(stored.blocks.length).toBeGreaterThan(0);
+  });
+
+  it('rejects tampered stored textSha256 even when meta.document.sha256 matches text', async () => {
+    const { dataDir, workspace } = await baseDirs();
+    const structure = bodyStructure();
+    const { pay, legal } = makeItems(structure);
+    const result = makeResult({ items: [pay, legal] });
+    await writeReviewFiles({
+      dataDir,
+      result,
+      decisions: makeDecisionsFile({}),
+      structure: { ...structure, textSha256: '0'.repeat(64) } as any,
+      meta: {
+        document: {
+          fileName: '合同.docx',
+          path: join(workspace, 'input', '合同.docx'),
+          kind: 'docx',
+          parserVersion: structure.parserVersion,
+          sha256: sha256Hex(structure.text),
+        },
+      },
+    });
+    const h = await makeService({ dataDir, workspace });
+    const res = await h.service.export({
+      sessionId: TEST_SESSION_ID,
+      reviewId: TEST_REVIEW_ID,
+      kind: 'clean',
+      fileName: 'tampered.docx',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('STRUCTURE_INVALID');
+    expect(h.events).toEqual([]);
+  });
+
+  it('validates review ownership before loading/rebuilding structure (no side-effect write)', async () => {
+    const { dataDir, workspace } = await baseDirs();
+    const structure = bodyStructure();
+    const { pay, legal } = makeItems(structure);
+    const result = makeResult({ sessionId: 'other-session', items: [pay, legal] });
+    await writeReviewFiles({
+      dataDir,
+      sessionId: 'other-session',
+      result,
+      decisions: makeDecisionsFile({}),
+      meta: {
+        document: {
+          fileName: '合同.docx',
+          path: join(workspace, 'input', '合同.docx'),
+          kind: 'docx',
+          parserVersion: structure.parserVersion,
+          sha256: sha256Hex(structure.text),
+        },
+      },
+    });
+    const rebuild = vi.fn(async () => structure);
+    const h = await makeService({ dataDir, workspace, loadStructure: rebuild });
+    const res = await h.service.export({
+      sessionId: TEST_SESSION_ID,
+      reviewId: TEST_REVIEW_ID,
+      kind: 'revised',
+      fileName: 'forbidden.docx',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('REVIEW_FORBIDDEN');
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(h.loadStructure).not.toHaveBeenCalled();
+    expect(existsSync(join(reviewDirOf(dataDir), 'structure.json'))).toBe(false);
+  });
+
+  it('rebuildContractStructure uses real executeDocumentRead OCR chain for scanned PDF (no native text layer)', async () => {
+    const { workspace } = await baseDirs();
+    const pdfPath = join(workspace, 'input', 'scan.pdf');
+    await mkdir(join(workspace, 'input'), { recursive: true });
+    await writeFile(pdfPath, Buffer.from('%PDF-1.4 scan'));
+    const markdown = '# 第 1 页\n第一条 合同正文\n甲方应于验收后 30 日内付款。';
+    const structure = await rebuildContractStructure({
+      documentPath: pdfPath,
+      sessionId: TEST_SESSION_ID,
+      actor: 'tester',
+      deps: {
+        probePdf: async () => ({ textLayer: '', pageCount: 1, pages: [''] }),
+        enqueueParse: vi.fn(async () => ({ markdown, pages: [{ page: 1, score: 0.95 }] })),
+        needsDocumentParse: () => false,
+        ensureDocumentParse: async () => {},
+        diskFreeBytes: async () => 10 * 1024 ** 3,
+      },
+    });
+    expect(structure).not.toBeNull();
+    expect(structure!.text).toBe(markdown);
+    expect(structure!.blocks.length).toBeGreaterThan(0);
+    expect(structure!.parserVersion).toBe('doc-struct-v1');
   });
 });

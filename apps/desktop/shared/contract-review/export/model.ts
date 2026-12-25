@@ -200,6 +200,34 @@ export function resolveDecisionForItem(item: ReviewItem, decisions: ReviewDecisi
   };
 }
 
+/** 原文锚点降级（未验证/模糊/多处匹配）——UI 与导出共用的纯判定。 */
+export function isAnchorDegraded(item: ReviewItem): boolean {
+  const anchor = item.anchor;
+  return anchor?.verified === false || anchor?.ambiguous === true || anchor?.confidence === 'fuzzy';
+}
+
+/** 规则的人类可读标题（不暴露 reviewPointId/ruleId）。 */
+export function ruleLabelOf(item: ReviewItem): string {
+  const ruleEvidence = item.evidence?.find((ev) => ev.kind === 'rule');
+  if (ruleEvidence && ruleEvidence.kind === 'rule' && ruleEvidence.title?.trim()) return ruleEvidence.title.trim();
+  return '合同审查规则';
+}
+
+/**
+ * 导出边界统一清洗 rationale：旧结果里 clause.presence 等 checker 可能写入内部 snake_case
+ * 主题 key（如 party_basic_info）或「topic」；输出只保留人类可读规则标题。
+ */
+export function sanitizeUserFacingRationale(item: ReviewItem): string {
+  const raw = typeof item.rationale === 'string' ? item.rationale : '';
+  if (!raw) return '';
+  const label = ruleLabelOf(item);
+  return raw
+    .replace(/「[a-z][a-z0-9_]*」/g, `「${label}」`)
+    .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, label)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** 面向用户的人类可读依据：法规名 + 条号 + 版本 + 片段；不输出 entryId/checksum 等内部标识。 */
 export function legalBasisInline(item: ReviewItem): string {
   if (item.legalBasisStatus === 'not_found' || !item.legalBasisRefs || item.legalBasisRefs.length === 0) {
@@ -221,7 +249,7 @@ export function formatExportCommentText(
   if (decision.needsLegal || mode === 'legal') parts.push('需法务确认');
   parts.push(`级别：${severityLabel(item.severity)}`);
   parts.push(`档位：${negotiationTierLabel(tier)}`);
-  parts.push(`理由：${item.rationale}`);
+  parts.push(`理由：${sanitizeUserFacingRationale(item)}`);
   const basis = legalBasisInline(item);
   if (basis) parts.push(`依据：${basis}`);
   return parts.join('；');
@@ -352,7 +380,11 @@ export function planEditableDoc(
     const plan = ensureUnit(unit.id);
     const overlapsReplacement = plan.replacements.some((r) => located.start < r.end && located.end > r.start);
     const overlapsComment = plan.comments.some((c) => located.start < c.end && located.end > c.start);
-    if (overlapsReplacement || overlapsComment) continue;
+    if (overlapsReplacement || overlapsComment) {
+      // 重绝不静默丢弃：记录进附录并在导出 warnings 说明，避免需法务项无声消失。
+      unapplied.push({ item, decision, reason: 'overlap' });
+      continue;
+    }
     const commentId = addComment(item, decision, 'legal');
     plan.comments.push({
       start: located.start,
@@ -449,6 +481,12 @@ export function renderUnitTokens(
   }
   pushToken(tokens, { type: 'text', text: text.slice(cursor) });
   return tokens;
+}
+
+/** 导出时按当前结构实际定位该 item 的 quote（UI/测试/告警共用同一 locate 判定）。 */
+export function isQuoteLocatedInModel(model: EditableDocModel, item: ReviewItem): boolean {
+  if (!item.quote) return false;
+  return locateQuote(item.quote, item.anchor, model.units) !== null;
 }
 
 /** 清洁版应用后的纯文本（测试/预期等式用）。 */

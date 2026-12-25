@@ -29,6 +29,7 @@ import type {
 } from '../../../../shared/contract-review/types-config.js';
 import { suggestExportFileName, validateExportFileName } from '../../../../shared/contract-review/export/filename.js';
 import { summarizeDecisions } from '../../../../shared/contract-review/decisions.js';
+import { isAnchorDegraded } from '../../../../shared/contract-review/export/model.js';
 import type { ReviewListItem } from './types.js';
 
 export { validateExportFileName };
@@ -71,7 +72,7 @@ export interface FindingCounts {
   ignored: number;
   handled: number;
   pending: number;
-  /** 原文定位降级/未定位项（anchor 未验证/模糊/多处匹配）；导出时归入文末附录并提示。 */
+  /** 原文锚点降级项（anchor 未验证/模糊/多处匹配，排除已忽略）；不等于导出时实际未定位/附录数，UI 必须标注为“原文锚点降级”。 */
   unlocated: number;
 }
 
@@ -84,8 +85,8 @@ export function deriveFindingCounts(
   // “已处理/待处理”另设 accepted/ignored/handled/pending，不用剩余数改四计数。
   const summary = summarizeDecisions(items, decisions);
   const unlocated = items.filter((item) => {
-    const anchor = item.anchor;
-    return anchor?.verified === false || anchor?.ambiguous === true || anchor?.confidence === 'fuzzy';
+    const { decision } = decisionFor(item, decisions);
+    return decision.status !== 'ignored' && isAnchorDegraded(item);
   }).length;
   return {
     total: summary.total,

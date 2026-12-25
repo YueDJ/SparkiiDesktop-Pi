@@ -54,10 +54,13 @@ import {
   applyPlanToUnitText,
   editableModelFromStructure,
   formatExportCommentText,
+  isQuoteLocatedInModel,
   legalBasisInline,
   planEditableDoc,
   renderUnitTokens,
   resolveDecisionForItem,
+  ruleLabelOf as ruleTitleOf,
+  sanitizeUserFacingRationale,
   type EditableDocModel,
   type EditablePlan,
   type EditableUnit,
@@ -212,13 +215,6 @@ function configLabel(result: ReviewResultPackage): string {
   return `企业配置 v${result.configVersion}`;
 }
 
-/** 只输出人类可读的规则名称；规则 id / reviewPointId 等内部标识不得进入 Word 正文。 */
-function ruleTitleOf(item: ReviewItem): string {
-  const ruleEvidence = item.evidence?.find((ev) => ev.kind === 'rule');
-  if (ruleEvidence && ruleEvidence.kind === 'rule' && ruleEvidence.title?.trim()) return ruleEvidence.title.trim();
-  return '合同审查规则';
-}
-
 function itemTitleLine(item: ReviewItem): string {
   return ruleTitleOf(item);
 }
@@ -350,22 +346,25 @@ function kvParagraph(label: string, value: string): Paragraph {
 }
 
 function columnWidthsFor(columns: number, weights?: number[]): number[] {
-  const count = Math.max(columns, 1);
+  const count = Math.max(0, Math.floor(columns));
+  if (count === 0) return [];
   const normalized = weights && weights.length === count && weights.every((w) => w > 0)
     ? weights
     : Array.from({ length: count }, () => 1);
   const totalWeight = normalized.reduce((sum, w) => sum + w, 0);
+  if (totalWeight <= 0) return columnWidthsFor(count);
   const widths: number[] = [];
   let used = 0;
   for (let i = 0; i < count; i += 1) {
     if (i === count - 1) {
-      widths.push(Math.max(600, EXPORT_DOCX_STYLE.contentWidth - used));
+      widths.push(Math.max(1, EXPORT_DOCX_STYLE.contentWidth - used));
       break;
     }
-    const width = Math.max(600, Math.floor((EXPORT_DOCX_STYLE.contentWidth * normalized[i]!) / totalWeight));
+    const width = Math.max(1, Math.floor((EXPORT_DOCX_STYLE.contentWidth * normalized[i]!) / totalWeight));
     widths.push(width);
     used += width;
   }
+  // 任意列数下总宽都不超过版心宽度，避免多列表格溢出。
   return widths;
 }
 
@@ -431,7 +430,7 @@ export function templateConclusionLines(check: TemplateCheckSummary): string[] {
     ];
   }
   if (check.status === 'evaluated' && check.templateAccess === 'ok' && check.comparisonEnabled === true) {
-    const name = check.template?.documentName ?? check.template?.templateId ?? '当前模板';
+    const name = check.template?.documentName ?? '当前模板';
     const version = check.template?.version ?? '未知版本';
     const verdict = check.usesCurrentTemplate?.verdict;
     const verdictText = verdict === 'yes' ? '是' : verdict === 'no' ? '否' : '待确认';
@@ -460,7 +459,7 @@ function templateEvaluatedHeaderLines(result: ReviewResultPackage): string[] {
   const check = result.templateCheck;
   if (!check) return [];
   if (check.status !== 'evaluated' || check.templateAccess !== 'ok' || check.comparisonEnabled !== true) return [];
-  const name = check.template?.documentName ?? check.template?.templateId ?? '当前模板';
+  const name = check.template?.documentName ?? '当前模板';
   const version = check.template?.version ?? '未知版本';
   return [`模板：${name}（版本 ${version}）`];
 }
@@ -529,7 +528,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
   let sequence = 0;
   for (const group of groups) {
     const items = nonIgnored.filter((item) => item.severity === group.severity);
-    children.push(paragraph(`${group.title}（${severityLabel(group.severity)}）：${items.length} 项`, {
+    children.push(paragraph(`${group.title}：${items.length} 项`, {
       bold: true,
       heading: HeadingLevel.HEADING_2,
     }));
@@ -553,7 +552,7 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
         anchor.paragraph !== undefined ? `段落 ${anchor.paragraph}` : '',
       ].filter(Boolean).join('，');
       children.push(paragraph(`原文引用：${item.quote}${anchorBits ? `（${anchorBits}）` : ''}`));
-      children.push(paragraph(`为什么：${item.rationale}`));
+      children.push(paragraph(`为什么：${sanitizeUserFacingRationale(item)}`));
       const statusLabel = STATUS_LABELS[decision.status] ?? decision.status;
       let suggestionLabel = '建议改法';
       if (decision.status === 'accepted') {
@@ -723,7 +722,17 @@ function renderEditableBlocks(
         1,
         ...table.rows.map((row) => row.cells.reduce((sum, cell) => sum + (cell.colSpan && cell.colSpan > 1 ? cell.colSpan : 1), 0)),
       );
-      const columnWidths = columnWidthsFor(columns);
+      const columnWeights = Array.from({ length: columns }, () => 1);
+      for (const row of table.rows) {
+        for (const cell of row.cells) {
+          const span = cell.colSpan && cell.colSpan > 1 ? cell.colSpan : 1;
+          if (span !== 1 || cell.colIndex < 0 || cell.colIndex >= columns) continue;
+          const unit = model.units[cell.unitId];
+          const length = unit?.text?.trim().length ?? 0;
+          columnWeights[cell.colIndex] = Math.min(60, Math.max(1, columnWeights[cell.colIndex]! + length));
+        }
+      }
+      const columnWidths = columnWidthsFor(columns, columnWeights);
       const rows = table.rows.map((row, rowIndex) => {
         let colCursor = 0;
         const cells = row.cells.map((cell) => {
@@ -854,13 +863,24 @@ async function buildEditableDocx(
     && entry.decision.status !== 'accepted'
     && entry.decision.needsLegal === true,
   ).length;
+  const pendingNonLegalUnlocated = resolvedItems.filter((entry) =>
+    entry.decision.status === 'pending'
+    && entry.decision.needsLegal !== true
+    && !isQuoteLocatedInModel(model, entry.item),
+  ).length;
   const unappliedAccepted = plan.unapplied.filter((entry) => entry.decision.status === 'accepted');
   const unappliedLegal = plan.unapplied.filter((entry) => entry.decision.status !== 'accepted' && entry.decision.needsLegal);
   const warnings: string[] = [];
   if (acceptedCount === 0) {
-    warnings.push(mode === 'clean'
-      ? '当前没有已采纳的修改，清洁版仅包含原合同正文（需法务确认项保留原文）。'
-      : '当前没有已采纳的修改，修订版保留原合同正文，需法务确认项以批注标出。');
+    if (pendingLegalCount > 0) {
+      warnings.push(mode === 'clean'
+        ? '当前没有已采纳的修改，清洁版保留原合同正文（需法务确认项保留原文）。'
+        : '当前没有已采纳的修改，修订版保留原合同正文，需法务确认项以批注标出。');
+    } else {
+      warnings.push(mode === 'clean'
+        ? '当前没有已采纳的修改，清洁版仅包含原合同正文。'
+        : '当前没有已采纳的修改，修订版仅包含原合同正文。');
+    }
   }
   if (pendingLegalCount > 0) {
     warnings.push(mode === 'clean'
@@ -868,12 +888,15 @@ async function buildEditableDocx(
       : `有 ${pendingLegalCount} 项需法务确认事项，修订版已以批注标出，请法务确认后再定稿。`);
   }
   if (unappliedAccepted.length > 0) {
-    warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用到合同原文，请查看文末「未自动应用的建议」`);
+    warnings.push(`有 ${unappliedAccepted.length} 项已采纳建议未能自动应用（原文无法定位或与其他修改重叠），请查看文末「未自动应用的建议」`);
   }
   if (unappliedLegal.length > 0) {
-    warnings.push(`有 ${unappliedLegal.length} 项需法务确认事项未能定位到原文，请查看文末「未自动应用的建议」`);
+    warnings.push(`有 ${unappliedLegal.length} 项需法务确认事项未能定位或与其他批注重叠，请查看文末「未自动应用的建议」`);
   }
-  return { buffer, warnings, unappliedCount: unappliedAccepted.length };
+  if (pendingNonLegalUnlocated > 0) {
+    warnings.push(`另有 ${pendingNonLegalUnlocated} 项待复核建议未能定位到原文，未自动应用（仅保留原合同正文）。`);
+  }
+  return { buffer, warnings, unappliedCount: plan.unapplied.length };
 }
 
 export async function buildContractExportDocx(

@@ -38,13 +38,13 @@ const KINDS: Array<{
     id: 'revised',
     title: '修订版',
     badge: 'Word 修订',
-    description: '始终包含完整原合同正文：已采纳项以修订模式标出增删改，需法务项保留批注，未定位项列入文末附录。',
+    description: '始终包含完整原合同正文：已采纳项以修订模式标出增删改，需法务项保留批注，无法定位或重叠项列入文末附录。',
     testId: 'export-kind-revised',
   },
   {
     id: 'clean',
     title: '清洁版',
-    description: '始终包含完整原合同正文并接受全部已采纳改法，输出可直接签署的干净文本；未定位项列入文末附录。',
+    description: '始终包含完整原合同正文并接受全部已采纳改法，输出可直接签署的干净文本；无法定位或重叠项列入文末附录。',
     testId: 'export-kind-clean',
   },
 ];
@@ -278,7 +278,7 @@ export function ExportPanel(props: ExportPanelProps) {
                         ? `应用已采纳的改法（${counts.accepted} 条），输出可直接签署的干净文本（保留完整原合同正文）。`
                         : '当前已采纳 0 条：输出完整原合同正文（未采纳任何修改），可直接签署或继续人工批注。'
                       : item.id === 'revised' && counts.accepted === 0
-                        ? '当前已采纳 0 条：输出完整原合同正文，需法务确认项以批注标出，未定位项列入文末附录。'
+                        ? '当前已采纳 0 条：输出完整原合同正文，需法务确认项以批注标出，无法定位或重叠项列入文末附录。'
                         : item.description;
                     return (
                       <button
@@ -311,10 +311,10 @@ export function ExportPanel(props: ExportPanelProps) {
                 <div className="cr-field cr-export-scope">
                   <span className="cr-field-label">导出范围</span>
                   <div className="cr-readonly-value" data-testid="export-scope-summary">
-                    全部发现 {counts.total} 条 · 已采纳 {counts.accepted} 条 · 需法务确认 {counts.needsLegal} 条 · 未定位 {counts.unlocated} 条
+                    全部发现 {counts.total} 条 · 已采纳 {counts.accepted} 条 · 需法务确认 {counts.needsLegal} 条 · 原文锚点降级 {counts.unlocated} 条
                   </div>
                   <div className="cr-hint" data-testid="export-gate-hint">
-                    修订版/清洁版始终输出完整原合同正文；已采纳建议逐条应用，需法务确认项以批注或原文保留，未定位项在文末「未自动应用的建议」列出。
+                    修订版/清洁版始终输出完整原合同正文；导出时会按合同结构重新定位：无法定位或与其他修改重叠的已采纳/需法务项会列入文末「未自动应用的建议」，实际数量以导出结果提示为准。
                   </div>
                 </div>
                 <div className="cr-field cr-export-name-field">

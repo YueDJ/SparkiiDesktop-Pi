@@ -12,6 +12,7 @@ import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
+import { rebuildContractStructure } from './contract-review/structure-rebuild.js';
 import { runContractOrchestrator } from './contract-review/orchestrator.js';
 import { retrieveContractKnowledge } from './contract-review/knowledge-retrieve.js';
 import { resolveLawLibrary } from './contract-review/law-library-client.js';
@@ -6403,32 +6404,46 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       audit: exportAudit,
       bindSavePath: contractBindSavePath,
       loadStructure: async (meta) => {
-        // 历史 review 无 structure.json 时才走这里：必须与审核同一 executeDocumentRead/OCR 链路重建，
-        // 禁止再用 @sparkii/connectors 的 pdfjs 原生解析（扫描 PDF 文本层为空 -> 0 blocks 空结构）。
+        // 历史 review 无 structure.json 时才走这里：必须与审核同一 executeDocumentRead/OCR 链路重建。
+        // 仅允许当前合同审核会话读取该 review meta 自己记录的文档路径（归属校验已由导出服务前置），
+        // 不使用 pdfjs 原生解析（扫描 PDF 文本层为空 -> 0 blocks 空结构），并记录解析诊断元数据。
         const documentPath = typeof meta?.document?.path === 'string' ? meta.document.path : '';
-        if (!documentPath) return null;
         const sessionId = typeof meta?.sessionId === 'string' ? meta.sessionId : '';
-        const result = await executeDocumentRead(
-          { documents: [documentPath], includeStructure: true },
-          {
-            profileId: 'contract-review',
+        if (!documentPath || !sessionId) return null;
+        const session = rt.chatSessions.get(sessionId);
+        if (!session || session.profileId !== 'contract-review') return null;
+        const fileName = typeof meta?.document?.fileName === 'string' ? meta.document.fileName : basename(documentPath);
+        try {
+          const structure = await rebuildContractStructure({
+            documentPath,
             sessionId,
             actor: rt.subject.userId,
-            agentDisplayName: '合同审核',
-            supportsVision: false,
-          },
-        );
-        if (!result.ok) {
-          throw new Error(result.error?.message ?? '合同文档解析失败，请确认文件可读后重试');
+          });
+          void logger.log({
+            level: 'info',
+            msg: 'contract structure rebuilt from document.read',
+            ctx: {
+              sessionId,
+              reviewId: typeof meta?.reviewId === 'string' ? meta.reviewId : undefined,
+              fileName,
+              parserVersion: structure?.parserVersion,
+              blocks: structure?.blocks?.length ?? 0,
+            },
+          });
+          return structure;
+        } catch (error) {
+          void logger.log({
+            level: 'warn',
+            msg: 'contract structure rebuild failed',
+            ctx: {
+              sessionId,
+              reviewId: typeof meta?.reviewId === 'string' ? meta.reviewId : undefined,
+              fileName,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
+          throw error;
         }
-        const data = result.data as {
-          text?: string;
-          meta?: { fileName?: string; pageCount?: number };
-          structure?: DocumentStructure;
-        };
-        if (data?.structure) return data.structure;
-        if (typeof data?.text === 'string' && data.text.trim()) return fallbackContractStructure(data.text);
-        return null;
       },
       propose: createContractExportProposeContext({
         rt,

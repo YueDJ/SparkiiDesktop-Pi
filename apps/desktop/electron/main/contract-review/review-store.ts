@@ -342,8 +342,14 @@ export async function writeDocumentStructure(
   options: { parserVersion?: string; source?: 'review' | 'rebuilt' } = {},
 ): Promise<StoredDocumentStructure> {
   if (!isValidReviewId(reviewId)) throw new Error('无效的审核标识');
-  if (!structure || typeof structure.text !== 'string' || !Array.isArray(structure.blocks)) {
-    throw new Error('合同结构无效，拒绝写入');
+  if (
+    !structure
+    || typeof structure.text !== 'string'
+    || !Array.isArray(structure.blocks)
+    || structure.blocks.length === 0
+    || !structure.text.trim()
+  ) {
+    throw new Error('合同正文结构为空或无效，拒绝写入');
   }
   const parserVersion = options.parserVersion?.trim()
     || (typeof structure.parserVersion === 'string' && structure.parserVersion.trim())
