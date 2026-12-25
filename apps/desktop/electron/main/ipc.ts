@@ -22,6 +22,11 @@ import {
   scanReviewOwners,
 } from './contract-review/review-store.js';
 import { backfillContractReviewSessionTitles } from './contract-review/session-title-backfill.js';
+import {
+  deleteSessionTitleFallback,
+  readSessionTitleFallback,
+  writeSessionTitleFallback,
+} from './contract-review/session-title-meta.js';
 import { CONTRACT_REVIEW_PROGRESS_EVENT, type ContractReviewRunArgs } from '../../shared/contract-review/runtime-types.js';
 import { ContractExportService, verifyContractExportWorkspaceTarget } from './contract-review/export-service.js';
 import { explainModelCompatibility, findCompatibleModels, type ModelCapability } from '@sparkii/model-router';
@@ -407,6 +412,39 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const importInFlightSessions = new Set<string>();
   const subscriptionOwners = new Map<string, { owner: string; senderId?: number }>();
   const senderId = (event: IpcMainInvokeEvent | null | undefined): number | undefined => event?.sender?.id;
+  /**
+   * 仅接受主窗口顶层 app 页面的 IPC：防止 iframe/其他 webContents 伪造拖拽 File 授权请求。
+   * 主窗口导航守卫（main/index.ts）只允许 appIndexUrl；这里再校验 sender/mainFrame 与 URL。
+   */
+  const isTrustedAppInvoke = (event: unknown): boolean => {
+    const win = getWindow();
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
+    const wc = win.webContents as unknown as {
+      id?: number;
+      getURL?: () => string;
+      mainFrame?: { url?: string; processId?: number; routingId?: number; parent?: unknown };
+    };
+    const ev = event as {
+      sender?: { id?: number };
+      senderFrame?: { url?: string; processId?: number; routingId?: number; parent?: unknown };
+    } | null | undefined;
+    if (!ev || !wc || !ev.sender || !ev.senderFrame) return false;
+    if (wc.id !== undefined && ev.sender.id !== undefined && ev.sender.id !== wc.id) return false;
+    const frame = ev.senderFrame;
+    const mainFrame = wc.mainFrame;
+    if (!mainFrame) return false;
+    if (frame !== mainFrame) {
+      const sameIdentity = typeof frame.processId === 'number' && typeof mainFrame.processId === 'number'
+        && frame.processId === mainFrame.processId
+        && typeof frame.routingId === 'number' && frame.routingId === mainFrame.routingId;
+      if (!sameIdentity) return false;
+    }
+    if (frame.parent) return false;
+    const url = typeof frame.url === 'string' && frame.url ? frame.url : (typeof wc.getURL === 'function' ? wc.getURL() : '');
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl) return url === devUrl || url.startsWith(devUrl);
+    return url.startsWith('file://');
+  };
   const principalFor = (event: IpcMainInvokeEvent | null | undefined, sessionId?: unknown): AgentDataPrincipal | undefined => {
     if (sessionId !== undefined && sessionId !== null) {
       if (typeof sessionId !== 'string' || !rt.agentDataSessions) return undefined;
@@ -3678,6 +3716,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
 
 
   const contractScopeKeyNow = (): string => (rt.platform.ticket() ? rt.platform.contractUserKey() : LOCAL_REVIEW_SCOPE);
+  /** 无 owner/review 的旧合同会话只探测一次，避免每次列表都同步读 jsonl。 */
+  const contractTitleBackfillSkipped = new Set<string>();
   const readContractOwnerCustomEntry = (file: string | undefined | null): { scopeKey: string; userKey: string; reviewId?: string } | null => {
     if (!file) return null;
     try {
@@ -3970,22 +4010,37 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     mapped.push(...visibleMapped);
     // 历史回填：已有 contract-review 会话若 Pi jsonl 无 session_info（旧 WorkbenchHome 从
     // 不发布标题），按 review meta.json.document.fileName 回填；不覆盖真实标题/用户锁定改名。
-    await backfillContractReviewSessionTitles({
-      rows: mapped,
-      resolveReview: (row) => {
-        const fromMeta = ownerMap.get(row.id);
-        if (fromMeta) return { userKey: fromMeta.userKey, reviewId: fromMeta.reviewId };
-        const file = row.piFile ?? rawPiFile(row.id);
-        const custom = readContractOwnerCustomEntry(file);
-        return custom?.reviewId ? { userKey: custom.userKey, reviewId: custom.reviewId } : null;
-      },
-      readDocumentFileName: async (userKey, reviewId) => {
-        const metaRead = await readReviewMeta(rt.dataDir, userKey, reviewId).catch(() => null);
-        return metaRead?.ok ? metaRead.meta.document.fileName : null;
-      },
-      isLockedByUser: (sessionId) => rt.chatSessions.get(sessionId)?.titleLockedByUser === true,
-      appendSessionTitle: (piFile, title) => appendPiSessionName(piFile, title),
-    });
+    // 仅查询 contract-review（或全量）时才执行；无 owner 的旧会话只探测一次，避免每轮列表重复读盘。
+    if (!profileId || profileId === 'contract-review') {
+      await backfillContractReviewSessionTitles({
+        rows: mapped,
+        resolveReview: (row) => {
+          if (contractTitleBackfillSkipped.has(row.id)) return null;
+          const fromMeta = ownerMap.get(row.id);
+          if (fromMeta) return { userKey: fromMeta.userKey, reviewId: fromMeta.reviewId };
+          const file = row.piFile ?? rawPiFile(row.id);
+          const custom = readContractOwnerCustomEntry(file);
+          if (custom?.reviewId) return { userKey: custom.userKey, reviewId: custom.reviewId };
+          contractTitleBackfillSkipped.add(row.id);
+          return null;
+        },
+        readDocumentFileName: async (userKey, reviewId, sessionId) => {
+          const metaRead = await readReviewMeta(rt.dataDir, userKey, reviewId).catch(() => null);
+          if (!metaRead?.ok) return null;
+          // 防旧 session 内 contract_owner 指向别的会话 review 时越权改名。
+          if (metaRead.meta.sessionId !== sessionId) return null;
+          return metaRead.meta.document.fileName;
+        },
+        isLockedByUser: (sessionId) => rt.chatSessions.get(sessionId)?.titleLockedByUser === true,
+        appendSessionTitle: (piFile, title) => appendPiSessionName(piFile, title),
+      });
+      // 仅完成 preflight、尚无 Pi jsonl/ review meta 的会话：用主进程持久化的轻量标题兜底。
+      for (const row of mapped) {
+        if (row.profileId !== 'contract-review' || (typeof row.title === 'string' && row.title.trim())) continue;
+        const fallbackTitle = await readSessionTitleFallback(rt.dataDir, row.id).catch(() => null);
+        if (fallbackTitle) row.title = fallbackTitle;
+      }
+    }
     await resolveProjectTitles.apply(mapped);
     const filtered = profileId
       ? mapped.filter((m) => m.profileId === profileId || m.profileId === undefined)
@@ -4728,6 +4783,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
    * 会话标题（`sparkii:setChatTitle` 与导入命令共用）。导入路径里它发生在**提交点之后**，
    * 所以调用方必须把它包在 try/catch（标题只是锦上添花，不能把已建好的项目报成失败）。
    */
+  const appliedSessionTitles = new Map<string, string>();
   const applyChatTitle = async (
     sessionId: string, title: string, source?: 'user' | 'agent',
   ): Promise<{ ok: boolean; reason?: 'locked' }> => {
@@ -4740,6 +4796,19 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     if (origin === 'user' && rec) {
       rt.chatSessions.update(sessionId, { titleLockedByUser: true });
     }
+    const rememberContractTitle = async (): Promise<void> => {
+      if (rec?.profileId !== 'contract-review') return;
+      // 首条消息落盘前 Pi jsonl 可能还不存在：持久化轻量标题兜底，重启后列表仍能显示文件名。
+      await writeSessionTitleFallback(rt.dataDir, sessionId, trimmed).catch(() => undefined);
+    };
+    // 同值去重：renderer 与主进程领域层可能先后发布同一标题，避免重复事件/重复写 Pi session_info。
+    if (appliedSessionTitles.get(sessionId) === trimmed) {
+      rt.pool.updateMeta(sessionId, { label: trimmed });
+      await rememberContractTitle();
+      return { ok: true };
+    }
+    appliedSessionTitles.set(sessionId, trimmed);
+    await rememberContractTitle();
     getWindow()?.webContents.send('sparkii:event:chat-event', { type: 'session_title', sessionId, title: trimmed });
     rt.pool.updateMeta(sessionId, { label: trimmed });
     if (!rec) return { ok: true };
@@ -5360,6 +5429,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       rt.agentDataSessions?.closeSession(sessionId);
       pendingContextPrefixes.delete(sessionId);
       rt.chatSessions.delete(sessionId);
+      appliedSessionTitles.delete(sessionId);
+      void deleteSessionTitleFallback(rt.dataDir, sessionId).catch(() => undefined);
       rt.security?.approvalMemory.clearSession(sessionId);
       try {
         if (deletedFile) await rm(deletedFile, { force: true });
@@ -5554,15 +5625,32 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { path: result.filePaths[0] };
   });
   /**
-   * 拖拽路径的用户意图授权通道：只接受 stat 存在、扩展名合法的文件，校验通过后才加入
-   * 现有 grant 表。未授权任意路径仍由 readGrantedDocumentBytes 的 fence 返回 denied。
+   * 拖拽文件授权（受控通道）：路径由 preload 在真实系统拖拽 File 上用 webUtils.getPathForFile 取得，
+   * renderer 不能直接传任意路径；主进程再校验主窗口顶层 senderFrame、本地绝对路径/非 symlink/普通文件/扩展名。
+   * 校验通过后才加入有 TTL 的 grant 表；未授权任意路径仍由 readGrantedDocumentBytes 的 fence 返回 denied。
    */
-  ipcMain.handle('sparkii:grantDocumentPath', async (_e, rawPath: unknown) => {
+  ipcMain.handle('sparkii:grantDroppedDocument', async (event, rawPath: unknown) => {
     const path = typeof rawPath === 'string' ? rawPath : '';
+    if (!isTrustedAppInvoke(event)) {
+      try {
+        void logger.log({
+          level: 'warn',
+          msg: 'document path grant failed',
+          ctx: { code: 'DOCUMENT_DENIED', source: 'drop', errorCode: 'UNTRUSTED_SENDER' },
+        });
+      } catch { /* best-effort */ }
+      return {
+        ok: false,
+        error: {
+          code: 'DOCUMENT_DENIED',
+          message: documentErrorMessage('DOCUMENT_DENIED') ?? '没有权限读取该合同文档',
+        },
+      };
+    }
     const result = await grantDocumentPathFromDrop(path);
     if (result.ok) {
       try {
-        const fileName = basename(path.trim());
+        const fileName = basename(result.path);
         void logger.log({
           level: 'info',
           msg: 'document path granted',

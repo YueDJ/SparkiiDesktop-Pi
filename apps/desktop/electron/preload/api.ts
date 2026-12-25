@@ -5,6 +5,7 @@ import type {
 } from './api-types.js';
 import type { RuntimePoolSnapshot } from '@sparkii/agent-host';
 import { webUtils } from 'electron';
+import { documentErrorMessage } from '../../shared/contract-review/document-errors.js';
 
 export type IpcLike = {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
@@ -36,7 +37,24 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     compileDocx: (req) => invoke('compileDocx', req) as ReturnType<SparkiiApi['compileDocx']>,
     getLocalSubject: () => invoke('getLocalSubject') as Promise<{ userId: string; roles: string[] }>,
     chooseDocument: (opts) => invoke('chooseDocument', opts) as Promise<{ path?: string }>,
-    grantDocumentPath: (path) => invoke('grantDocumentPath', path) as Promise<import('./api-types.js').GrantDocumentPathResult>,
+    grantDroppedDocument: (file) => {
+      let path = '';
+      try {
+        path = webUtils.getPathForFile(file) || '';
+      } catch {
+        path = '';
+      }
+      if (!path) {
+        return Promise.resolve({
+          ok: false,
+          error: {
+            code: 'DOCUMENT_DENIED',
+            message: documentErrorMessage('DOCUMENT_DENIED') ?? '没有权限读取该合同文档',
+          },
+        }) as Promise<import('./api-types.js').GrantDocumentPathResult>;
+      }
+      return invoke('grantDroppedDocument', path) as Promise<import('./api-types.js').GrantDocumentPathResult>;
+    },
     readDocumentBytes: (path, sessionId) => invoke('readDocumentBytes', path, sessionId) as Promise<import('./api-types.js').ReadDocumentBytesResult>,
     parseDocumentPreview: (path, sessionId, includeStructure) => invoke('parseDocumentPreview', path, sessionId, includeStructure) as Promise<import('./api-types.js').ParseDocumentPreviewResult>,
     runWorkflow: (id, input) => invoke('runWorkflow', id, input) as Promise<{ ok: boolean; sessionId?: string }>,

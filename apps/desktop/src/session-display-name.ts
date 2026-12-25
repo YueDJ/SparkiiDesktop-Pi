@@ -44,6 +44,8 @@ function isInternalSkillEnvelope(text: string): boolean {
   if (/^<skill\b/i.test(trimmed)) return true;
   if (/^\/skill:/i.test(trimmed)) return true;
   if (/^<command-(name|message)\b/i.test(trimmed)) return true;
+  if (/^<local-command-/i.test(trimmed)) return true;
+  if (/^\/contract_review[a-z0-9_-]*(?:\s|$)/i.test(trimmed)) return true;
   return false;
 }
 
@@ -53,6 +55,10 @@ function internalSkillName(text: string): string | null {
   if (attr?.[1]) return attr[1];
   const slash = /^\/skill:([^\s]+)/i.exec(trimmed);
   if (slash?.[1]) return slash[1];
+  const bareContract = /^\/(contract_review[a-z0-9_-]*)(?:\s|$)/i.exec(trimmed);
+  if (bareContract?.[1]) return bareContract[1];
+  const commandInner = /^<command-name>\s*\/?(?:skill:)?\/?([^\s<]+)/i.exec(trimmed);
+  if (commandInner?.[1]) return commandInner[1];
   return null;
 }
 

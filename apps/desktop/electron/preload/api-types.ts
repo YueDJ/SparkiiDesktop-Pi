@@ -141,7 +141,7 @@ export type ReadDocumentBytesResult =
   | DocumentReadFailure;
 
 export type GrantDocumentPathResult =
-  | { ok: true }
+  | { ok: true; path: string }
   | { ok: false; error: ContractDocumentErrorPayload };
 
 /** `sparkii:parseDocumentPreview`：渲染层预览用文档解析（扫描件走 OCR）。 */
@@ -803,8 +803,11 @@ export interface SparkiiApi {
   }): Promise<CompileDocxResult>;
   getLocalSubject(): Promise<{ userId: string; roles: string[] }>;
   chooseDocument(opts?: ChooseDocumentOptions): Promise<{ path?: string }>;
-  /** 拖拽路径的用户意图授权：仅接受 stat 存在且扩展名合法的文件，加入现有 grant 机制。 */
-  grantDocumentPath(path: string): Promise<GrantDocumentPathResult>;
+  /**
+   * 拖拽文件授权：路径只在 preload 内由 webUtils.getPathForFile(file) 从真实系统拖拽 File 取得，
+   * renderer 不能传任意路径字符串；主进程还会校验主窗口 senderFrame、本地路径与文件类型。
+   */
+  grantDroppedDocument(file: File): Promise<GrantDocumentPathResult>;
   readDocumentBytes(path: string, sessionId?: string | null): Promise<ReadDocumentBytesResult>;
   /** 渲染层预览用文档解析：扫描版 PDF 走 OCR，权限与 readDocumentBytes 一致。 */
   parseDocumentPreview(path: string, sessionId?: string | null, includeStructure?: boolean): Promise<ParseDocumentPreviewResult>;

@@ -696,7 +696,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     const fileB = { name: 'B.pdf', path: 'C:/tmp/B.pdf' };
     fireEvent.drop(dropzone, { dataTransfer: { files: [fileA, fileB] } });
     await screen.findByTestId('confirm-contract-type');
-    expect(api.grantDocumentPath).toHaveBeenCalledWith('C:/tmp/A.docx');
+    expect(api.grantDroppedDocument).toHaveBeenCalledWith(fileA);
     expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: 'C:/tmp/A.docx', source: 'drop' });
     expect(screen.getByTestId('ignored-multi-files').textContent).toContain('已忽略其余 1 个文件');
     expect(actions.chooseDocument).not.toHaveBeenCalled();
@@ -729,32 +729,34 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     await screen.findByTestId('confirm-contract-type');
   });
 
-  it('拖拽路径必须先在主进程授权，授权失败不发起 preflight 且显示具体原因', async () => {
-    const grantDocumentPath = vi.fn().mockResolvedValue({
+  it('拖拽 File 必须先在主进程授权，授权失败不发起 preflight 且显示具体原因', async () => {
+    const grantDroppedDocument = vi.fn().mockResolvedValue({
       ok: false,
       error: { code: 'DOCUMENT_UNSUPPORTED', message: 'secret internal fs message' },
     });
-    const { api } = renderSurface({ grantDocumentPath });
+    const { api } = renderSurface({ grantDroppedDocument });
     await screen.findByTestId('dropzone');
     const dropzone = screen.getByTestId('dropzone');
-    fireEvent.drop(dropzone, { dataTransfer: { files: [{ name: '合同（中文）.pdf', path: 'C:/tmp/合同（中文）.pdf' }] } });
+    const file = { name: '合同（中文）.pdf', path: 'C:/tmp/合同（中文）.pdf' };
+    fireEvent.drop(dropzone, { dataTransfer: { files: [file] } });
     const err = await screen.findByTestId('preflight-error');
-    expect(grantDocumentPath).toHaveBeenCalledWith('C:/tmp/合同（中文）.pdf');
+    expect(grantDroppedDocument).toHaveBeenCalledWith(file);
     expect(err.textContent).toContain('暂不支持读取该文件类型');
     expect(err.textContent).not.toContain('secret internal fs message');
     expect(err.textContent).not.toContain('无法读取合同内容，请更换文件后重试');
     expect(api.contractPreflight).not.toHaveBeenCalled();
   });
 
-  it('拖拽授权成功后走 drop source 完成 preflight，并立即发布文件名标题', async () => {
-    const grantDocumentPath = vi.fn().mockResolvedValue({ ok: true });
+  it('拖拽授权成功后走 drop source 完成 preflight，并在成功后发布文件名标题', async () => {
     const path = 'D:/OneDrive/项目/采购合同（2026）.pdf';
-    const { api } = renderSurface({ grantDocumentPath });
+    const grantDroppedDocument = vi.fn().mockResolvedValue({ ok: true, path });
+    const { api } = renderSurface({ grantDroppedDocument });
     await screen.findByTestId('dropzone');
-    fireEvent.drop(screen.getByTestId('dropzone'), { dataTransfer: { files: [{ name: '采购合同（2026）.pdf', path }] } });
+    const file = { name: '采购合同（2026）.pdf', path };
+    fireEvent.drop(screen.getByTestId('dropzone'), { dataTransfer: { files: [file] } });
     await screen.findByTestId('confirm-contract-type');
-    expect(api.grantDocumentPath).toHaveBeenCalledWith(path);
-    expect(api.grantDocumentPath.mock.invocationCallOrder[0]).toBeLessThan(api.contractPreflight.mock.invocationCallOrder[0]);
+    expect(grantDroppedDocument).toHaveBeenCalledWith(file);
+    expect(grantDroppedDocument.mock.invocationCallOrder[0]).toBeLessThan(api.contractPreflight.mock.invocationCallOrder[0]);
     expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: path, source: 'drop' });
     await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('s-1', '采购合同（2026）', 'agent'));
   });
@@ -769,7 +771,17 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
       '软件委托开发合同（2026-03）'.slice(0, 20),
       'agent',
     ));
-    expect(api.grantDocumentPath).not.toHaveBeenCalled();
+    expect(api.grantDroppedDocument).not.toHaveBeenCalled();
+  });
+
+  it('preflight 失败时不会提前发布文件名标题', async () => {
+    const { api } = renderSurface({
+      contractPreflight: vi.fn().mockResolvedValue({ ok: false, error: { code: 'DOCUMENT_DENIED' } }),
+    });
+    await waitFor(() => expect(api.contractConfigState).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('preflight-error');
+    expect(api.setChatTitle).not.toHaveBeenCalled();
   });
 
   it('preflight 失败按错误码给出可操作文案，不再统一成通用失败文案', async () => {

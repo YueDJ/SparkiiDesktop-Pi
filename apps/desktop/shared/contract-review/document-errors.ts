@@ -13,7 +13,8 @@ export type DocumentReadErrorKind =
   | 'permission_denied'
   | 'cloud_not_local'
   | 'busy'
-  | 'io_error';
+  | 'io_error'
+  | 'not_file';
 
 export interface DocumentReadFailure {
   error: DocumentReadErrorKind;
@@ -32,12 +33,12 @@ export interface ContractDocumentErrorPayload {
 export const DEFAULT_PREFLIGHT_ERROR_MESSAGE = '无法完成审核前识别，请检查文件后重试';
 
 const DOCUMENT_ERROR_COPY: Record<string, string> = {
-  DOCUMENT_DENIED: '没有权限读取该合同文档，请通过「选择合同」重新选择或确认文件位置后重试',
-  denied: '没有权限读取该合同文档，请通过「选择合同」重新选择或确认文件位置后重试',
+  DOCUMENT_DENIED: '没有权限读取该合同文档，请重新选择合同文件或确认文件位置后重试',
+  denied: '没有权限读取该合同文档，请重新选择合同文件或确认文件位置后重试',
   DOCUMENT_PERMISSION_DENIED: '没有权限读取该合同文件，请检查文件访问权限后重试',
   permission_denied: '没有权限读取该合同文件，请检查文件访问权限后重试',
-  DOCUMENT_CLOUD_NOT_LOCAL: '文件尚未下载到本地，请在 OneDrive 中设为「始终保留在此设备上」或下载完成后重试',
-  cloud_not_local: '文件尚未下载到本地，请在 OneDrive 中设为「始终保留在此设备上」或下载完成后重试',
+  DOCUMENT_CLOUD_NOT_LOCAL: '文件尚未下载到本地，请在 OneDrive 或 SharePoint 中设为「始终保留在此设备上」或下载完成后重试',
+  cloud_not_local: '文件尚未下载到本地，请在 OneDrive 或 SharePoint 中设为「始终保留在此设备上」或下载完成后重试',
   DOCUMENT_MISSING: '文件不存在或路径已失效，请确认合同文件后重试',
   missing: '文件不存在或路径已失效，请确认合同文件后重试',
   DOCUMENT_UNSUPPORTED: '暂不支持读取该文件类型，请选择 PDF、DOCX 或 TXT 文件',
@@ -49,6 +50,8 @@ const DOCUMENT_ERROR_COPY: Record<string, string> = {
   DOCUMENT_IO_ERROR: '读取合同文件失败，请确认文件可访问后重试',
   io_error: '读取合同文件失败，请确认文件可访问后重试',
   DOCUMENT_PARSE_FAILED: '合同文件解析失败，请确认文件未损坏后重试',
+  DOCUMENT_NOT_FILE: '请选择具体的合同文件，不能选择文件夹',
+  not_file: '请选择具体的合同文件，不能选择文件夹',
 };
 
 const KIND_TO_CODE: Record<DocumentReadErrorKind, string> = {
@@ -60,6 +63,7 @@ const KIND_TO_CODE: Record<DocumentReadErrorKind, string> = {
   too_large: 'DOCUMENT_TOO_LARGE',
   busy: 'DOCUMENT_BUSY',
   io_error: 'DOCUMENT_IO_ERROR',
+  not_file: 'DOCUMENT_NOT_FILE',
 };
 
 /** 仅按 code 查文案；未知 code 返回 null（让调用方决定安全回退）。 */
@@ -89,6 +93,19 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/** 粗判文本是否带本地/网络绝对路径，避免把含中文文件名的绝对路径回显到界面。 */
+export function hasFilePathLikeText(text: string): boolean {
+  const value = String(text ?? '');
+  if (!value) return false;
+  if (/[A-Za-z]:[\\/]/.test(value)) return true;
+  if (/\\\\[^\s]+/.test(value)) return true;
+  if (/file:\/\//i.test(value)) return true;
+  // POSIX 绝对路径：要求出现在开头/空白/引号/括号后，避免误伤“甲方/乙方”这类中文斜杠词。
+  if (/(^|[\s(（"'“‘])\/(?:[^\s/]+\/)+/.test(value)) return true;
+  if (/["'“‘(（]\/(?:[^\s/]+\/)*[^\s"'”’）)]+["'”’）)]/.test(value)) return true;
+  return false;
+}
+
 function isSafeHumanMessage(message: string): boolean {
   const trimmed = message.trim();
   if (!trimmed) return false;
@@ -99,6 +116,7 @@ function isSafeHumanMessage(message: string): boolean {
   // 原始底层 IO 文本往往带路径/系统语言；只接受面向用户的短句。
   if (/\b(E[A-Z]{2,}|errno|ENOENT|EACCES|EPERM|EBUSY|EIO)\b/.test(trimmed)) return false;
   if (/^[A-Z0-9_]+$/.test(trimmed)) return false;
+  if (hasFilePathLikeText(trimmed)) return false;
   return true;
 }
 

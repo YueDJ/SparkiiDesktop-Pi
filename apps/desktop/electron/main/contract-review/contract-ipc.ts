@@ -25,6 +25,7 @@ import { contractSessionTitle } from '../../../shared/contract-review/title.js';
 import {
   documentErrorMessage,
   documentPreflightError,
+  hasFilePathLikeText,
   type DocumentReadFailure,
 } from '../../../shared/contract-review/document-errors.js';
 import type { ContractConfigService, ContractPlatformSession } from './config-service.js';
@@ -247,6 +248,7 @@ function safeErrorMessage(error: unknown, fallback: string): string {
   const trimmed = message.trim();
   if (!trimmed) return fallback;
   if (trimmed.startsWith('{') || trimmed.startsWith('[') || /\n\s+at\s/.test(trimmed) || /stack/i.test(trimmed)) return fallback;
+  if (hasFilePathLikeText(trimmed)) return fallback;
   return trimmed.length > 300 ? `${trimmed.slice(0, 300)}…` : trimmed;
 }
 

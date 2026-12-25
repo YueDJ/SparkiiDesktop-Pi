@@ -83,7 +83,7 @@ export interface ContractReviewWindowApi {
   openWorkspace?(path: string): Promise<unknown>;
   openPath?(path: string): Promise<unknown>;
   getPathForFile?(file: unknown): string;
-  grantDocumentPath?(path: string): Promise<{ ok?: boolean; error?: { code?: string; message?: string } | string }>;
+  grantDroppedDocument?(file: unknown): Promise<{ ok?: boolean; path?: string; error?: { code?: string; message?: string } | string }>;
   getLocalSubject?(): Promise<{ userId?: string; roles?: string[] }>;
   platformStatus?(): Promise<Record<string, unknown> & { roles?: string[] }>;
   listChatSessions?(profileId?: string, opts?: Record<string, unknown>): Promise<unknown>;

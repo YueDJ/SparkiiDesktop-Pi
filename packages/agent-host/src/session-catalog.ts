@@ -123,13 +123,21 @@ export async function listPiSessions(sessionDir: string): Promise<PiSessionSumma
   }
 }
 
-/** Append/update a Pi session display name directly on disk (for historical backfill). */
-export function appendPiSessionName(filePath: string, name: string): void {
+/**
+ * Append a Pi session display name directly on disk (historical backfill only).
+ * Never overwrites an existing non-empty session name: user/agent title updates must
+ * go through the normal set_session_name / applyChatTitle path so locks are respected.
+ * Returns true when the target name is already present or was appended; false when an
+ * existing different title blocked the write.
+ */
+export function appendPiSessionName(filePath: string, name: string): boolean {
   const trimmed = name.replace(/[\r\n]+/g, " ").trim();
-  if (!trimmed) return;
+  if (!trimmed) return false;
   const manager = SessionManager.open(filePath);
-  if (manager.getSessionName() === trimmed) return;
+  const existing = manager.getSessionName()?.trim();
+  if (existing) return existing === trimmed;
   manager.appendSessionInfo(trimmed);
+  return true;
 }
 
 export function readPiSessionMessages(filePath: string): Array<{ role: string; content: unknown }> {

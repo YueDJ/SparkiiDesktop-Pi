@@ -53,6 +53,7 @@ import { blockingFindings, type ManuscriptFinding } from './manuscript-health.js
 import { ManuscriptFindingsList, describeFindings } from './manuscript-findings.js';
 import { writeManuscriptHealthSummary } from './manuscript-health-summary.js';
 import { isPendingMaterialWarning } from '../../../shared/figures/pending-figures.js';
+import { documentErrorMessage } from '../../../shared/contract-review/document-errors.js';
 import {
   pendingMaterialsPayload,
   pendingMaterialsSummary,
@@ -1456,8 +1457,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             if (r && 'ok' in r && r.ok) {
               setFilePreview({ kind: 'text', text: r.text || '（没有解析出文字）', engine: r.engine });
             } else {
-              const reason = r && 'ok' in r && 'error' in r
-                ? String(r.error)
+              const rawReason = r && 'ok' in r && 'error' in r ? String(r.error) : '';
+              const reason = rawReason
+                ? (documentErrorMessage(rawReason) ?? rawReason)
                 : '无法解析该文件';
               setFilePreview({ kind: 'binary', error: reason });
             }
@@ -2390,7 +2392,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setStatus('正在导入文件…');
       const bytes = await sparkii.readDocumentBytes?.(sourcePath, sessionId);
       if (!bytes || 'error' in bytes) {
-        notify(`导入失败：无法读取该文件（${bytes?.error ?? 'unsupported'}）`, 'error');
+        const reason = documentErrorMessage(String(bytes?.error ?? 'unsupported')) ?? String(bytes?.error ?? 'unsupported');
+        notify(`导入失败：无法读取该文件（${reason}）`, 'error');
         return;
       }
       const name = bytes.fileName || sourcePath.split(/[\\/]/).pop() || 'imported';
@@ -2530,7 +2533,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       if (!path) return;
       const bytes = await sparkii.readDocumentBytes?.(path, null);
       if (!bytes || 'error' in bytes || !bytes.bytes) {
-        setStatus(`添加资料失败：无法读取文件（${(bytes as { error?: string } | undefined)?.error ?? 'unsupported'}）`);
+        const errCode = String((bytes as { error?: string } | undefined)?.error ?? 'unsupported');
+        setStatus(`添加资料失败：无法读取文件（${documentErrorMessage(errCode) ?? errCode}）`);
         return;
       }
       const name = bytes.fileName || path.split(/[\\/]/).pop() || '导入的资料';
@@ -2569,7 +2573,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       setStatus('正在导入并解析资料…');
       const bytes = await sparkii.readDocumentBytes?.(path, sessionId);
       if (!bytes || 'error' in bytes || !bytes.bytes) {
-        setStatus(`添加资料失败：无法读取文件（${(bytes as { error?: string } | undefined)?.error ?? 'unsupported'}）`);
+        const errCode = String((bytes as { error?: string } | undefined)?.error ?? 'unsupported');
+        setStatus(`添加资料失败：无法读取文件（${documentErrorMessage(errCode) ?? errCode}）`);
         return;
       }
       const name = bytes.fileName || path.split(/[\\/]/).pop() || '导入的资料';

@@ -285,14 +285,14 @@ describe('contractPreflight IPC (R3/R6)', () => {
 
     await expect(grantDocumentPathFromDrop(missing)).resolves.toMatchObject({ ok: false, error: { code: 'DOCUMENT_MISSING' } });
     await expect(grantDocumentPathFromDrop(badExt)).resolves.toMatchObject({ ok: false, error: { code: 'DOCUMENT_UNSUPPORTED' } });
-    await expect(grantDocumentPathFromDrop(arbitrary)).resolves.toEqual({ ok: true });
+    await expect(grantDocumentPathFromDrop(arbitrary)).resolves.toMatchObject({ ok: true });
     await expect(readGrantedDocumentBytes(arbitrary, {})).resolves.toMatchObject({ kind: 'pdf' });
     const stillDenied = await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
       sessionId: 'sess-1', documentPath: allowed, source: 'drop',
     }) as any;
     expect(stillDenied).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
 
-    await expect(grantDocumentPathFromDrop(allowed)).resolves.toEqual({ ok: true });
+    await expect(grantDocumentPathFromDrop(allowed)).resolves.toMatchObject({ ok: true });
     const ok = await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
       sessionId: 'sess-1', documentPath: allowed, source: 'drop',
     }) as any;

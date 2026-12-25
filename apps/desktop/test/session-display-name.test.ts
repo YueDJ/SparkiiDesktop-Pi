@@ -29,6 +29,16 @@ describe('sessionDisplayName internal envelope filtering', () => {
     expect(name.startsWith('新会话')).toBe(true);
   });
 
+  it('recognizes command-name/local-command envelopes and bare contract_review commands', () => {
+    expect(sessionDisplayName({
+      firstMessage: '<command-name>/skill:contract_review_group</command-name>\n<command-message>contract_review_group</command-message>',
+    })).toBe('合同审核');
+    expect(sessionDisplayName({ firstMessage: '/contract_review_group {"groups":[]}' })).toBe('合同审核');
+    const local = sessionDisplayName({ firstMessage: '<local-command-stdout>hidden</local-command-stdout>' });
+    expect(local).not.toContain('local-command');
+    expect(local).not.toContain('hidden');
+  });
+
   it('still prefers real titles and trims normal first messages', () => {
     expect(sessionDisplayName({ title: '采购合同', firstMessage: '<skill name="x">' })).toBe('采购合同');
     expect(sessionDisplayName({ firstMessage: '帮我看看付款条款怎么改' })).toBe('帮我看看付款条款怎么改');
