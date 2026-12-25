@@ -56,6 +56,55 @@ describe('login gate', () => {
     expect(screen.queryByText(/server message/i)).toBeNull();
   });
 
+  it('keeps focus and the complete value in the account field while typing multiple characters', () => {
+    renderGate({ ...RETURNING, email: '' });
+    const account = screen.getByLabelText('账号') as HTMLInputElement;
+    const password = screen.getByLabelText('密码') as HTMLInputElement;
+    account.focus();
+    const target = 'zhang@corp.com';
+    for (const ch of target) {
+      fireEvent.change(account, { target: { value: account.value + ch } });
+      expect(document.activeElement).toBe(account);
+      expect(screen.getByLabelText('账号')).toBe(account);
+    }
+    expect(account.value).toBe(target);
+    expect(password.value).toBe('');
+  });
+
+  it('auto-focuses the password field only once on a returning visit, not on account edits', () => {
+    renderGate(RETURNING);
+    const account = screen.getByLabelText('账号') as HTMLInputElement;
+    const password = screen.getByLabelText('密码') as HTMLInputElement;
+    expect(document.activeElement).toBe(password);
+    account.focus();
+    for (const ch of 'wx') {
+      fireEvent.change(account, { target: { value: account.value + ch } });
+      expect(document.activeElement).toBe(account);
+    }
+    expect(account.value).toBe('zhang@corp.comwx');
+    password.focus();
+    expect(document.activeElement).toBe(password);
+  });
+
+  it('does not move focus or drop characters while an IME composition updates the account', () => {
+    renderGate({ ...RETURNING, email: '' });
+    const account = screen.getByLabelText('账号') as HTMLInputElement;
+    account.focus();
+    fireEvent.compositionStart(account);
+    fireEvent.change(account, { target: { value: 'zhang' } });
+    expect(document.activeElement).toBe(account);
+    fireEvent.change(account, { target: { value: '张' } });
+    expect(document.activeElement).toBe(account);
+    fireEvent.compositionEnd(account);
+    expect(account.value).toBe('张');
+    expect(screen.getByLabelText('账号')).toBe(account);
+  });
+
+  it('does not auto-focus the password field on a first run', () => {
+    renderGate(FIRST_RUN);
+    expect(document.activeElement).not.toBe(screen.getByLabelText('密码'));
+  });
+
   it('collapses the address on a returning visit and toggles password visibility', () => {
     renderGate(RETURNING);
     expect(screen.queryByLabelText('平台地址')).toBeNull();

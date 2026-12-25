@@ -51,10 +51,14 @@ export function LoginGate({ status, appVersion, onSubmit, onDismiss, onOpenUpdat
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const passwordRef = useRef<HTMLInputElement | null>(null);
+  // 只在登录门首次挂载时决定是否把焦点放到密码框：回访且已记住账号。
+  // 不能把 email 放进 effect 依赖：账号框每输入一个字符都会触发状态更新，
+  // 旧写法会重跑 effect 把焦点抢到密码框，导致账号只进得去第一个字符（item 343）。
+  const autoFocusPasswordOnMount = useRef(returning && Boolean(email)).current;
 
   useEffect(() => {
-    if (returning && email) passwordRef.current?.focus();
-  }, [returning, email]);
+    if (autoFocusPasswordOnMount) passwordRef.current?.focus();
+  }, [autoFocusPasswordOnMount]);
 
   if (status.blocked === 'version') {
     return (
