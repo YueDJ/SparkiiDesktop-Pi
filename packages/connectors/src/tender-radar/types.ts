@@ -647,6 +647,7 @@ export interface TenderContentGap {
 export type TimelineKind =
   | 'published' | 'correction' | 'claimed' | 'released' | 'analysis' | 'status' | 'news'
   | 'annotation' | 'feedback' | 'export' | 'attachment' | 'archived' | 'restored' | 'shared'
+  | 'stage_changed' | 'opportunity_archived' | 'opportunity_unarchived' | 'account_linked'
   // Unknown server kinds are preserved as a neutral event instead of being dropped.
   | (string & {});
 
@@ -685,6 +686,243 @@ export interface TenderTimelineItem {
   edited?: boolean;
   payload?: Record<string, unknown>;
   visibility?: 'team';
+}
+
+/* ------------------------------------------------------------------ *
+ * P2 CRM-A contracts (contract-p2 v1.3 §6.1/§6.2/§6.3)
+ * ------------------------------------------------------------------ */
+
+export type OpportunityScope = 'active' | 'archived' | 'all';
+
+export interface OpportunityListQuery {
+  scope?: OpportunityScope;
+  /** Contract accepts comma-separated stages; desktop UI sends one value or omits it. */
+  stage?: Stage | (string & {});
+  accountId?: string;
+  q?: string;
+  mine?: 0 | 1;
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface CrmPage {
+  hasMore: boolean;
+  cursor?: string;
+}
+
+export interface CrmList<T> {
+  items: T[];
+  page: CrmPage;
+}
+
+export interface OpportunityListItem {
+  id: string;
+  opportunityId: string;
+  primaryTenderId: string;
+  tenderId: string;
+  title: string;
+  stage: Stage;
+  paused: boolean;
+  status: TenderFollowUpStatus;
+  archiveState: TenderArchiveState;
+  ownerId: string | null;
+  ownerName: string | null;
+  accountId: string | null;
+  accountName: string | null;
+  accountMatch: AccountMatch | null;
+  creditCodeMissing: boolean;
+  tenderCount: number;
+  revision: number;
+  updatedAt: string;
+}
+
+export interface OpportunityAccountBrief {
+  id: string;
+  name: string;
+  creditCode: string | null;
+  revision: number;
+}
+
+export interface OpportunityTenderSummary {
+  id: string;
+  title: string;
+  isPrimary: boolean;
+  archiveState: TenderArchiveState;
+  stage: Stage;
+  paused: boolean;
+  revision: number;
+}
+
+export interface Contact {
+  id: string;
+  accountId: string;
+  name: string;
+  title: string | null;
+  phone: string | null;
+  email: string | null;
+  wechat: string | null;
+  isPrimary: boolean;
+  note: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContactWriteInput {
+  name?: string;
+  title?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  wechat?: string | null;
+  isPrimary?: boolean;
+  note?: string | null;
+}
+
+export interface OpportunityDetail {
+  id: string;
+  opportunityId: string;
+  primaryTenderId: string;
+  tenderId: string;
+  title: string;
+  stage: Stage;
+  paused: boolean;
+  status: TenderFollowUpStatus;
+  stageChangedAt: string | null;
+  archiveState: TenderArchiveState;
+  archivedAt: string | null;
+  archiveReason: OpportunityArchiveReason | null;
+  archiveOverride: boolean;
+  ownerId: string | null;
+  ownerName: string | null;
+  accountId: string | null;
+  accountName: string | null;
+  account: OpportunityAccountBrief | null;
+  accountMatch: AccountMatch | null;
+  creditCodeMissing: boolean;
+  contacts: Contact[];
+  tenders: OpportunityTenderSummary[];
+  tenderCount: number;
+  estimatedAmount: number | null;
+  revision: number;
+  allowedNextStages: Stage[];
+  adminRollbackStages: Stage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpportunityWriteResult {
+  id: string;
+  opportunityId: string;
+  tenderId: string;
+  revision: number;
+  contentVersion: number;
+  attachmentsVersion: number;
+  archiveState: TenderArchiveState;
+  archivedAt: string | null;
+  archiveReason: OpportunityArchiveReason | null;
+  stage: Stage;
+  paused: boolean;
+  status: TenderFollowUpStatus;
+  allowedNextStages: Stage[];
+  adminRollbackStages: Stage[];
+  ownerId: string | null;
+  ownerName: string | null;
+  accountId: string | null;
+  accountMatch: AccountMatch | null;
+  creditCodeMissing: boolean;
+  title: string;
+  updatedAt: string;
+}
+
+export interface OpportunityStageWriteInput {
+  stage: Stage;
+  paused?: boolean;
+  note?: string;
+}
+
+export interface OpportunityArchiveWriteInput {
+  /** Desktop UI always sends `manual_abandoned`; omission falls back to server default. */
+  reason?: 'manual_abandoned';
+}
+
+export interface OpportunityWriteOptions extends TenderRadarRequestOptions {
+  ifMatch: string;
+  idempotencyKey: string;
+}
+
+export interface AccountAlias {
+  id: string;
+  alias: string;
+}
+
+export interface AccountObject {
+  id: string;
+  name: string;
+  creditCode: string | null;
+  creditCodeMissing: boolean;
+  revision: number;
+  aliases: AccountAlias[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountListItem {
+  id: string;
+  name: string;
+  creditCode: string | null;
+  creditCodeMissing: boolean;
+  aliasCount: number;
+  opportunityCount: number;
+  revision: number;
+  updatedAt: string;
+}
+
+export interface AccountListQuery {
+  q?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface ContactListQuery {
+  limit?: number;
+  cursor?: string;
+}
+
+export type ContactList = CrmList<Contact>;
+export type AccountList = CrmList<AccountListItem>;
+export type OpportunityList = CrmList<OpportunityListItem>;
+
+export interface StageChangedPayload {
+  from: Stage;
+  to: Stage;
+  pausedFrom: boolean;
+  pausedTo: boolean;
+  rollback: boolean;
+  note?: string;
+  tenderId: string;
+}
+
+export interface OpportunityArchivedPayload {
+  reason: OpportunityArchiveReason;
+  previousStage: Stage;
+  archiveStateBefore: TenderArchiveState;
+  archiveStateAfter: TenderArchiveState;
+  tenderId: string;
+}
+
+export interface OpportunityUnarchivedPayload {
+  previousReason: OpportunityArchiveReason | null;
+  stage: Stage;
+  tenderId: string;
+}
+
+export interface AccountLinkedPayload {
+  accountId: string;
+  accountMatch: AccountMatch;
+  creditCodeMissing: boolean;
+  previousAccountId?: string;
 }
 
 export type SimilarBasisKey = 'category' | 'region' | 'amount';

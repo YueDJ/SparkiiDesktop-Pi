@@ -113,7 +113,7 @@ describe('W6 工作台与边界态（01/02/12/13/14）', () => {
     }));
     fireEvent.click(screen.getByTestId('upload'));
     await screen.findByTestId('confirm-contract-type');
-    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: DOCUMENT_PATH });
+    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: DOCUMENT_PATH, source: 'chooser' });
     expect(screen.getByTestId('confirm-checklist').textContent).toContain('通用内置清单');
     expect(screen.getByTestId('range-template').textContent).toContain('未配置模板');
     expect(screen.getByText('通用内置清单（不含企业模板与知识库）')).toBeTruthy();
@@ -306,7 +306,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(createSession).toHaveBeenCalledWith({ profileId: 'contract-review' });
     expect(ctx.actions.openSession).toHaveBeenCalledWith('s-new');
     expect(workspaceMkdir).toHaveBeenCalledWith({ sessionId: 's-new', path: 'output/contract-review' });
-    expect(contractPreflight).toHaveBeenCalledWith({ sessionId: 's-new', documentPath: DOCUMENT_PATH });
+    expect(contractPreflight).toHaveBeenCalledWith({ sessionId: 's-new', documentPath: DOCUMENT_PATH, source: 'chooser' });
     fireEvent.click(screen.getByTestId('start-review'));
     await waitFor(() => expect(contractStartReview).toHaveBeenCalledTimes(1));
     expect(contractStartReview.mock.calls[0][0].sessionId).toBe('s-new');
@@ -635,7 +635,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
       contractStartReview: vi.fn().mockResolvedValue({ reviewId: REVIEW_ID }),
     });
     expect(actions.chooseDocument).toHaveBeenCalledWith({ extensions: ['pdf', 'docx', 'txt'] });
-    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: DOCUMENT_PATH });
+    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: DOCUMENT_PATH, source: 'chooser' });
     expect(screen.getByText('审核前确认')).toBeTruthy();
     expect(screen.getByText(DOCUMENT_NAME)).toBeTruthy();
     expect(screen.getByTestId('confirm-contract-type').textContent).toContain('软件合同');
@@ -696,7 +696,8 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     const fileB = { name: 'B.pdf', path: 'C:/tmp/B.pdf' };
     fireEvent.drop(dropzone, { dataTransfer: { files: [fileA, fileB] } });
     await screen.findByTestId('confirm-contract-type');
-    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: 'C:/tmp/A.docx' });
+    expect(api.grantDroppedDocument).toHaveBeenCalledWith(fileA);
+    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: 'C:/tmp/A.docx', source: 'drop' });
     expect(screen.getByTestId('ignored-multi-files').textContent).toContain('已忽略其余 1 个文件');
     expect(actions.chooseDocument).not.toHaveBeenCalled();
     // 取消重置回工作台
@@ -709,7 +710,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(actions.chooseDocument).toHaveBeenCalledTimes(1);
     actions.chooseDocument.mockResolvedValueOnce({ path: 'C:/tmp/另一个合同.docx' });
     fireEvent.click(screen.getByText('更换文件'));
-    await waitFor(() => expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: 'C:/tmp/另一个合同.docx' }));
+    await waitFor(() => expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: 'C:/tmp/另一个合同.docx', source: 'chooser' }));
   });
 
   it('03c preflight 失败常驻可读、可重试', async () => {
@@ -720,11 +721,90 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     await screen.findByTestId('dropzone');
     fireEvent.click(screen.getByTestId('upload'));
     const err = await screen.findByTestId('preflight-error');
-    expect(err.textContent).toContain('无法读取合同内容，请更换文件后重试');
+    expect(err.textContent).toContain('无法完成审核前识别');
+    expect(err.textContent).not.toContain('无法读取合同内容，请更换文件后重试');
     expect(err.textContent).not.toContain('secret');
     expect(err.textContent).not.toContain('{');
     fireEvent.click(within(err).getByText('重试'));
     await screen.findByTestId('confirm-contract-type');
+  });
+
+  it('拖拽 File 必须先在主进程授权，授权失败不发起 preflight 且显示具体原因', async () => {
+    const grantDroppedDocument = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'DOCUMENT_UNSUPPORTED', message: 'secret internal fs message' },
+    });
+    const { api } = renderSurface({ grantDroppedDocument });
+    await screen.findByTestId('dropzone');
+    const dropzone = screen.getByTestId('dropzone');
+    const file = { name: '合同（中文）.pdf', path: 'C:/tmp/合同（中文）.pdf' };
+    fireEvent.drop(dropzone, { dataTransfer: { files: [file] } });
+    const err = await screen.findByTestId('preflight-error');
+    expect(grantDroppedDocument).toHaveBeenCalledWith(file);
+    expect(err.textContent).toContain('暂不支持读取该文件类型');
+    expect(err.textContent).not.toContain('secret internal fs message');
+    expect(err.textContent).not.toContain('无法读取合同内容，请更换文件后重试');
+    expect(api.contractPreflight).not.toHaveBeenCalled();
+  });
+
+  it('拖拽授权成功后走 drop source 完成 preflight，并在成功后发布文件名标题', async () => {
+    const path = 'D:/OneDrive/项目/采购合同（2026）.pdf';
+    const grantDroppedDocument = vi.fn().mockResolvedValue({ ok: true, path });
+    const { api } = renderSurface({ grantDroppedDocument });
+    await screen.findByTestId('dropzone');
+    const file = { name: '采购合同（2026）.pdf', path };
+    fireEvent.drop(screen.getByTestId('dropzone'), { dataTransfer: { files: [file] } });
+    await screen.findByTestId('confirm-contract-type');
+    expect(grantDroppedDocument).toHaveBeenCalledWith(file);
+    expect(grantDroppedDocument.mock.invocationCallOrder[0]).toBeLessThan(api.contractPreflight.mock.invocationCallOrder[0]);
+    expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: path, source: 'drop' });
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('s-1', '采购合同（2026）', 'agent'));
+  });
+
+  it('新 surface 选择文件即发布标题（不依赖 LegacySurface）', async () => {
+    const { api } = renderSurface();
+    await waitFor(() => expect(api.contractConfigState).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('confirm-contract-type');
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith(
+      's-1',
+      '软件委托开发合同（2026-03）'.slice(0, 20),
+      'agent',
+    ));
+    expect(api.grantDroppedDocument).not.toHaveBeenCalled();
+  });
+
+  it('preflight 失败时不会提前发布文件名标题', async () => {
+    const { api } = renderSurface({
+      contractPreflight: vi.fn().mockResolvedValue({ ok: false, error: { code: 'DOCUMENT_DENIED' } }),
+    });
+    await waitFor(() => expect(api.contractConfigState).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('upload'));
+    await screen.findByTestId('preflight-error');
+    expect(api.setChatTitle).not.toHaveBeenCalled();
+  });
+
+  it('preflight 失败按错误码给出可操作文案，不再统一成通用失败文案', async () => {
+    const cases: Array<[string, string]> = [
+      ['DOCUMENT_PERMISSION_DENIED', '访问权限'],
+      ['DOCUMENT_CLOUD_NOT_LOCAL', '尚未下载到本地'],
+      ['DOCUMENT_UNSUPPORTED', '暂不支持读取该文件类型'],
+      ['DOCUMENT_MISSING', '不存在'],
+      ['DOCUMENT_PARSE_FAILED', '解析失败'],
+    ];
+    for (const [code, expected] of cases) {
+      const { api } = renderSurface({
+        contractPreflight: vi.fn().mockResolvedValue({ ok: false, error: { code, message: 'RAW_SECRET_MESSAGE' } }),
+      });
+      await waitFor(() => expect(api.contractConfigState).toHaveBeenCalled());
+      fireEvent.click(screen.getByTestId('upload'));
+      const err = await screen.findByTestId('preflight-error');
+      expect(err.textContent).toContain(expected);
+      expect(err.textContent).not.toContain('RAW_SECRET_MESSAGE');
+      expect(err.textContent).not.toContain('无法读取合同内容，请更换文件后重试');
+      cleanup();
+      clearSparkii();
+    }
   });
 });
 
@@ -1043,6 +1123,11 @@ describe('W6 导出面板（09/10）', () => {
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_审查意见书.docx');
     expect(dialog.textContent).toContain('导出需经现有审批门');
     expect(dialog.textContent).toContain('output/contract-review/');
+    // UI 口径：0 已采纳必须明示；“未定位”改为与导出实际 locate 结果不混淆的“原文锚点降级”，不承诺具体附录数
+    expect(screen.getByTestId('export-scope-summary').textContent).toContain('已采纳 0 条');
+    expect(screen.getByTestId('export-scope-summary').textContent).toContain('原文锚点降级');
+    expect(screen.getByTestId('export-scope-summary').textContent).not.toMatch(/· 未定位 \d+ 条/);
+    expect(screen.getByTestId('export-gate-hint').textContent).toContain('实际数量以导出结果提示为准');
     fireEvent.click(screen.getByTestId('export-kind-revised'));
     expect((screen.getByTestId('export-filename') as HTMLInputElement).value).toBe('软件委托开发合同（2026-03）_修订版.docx');
     fireEvent.click(screen.getByTestId('export-kind-clean'));

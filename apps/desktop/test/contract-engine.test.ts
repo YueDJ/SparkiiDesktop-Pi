@@ -238,8 +238,9 @@ describe('deterministic checks & findings', () => {
       (item) => item.ruleId === 'delivery-001' && item.checkPointId === 'delivery-001-cp2',
     );
     expect(dateFindings.length).toBeGreaterThanOrEqual(2);
-    expect(dateFindings.some((item) => item.rationale.includes('sign_date') && item.rationale.includes('effective_date'))).toBe(true);
-    expect(dateFindings.some((item) => item.rationale.includes('delivery_date') && item.rationale.includes('acceptance_date'))).toBe(true);
+    expect(dateFindings.some((item) => item.rationale.includes('签订日期') && item.rationale.includes('生效日期'))).toBe(true);
+    expect(dateFindings.some((item) => item.rationale.includes('交付日期') && item.rationale.includes('验收日期'))).toBe(true);
+    expect(dateFindings.some((item) => /sign_date|effective_date|delivery_date|acceptance_date/.test(item.rationale))).toBe(false);
     for (const finding of dateFindings) {
       expect(finding.severity).toBe('high');
       expect(finding.anchor.verified).toBe(true);
@@ -317,6 +318,11 @@ describe('deterministic checks & findings', () => {
     expect(missingText.slice(finding!.anchor.charStart, finding!.anchor.charEnd)).toBe(finding!.quote);
     expect(finding!.anchor.verified).toBe(true);
     expect(finding!.rationale).toContain('缺失条款主题');
+    // 用户可见 rationale 不得泄露内部 snake_case topic key（check details 保留供引擎排查）
+    expect(finding!.rationale).not.toMatch(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/);
+    expect(finding!.rationale).toContain('缺失条款主题「合同名称、合同编号、签订日期、签订地点中任一缺失或明显错误」');
+    const presenceCheck = missing.evaluation.checks.find((c) => c.ruleId === 'party-003' && c.checkPointId === 'party-003-cp1');
+    expect(presenceCheck?.details.topic).toBe('contract_identification');
 
     const presentText = '第1条 总则\n合同编号：HT-001 签订日期：2027年1月1日 签订地点：北京\n甲方（盖章）：某公司';
     const present = evaluateText(presentText, { contractType: 'other', myRole: 'party_b' });

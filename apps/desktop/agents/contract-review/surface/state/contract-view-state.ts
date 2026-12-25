@@ -29,6 +29,7 @@ import type {
 } from '../../../../shared/contract-review/types-config.js';
 import { suggestExportFileName, validateExportFileName } from '../../../../shared/contract-review/export/filename.js';
 import { summarizeDecisions } from '../../../../shared/contract-review/decisions.js';
+import { isAnchorDegraded } from '../../../../shared/contract-review/export/model.js';
 import type { ReviewListItem } from './types.js';
 
 export { validateExportFileName };
@@ -71,6 +72,8 @@ export interface FindingCounts {
   ignored: number;
   handled: number;
   pending: number;
+  /** 原文锚点降级项（anchor 未验证/模糊/多处匹配，排除已忽略）；不等于导出时实际未定位/附录数，UI 必须标注为“原文锚点降级”。 */
+  unlocated: number;
 }
 
 export function deriveFindingCounts(
@@ -81,6 +84,10 @@ export function deriveFindingCounts(
   // 四计数（mustFix/negotiate/lowConfirm/needsLegal）按全部 items 随 decisions 重算；
   // “已处理/待处理”另设 accepted/ignored/handled/pending，不用剩余数改四计数。
   const summary = summarizeDecisions(items, decisions);
+  const unlocated = items.filter((item) => {
+    const { decision } = decisionFor(item, decisions);
+    return decision.status !== 'ignored' && isAnchorDegraded(item);
+  }).length;
   return {
     total: summary.total,
     mustFix: summary.mustFix,
@@ -91,6 +98,7 @@ export function deriveFindingCounts(
     ignored: summary.ignored,
     handled: summary.accepted + summary.ignored,
     pending: summary.pending,
+    unlocated,
   };
 }
 
@@ -771,6 +779,12 @@ export function humanizeExportError(error: unknown): { title: string; detail: st
     return {
       title: '导出失败：工作区不存在',
       detail: '当前会话工作区目录不存在或已被移除，请重新发起审核后重试（导出固定写入当前工作区 output/contract-review/）。',
+    };
+  }
+  if (/structure[_-]?empty|structure[_-]?unavailable|structure[_-]?invalid|structure[_-]?mismatch|合同正文结构|合同结构/.test(all)) {
+    return {
+      title: '导出失败：合同结构缺失或无效',
+      detail: '当前审核记录没有可用的合同正文结构（或结构与审核时原文不一致）。请重新审核后再导出修订版/清洁版，避免生成没有正文的文档。',
     };
   }
   if (/invalid[_-]?filename|filename|文件名/.test(all)) {

@@ -9,6 +9,11 @@ function normalizeForKeyword(text: string): string {
 export function checkClausePresence(ctx: CheckerContext): CheckerOutcome {
   const params = ctx.checkPoint.checker?.params ?? {};
   const topic = typeof params.topic === 'string' ? params.topic : ctx.checkPoint.id;
+  // 用户可见文案只用人类可读检查点描述；内部 topic key 仅保留在 details 供引擎/测试使用。
+  const topicLabel = (ctx.checkPoint.text?.trim() || ctx.rule.title?.trim() || '合同审查条款')
+    .replace(/[。.]?$/, '')
+    .replace(/即\s*fail\s*$/i, '')
+    .trim() || '合同审查条款';
   const requiredKeywords = Array.isArray(params.required_keywords)
     ? params.required_keywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
     : [];
@@ -38,8 +43,8 @@ export function checkClausePresence(ctx: CheckerContext): CheckerOutcome {
   const tail = located ?? unlocatedEvidence();
   const reasonText = failIf === 'any_required_keyword_missing'
     ? `缺少必要要素关键词：${missing.join('、')}`
-    : `未找到「${topic}」相关条款/关键词（期望任一：${requiredKeywords.join('、')}）`;
-  const rationale = `缺失条款主题「${topic}」：${reasonText}。`;
+    : `未找到相关条款/关键词（期望任一：${requiredKeywords.join('、')}）`;
+  const rationale = `缺失条款主题「${topicLabel}」：${reasonText}。`;
   const details = {
     topic,
     requiredKeywords,

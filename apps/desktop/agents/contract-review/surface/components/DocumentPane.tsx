@@ -35,6 +35,11 @@ function previewErrorText(error: string): string {
   if (error === 'missing') return '无法找到原文件';
   if (error === 'unsupported') return '暂不支持预览该文件类型';
   if (error === 'too_large') return '文件过大，无法预览';
+  if (error === 'cloud_not_local') return '文件尚未下载到本地，请在 OneDrive 中设为「始终保留在此设备上」或下载完成后重试';
+  if (error === 'permission_denied') return '没有权限读取该文件，请检查文件访问权限后重试';
+  if (error === 'busy') return '文件暂时被占用，请关闭正在使用该文件的程序后重试';
+  if (error === 'io_error') return '读取合同文件失败，请确认文件可访问后重试';
+  if (error === 'not_file') return '请选择具体的合同文件，不能选择文件夹';
   return '无法预览该文件';
 }
 

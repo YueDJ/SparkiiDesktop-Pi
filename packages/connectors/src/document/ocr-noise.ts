@@ -11,7 +11,9 @@
  */
 import type { DocumentStructure } from './types.js';
 
-export const OCR_STRUCTURE_PARSER_VERSION = 'doc-struct-v1+ocr-filter-1';
+// 保持与 DOC_STRUCTURE_PARSER_VERSION 相同（'doc-struct-v1'）以兼容既有结构消费方/重建校验；
+// OCR 来源通过 block.locator.source='ocr' + 空 blocks/pages/页标题/噪声行特征识别。
+export const OCR_STRUCTURE_PARSER_VERSION = 'doc-struct-v1';
 
 export interface OcrNoiseFilterOptions {
   /** 额外水印/页眉页脚黑名单词（同样受“正文保护”约束，不允许误删包含词的长句） */
@@ -105,7 +107,6 @@ export function getOcrNoiseOptions(structure: object | null | undefined): OcrNoi
 export function isOcrDocumentStructure(
   structure: Pick<DocumentStructure, 'parserVersion' | 'blocks' | 'text' | 'pages'>,
 ): boolean {
-  if (structure.parserVersion === OCR_STRUCTURE_PARSER_VERSION) return true;
   const blocks = structure.blocks ?? [];
   if (blocks.some((block) => block.locator?.source === 'ocr')) return true;
   if (blocks.length === 0 && Array.isArray(structure.pages) && structure.pages.length > 0) {

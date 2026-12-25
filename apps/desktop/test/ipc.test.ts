@@ -6333,6 +6333,239 @@ describe('ipc provider handlers', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('grantDroppedDocument IPC requires trusted main frame and validates drop path for readDocumentBytes', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const valid = join(dataDir, '合同（中文）.txt');
+    const other = join(dataDir, 'other.txt');
+    const badExt = join(dataDir, 'tool.exe');
+    const missing = join(dataDir, 'missing.pdf');
+    const folder = join(dataDir, 'folder.pdf');
+    await writeFile(valid, 'drop-me');
+    await writeFile(other, 'other');
+    await writeFile(badExt, 'MZ');
+    await mkdir(folder);
+    const mainFrame = { url: 'file:///C:/app/dist/index.html', processId: 1, routingId: 1 };
+    const webContents = {
+      id: 7,
+      getURL: () => mainFrame.url,
+      mainFrame,
+      send: vi.fn(),
+      on: vi.fn(),
+      isDestroyed: () => false,
+    };
+    const logger = { export: vi.fn(async () => ''), log: vi.fn(async () => {}) };
+    await makeRuntime({
+      dataDir, piAgentDir, logger,
+      client: { send: async () => ({ success: true }) },
+      getWindow: () => ({ isDestroyed: () => false, on: vi.fn(), webContents }) as any,
+    });
+    const handlers = await registeredHandlers();
+    // 旧的任意路径 grant IPC 必须已删除
+    expect(handlers.has('sparkii:grantDocumentPath')).toBe(false);
+    const grant = handlers.get('sparkii:grantDroppedDocument')!;
+    const read = handlers.get('sparkii:readDocumentBytes')!;
+    const trustedEvent = { sender: webContents, senderFrame: mainFrame };
+    const untrustedSender = { sender: { id: 99 }, senderFrame: mainFrame };
+    const untrustedFrame = { sender: webContents, senderFrame: { ...mainFrame, parent: {} } };
+
+    expect(await read(null, valid)).toEqual({ error: 'denied' });
+    // 非主窗口顶层 sender / 无事件 → 拒绝，且不写入 grant
+    expect(await grant(null, valid)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+    expect(await grant(untrustedSender, valid)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+    expect(await grant(untrustedFrame, valid)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+    expect(await read(null, valid)).toEqual({ error: 'denied' });
+    // 受信主窗口但路径非法：UNC/目录/缺失/非法扩展名均拒绝且不写入 grant
+    expect(await grant(trustedEvent, '\\\\server\\share\\a.pdf')).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+    expect(await grant(trustedEvent, folder)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_NOT_FILE' } });
+    expect(await grant(trustedEvent, missing)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_MISSING' } });
+    expect(await grant(trustedEvent, badExt)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_UNSUPPORTED' } });
+    expect(await read(null, badExt)).toEqual({ error: 'unsupported' });
+    expect(await read(null, valid)).toEqual({ error: 'denied' });
+    // 合法路径授权成功后只可读该已授权路径；任意其它路径仍 denied
+    const granted = await grant(trustedEvent, valid);
+    expect(granted).toMatchObject({ ok: true, path: expect.any(String) });
+    expect(await read(null, valid)).toMatchObject({ kind: 'txt', fileName: '合同（中文）.txt' });
+    expect(await read(null, other)).toEqual({ error: 'denied' });
+    // dev server URL 必须按 origin 精确匹配，不能用前缀绕过（http://localhost:5173.evil）
+    const previousDevUrl = process.env.VITE_DEV_SERVER_URL;
+    try {
+      process.env.VITE_DEV_SERVER_URL = 'http://localhost:5173';
+      mainFrame.url = 'http://localhost:5173.evil/steal';
+      expect(await grant(trustedEvent, valid)).toMatchObject({ ok: false, error: { code: 'DOCUMENT_DENIED' } });
+      mainFrame.url = 'http://localhost:5173/app';
+      expect(await grant(trustedEvent, valid)).toMatchObject({ ok: true });
+    } finally {
+      mainFrame.url = 'file:///C:/app/dist/index.html';
+      if (previousDevUrl === undefined) delete process.env.VITE_DEV_SERVER_URL;
+      else process.env.VITE_DEV_SERVER_URL = previousDevUrl;
+    }
+    const grantLogs = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
+    expect(grantLogs).toContain('"source":"drop"');
+    expect(grantLogs).toContain('合同（中文）.txt');
+    expect(grantLogs).toContain('UNTRUSTED_SENDER');
+    expect(grantLogs).not.toContain('drop-me');
+    expect(grantLogs).not.toContain(dataDir);
+  });
+
+  it('listChatSessions backfills historical contract-review titles from review meta without overriding user locks or existing names', async () => {
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-backfill-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const { createReviewMeta, writeReviewMeta, localContractUserKey } = await import('../electron/main/contract-review/review-store.js');
+    const userKey = localContractUserKey();
+    const snapshot = {
+      schemaVersion: 1, reviewId: 'rv_11111111-1111-4111-8111-111111111111', userKey, source: 'builtin',
+      configVersion: null, config: { configVersion: 1 }, seedVersion: 'seed', lawLibrary: { id: 'x', version: '1', checksum: 'a'.repeat(64) }, lawSnapshotSource: 'none',
+    } as any;
+    const makeSession = async (id: string, name?: string) => {
+      const file = join(sessionsDir, `${id}.jsonl`);
+      const lines = [JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-12-25T00:00:00.000Z', cwd: join(dataDir, 'ws') })];
+      if (name) lines.push(JSON.stringify({ type: 'session_info', id: 'n1', parentId: null, timestamp: '2026-12-25T00:00:01.000Z', name }));
+      lines.push(JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-25T00:00:02.000Z', message: { role: 'user', content: '<skill name="contract_review_group">x</skill>' } }));
+      await writeFile(file, lines.join('\n'), 'utf8');
+      return file;
+    };
+    const histFile = await makeSession('hist-1');
+    const lockedFile = await makeSession('hist-locked');
+    const namedFile = await makeSession('hist-named', '用户改的名字');
+    const reviews: Array<{ reviewId: string; sessionId: string; fileName: string }> = [
+      { reviewId: 'rv_11111111-1111-4111-8111-111111111111', sessionId: 'hist-1', fileName: '采购合同（2026）.pdf' },
+      { reviewId: 'rv_22222222-2222-4222-8222-222222222222', sessionId: 'hist-locked', fileName: '锁定合同.pdf' },
+      { reviewId: 'rv_33333333-3333-4333-8333-333333333333', sessionId: 'hist-named', fileName: '覆盖合同.pdf' },
+    ];
+    for (const review of reviews) {
+      await writeReviewMeta(dataDir, userKey, createReviewMeta({
+        reviewId: review.reviewId, sessionId: review.sessionId, userKey, scopeKey: 'local',
+        documentPath: `C:/tmp/${review.fileName}`, input: {}, snapshot, now: '2026-12-25T00:00:00.000Z',
+      }));
+    }
+    const rows = new Map<string, any>([
+      ['hist-1', { id: 'hist-1', profileId: 'contract-review', model: null, piSessionFile: histFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 2 }],
+      ['hist-locked', { id: 'hist-locked', profileId: 'contract-review', model: null, piSessionFile: lockedFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: true, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 3 }],
+      ['hist-named', { id: 'hist-named', profileId: 'contract-review', model: null, piSessionFile: namedFile, workspacePath: join(dataDir, 'ws'), titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 4 }],
+    ]);
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'contract-review', model: null },
+      chatSessions: {
+        get: (id: string) => rows.get(id) ?? null,
+        rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
+        list: () => [...rows.values()],
+        profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
+        create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+      },
+    });
+    const handlers = await registeredHandlers();
+    const listed = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string }>;
+    const byId = new Map(listed.map((row) => [row.id, row]));
+    expect(byId.get('hist-1')?.title).toBe('采购合同（2026）');
+    expect(byId.get('hist-locked')?.title).toBeUndefined();
+    expect(byId.get('hist-named')?.title).toBe('用户改的名字');
+    expect(await readFile(histFile, 'utf8')).toContain('"name":"采购合同（2026）"');
+    expect(await readFile(lockedFile, 'utf8')).not.toContain('session_info');
+    expect(await readFile(namedFile, 'utf8')).toContain('"name":"用户改的名字"');
+    expect(await readFile(namedFile, 'utf8')).not.toContain('覆盖合同');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+  });
+
+  it('listChatSessions falls back to persisted title metadata for preflight-only empty contract sessions', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-empty-title-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(join(piAgentDir, 'sessions'), { recursive: true });
+    const row = {
+      id: 'empty-contract-1',
+      profileId: 'contract-review',
+      model: null,
+      piSessionFile: null,
+      workspacePath: join(dataDir, 'ws'),
+      titleLockedByUser: false,
+      pinned: false,
+      archived: false,
+      sortOrder: null,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'contract-review', model: null },
+      chatSessions: {
+        get: (id: string) => id === row.id ? row : null,
+        rawPiSessionFile: () => undefined,
+        list: () => [row],
+        profileBindings: () => [{ id: row.id, profileId: row.profileId }],
+        create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+      },
+    });
+    const handlers = await registeredHandlers();
+    // 主进程发布标题（preflight 成功路径会调用 applyChatTitle）写入轻量兜底元数据
+    expect(await handlers.get('sparkii:setChatTitle')!(null, row.id, '采购合同（2026）', 'agent')).toEqual({ ok: true });
+    const listed = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string; empty?: boolean }>;
+    expect(listed.find((item) => item.id === row.id)?.title).toBe('采购合同（2026）');
+    // 查询其它 profile 不触发合同回填/标题兜底
+    const general = await handlers.get('sparkii:listChatSessions')!(null, 'general', { includeEmpty: true }) as Array<{ id: string }>;
+    expect(general.some((item) => item.id === row.id)).toBe(false);
+  });
+
+  it('backfill skips contract_owner custom entries whose review meta belongs to another session', async () => {
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-backfill-cross-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const { createReviewMeta, writeReviewMeta, localContractUserKey } = await import('../electron/main/contract-review/review-store.js');
+    const userKey = localContractUserKey();
+    const reviewId = 'rv_44444444-4444-4444-8444-444444444444';
+    const snapshot = {
+      schemaVersion: 1, reviewId, userKey, source: 'builtin', configVersion: null,
+      config: { configVersion: 1 }, seedVersion: 'seed',
+      lawLibrary: { id: 'x', version: '1', checksum: 'a'.repeat(64) }, lawSnapshotSource: 'none',
+    } as any;
+    await writeReviewMeta(dataDir, userKey, createReviewMeta({
+      reviewId, sessionId: 'other-session', userKey, scopeKey: 'local',
+      documentPath: 'C:/tmp/其他合同.pdf', input: {}, snapshot, now: '2026-12-25T00:00:00.000Z',
+    }));
+    const file = join(sessionsDir, 'hist-cross.jsonl');
+    await writeFile(file, [
+      JSON.stringify({ type: 'session', version: 3, id: 'hist-cross', timestamp: '2026-12-25T00:00:00.000Z', cwd: join(dataDir, 'ws') }),
+      JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-25T00:00:01.000Z', message: { role: 'user', content: '<skill name="contract_review_group">x</skill>' } }),
+      JSON.stringify({ type: 'custom', id: 'c1', parentId: 'm1', timestamp: '2026-12-25T00:00:02.000Z', customType: 'contract_owner', data: { reviewId, sessionId: 'hist-cross', userKey, scopeKey: 'local' } }),
+    ].join('\n'), 'utf8');
+    const row = { id: 'hist-cross', profileId: 'contract-review', model: null, piSessionFile: file, workspacePath: join(dataDir, 'ws'), titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 2 };
+    await makeRuntime({
+      dataDir, piAgentDir,
+      client: { send: async () => ({ success: true }) },
+      chatSession: { profileId: 'contract-review', model: null },
+      chatSessions: {
+        get: (id: string) => id === row.id ? row : null,
+        rawPiSessionFile: (id: string) => id === row.id ? file : undefined,
+        list: () => [row],
+        profileBindings: () => [{ id: row.id, profileId: row.profileId }],
+        create: vi.fn(), update: vi.fn(), delete: vi.fn(),
+      },
+    });
+    const handlers = await registeredHandlers();
+    const listed = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string }>;
+    expect(listed.find((item) => item.id === 'hist-cross')?.title).toBeUndefined();
+    expect(await readFile(file, 'utf8')).not.toContain('session_info');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+  });
+
   it('chooseDocument grants the selected path for readDocumentBytes', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
     dirs.push(dataDir);
@@ -6675,6 +6908,35 @@ describe('ipc provider handlers', () => {
     const result = await handlers.get('sparkii:setChatTitle')!(null, 'wf-1', '采购合同.pdf', 'agent');
     expect(result).toEqual({ ok: true });
     expect(windowSent.some((c) => c[0] === 'sparkii:event:chat-event' && c[1]?.type === 'session_title' && c[1]?.title === '采购合同.pdf')).toBe(true);
+  });
+
+  it('applyChatTitle dedupes repeated same-value agent titles (one event, one Pi set_session_name)', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-data-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const windowSent: any[] = [];
+    const send = vi.fn(async (command: any) => ({ success: true }));
+    await makeRuntime({
+      dataDir,
+      piAgentDir,
+      client: { send },
+      chatSession: { profileId: 'contract-review', model: null, kind: 'workflow' },
+      getWindow: () => ({
+        on: () => {},
+        isDestroyed: () => false,
+        webContents: { send: (...args: unknown[]) => { windowSent.push(args); } },
+      }) as any,
+    });
+    const handlers = await registeredHandlers();
+    const setTitle = handlers.get('sparkii:setChatTitle')!;
+    expect(await setTitle(null, 'wf-dup', '采购合同（2026）', 'agent')).toEqual({ ok: true });
+    expect(await setTitle(null, 'wf-dup', '采购合同（2026）', 'agent')).toEqual({ ok: true });
+    expect(send.mock.calls.filter((call) => call[0]?.type === 'set_session_name')).toHaveLength(1);
+    expect(windowSent.filter((call) => call[0] === 'sparkii:event:chat-event' && call[1]?.type === 'session_title')).toHaveLength(1);
+    // 换一个标题仍会正常发布
+    expect(await setTitle(null, 'wf-dup', '销售合同', 'agent')).toEqual({ ok: true });
+    expect(send.mock.calls.filter((call) => call[0]?.type === 'set_session_name')).toHaveLength(2);
   });
 
   it('setChatTitle updates the runtime pool label instead of leaving the session id', async () => {

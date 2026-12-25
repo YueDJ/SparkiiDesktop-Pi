@@ -8,13 +8,13 @@
  * older server must not crash the page.
  */
 import type {
-  AccountMatch, Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
-  AnnotationTenderRevision, CurrentUser, DocumentPage, Money, NewsDetailItem, NewsItem, NewsPage, RadarCapabilities,
+  AccountListItem, AccountList, AccountMatch, AccountObject, Annotation, AnnotationImportItem, AnnotationImportResult, AnnotationImportSkipped, AnnotationList, AnnotationSource,
+  AnnotationTenderRevision, Contact, ContactList, CurrentUser, DocumentPage, Money, NewsDetailItem, NewsItem, NewsPage, OpportunityArchiveReason, OpportunityDetail, OpportunityList, OpportunityListItem, OpportunityWriteResult, RadarCapabilities,
   ScoreUnavailable, ScoreUnavailableCode, SimilarBasis, SimilarBasisKey, SimilarCase, SimilarCasesResult, Stage, Tender,
   TenderAward, TenderDelta, TenderDeltaRemoved, TenderDetail, TenderDocument, TenderFacts, TenderRemovedReason,
   TenderAttachmentParseFailureReason, TenderTimelineItem, TenderVersion, TimelineKind, Usage,
 } from './types.js';
-import { isStage, normalizeCapabilities } from './types.js';
+import { isStage, normalizeCapabilities, normalizeStageList } from './types.js';
 
 const REMOVED_REASONS: ReadonlySet<string> = new Set<TenderRemovedReason>([
   'deleted', 'excluded', 'archived', 'unarchived', 'band_reject', 'unknown',
@@ -329,8 +329,9 @@ export function normalizeTimelineItem(raw: unknown): TenderTimelineItem | null {
   const kind = text(source.kind);
   // Any valid kind is never dropped; missing/blank/non-string kind cannot be rendered.
   if (!kind) return null;
-  const payload = record(source.payload);
+  const rawPayload = record(source.payload);
   const hasPayload = source.payload !== null && typeof source.payload === 'object' && !Array.isArray(source.payload);
+  const payload = hasPayload ? sanitizeTimelinePayload(kind, rawPayload) : rawPayload;
   const rawTitle = text(source.title);
   const P1_KINDS = new Set<TimelineKind>([
     'published', 'correction', 'claimed', 'released', 'analysis', 'status', 'news',
@@ -761,4 +762,307 @@ export function normalizeNewsPage(raw: unknown): NewsPage {
 
 export function normalizeNewsDetail(raw: unknown): NewsDetailItem {
   return normalizeNewsDetailItem(raw);
+}
+
+/* ------------------------------------------------------------------ *
+ * P2 CRM-A normalizers (contract-p2 v1.3 §6/§8)
+ * ------------------------------------------------------------------ */
+
+function nullableText(value: unknown): string | null {
+  return text(value) ?? null;
+}
+
+export function normalizeOpportunityArchiveReason(raw: unknown): OpportunityArchiveReason | null {
+  if (raw === null || raw === undefined) return null;
+  if (raw === 'manual') return 'admin';
+  if (raw === 'manual_abandoned' || raw === 'admin' || raw === 'deadline_passed') return raw;
+  return null;
+}
+
+function normalizeAccountMatch(raw: unknown): AccountMatch | null {
+  return raw === 'exact_credit' || raw === 'exact_name' || raw === 'created' ? raw : null;
+}
+
+function normalizeOpportunityItem(raw: unknown): OpportunityListItem | null {
+  const source = record(raw);
+  const opportunityId = text(source.opportunityId) ?? text(source.id);
+  if (!opportunityId) return null;
+  const primaryTenderId = text(source.primaryTenderId) ?? text(source.tenderId) ?? '';
+  const tenderId = text(source.tenderId) ?? primaryTenderId;
+  const accountId = nullableText(source.accountId);
+  const ownerId = nullableText(source.ownerId);
+  const item: Record<string, unknown> = {
+    id: opportunityId,
+    opportunityId,
+    primaryTenderId,
+    tenderId,
+    title: typeof source.title === 'string' ? source.title : '',
+    status: typeof source.status === 'string' && source.status ? source.status : 'new',
+    paused: typeof source.paused === 'boolean' ? source.paused : false,
+    archiveState: source.archiveState === 'archived' ? 'archived' : 'active',
+    ownerId,
+    ownerName: nullableText(source.ownerName),
+    accountId,
+    accountName: accountId === null ? null : nullableText(source.accountName),
+    accountMatch: normalizeAccountMatch(source.accountMatch),
+    creditCodeMissing: source.creditCodeMissing === true,
+    revision: nonNegativeInt(source.revision) ?? 0,
+    updatedAt: text(source.updatedAt) ?? '',
+  };
+  if (isStage(source.stage)) item.stage = source.stage;
+  const tenderCount = nonNegativeInt(source.tenderCount);
+  if (tenderCount !== undefined) item.tenderCount = tenderCount;
+  return item as unknown as OpportunityListItem;
+}
+
+export const normalizeOpportunityListItem = normalizeOpportunityItem;
+
+export function normalizeOpportunityList(raw: unknown): OpportunityList {
+  if (Array.isArray(raw)) {
+    return { items: raw.map(normalizeOpportunityItem).filter((item): item is OpportunityListItem => item !== null), page: { hasMore: false } };
+  }
+  const source = record(raw);
+  const items = list(source.items).map(normalizeOpportunityItem).filter((item): item is OpportunityListItem => item !== null);
+  const page = record(source.page);
+  const hasMore = page.hasMore === true;
+  const cursor = hasMore ? text(page.cursor) : undefined;
+  return { items, page: { hasMore, ...(cursor ? { cursor } : {}) } };
+}
+
+export function normalizeOpportunityDetail(raw: unknown): OpportunityDetail {
+  const source = record(raw);
+  const opportunityId = text(source.opportunityId) ?? text(source.id) ?? '';
+  const primaryTenderId = text(source.primaryTenderId) ?? text(source.tenderId) ?? '';
+  const accountId = nullableText(source.accountId);
+  const rawAccount = record(source.account);
+  const accountIdOfAccount = text(rawAccount.id);
+  const accountNameOfAccount = text(rawAccount.name);
+  const account = accountId !== null && accountIdOfAccount && accountNameOfAccount
+    ? {
+      id: accountIdOfAccount,
+      name: accountNameOfAccount,
+      creditCode: nullableText(rawAccount.creditCode),
+      revision: nonNegativeInt(rawAccount.revision) ?? 0,
+    }
+    : null;
+  const contacts = list(source.contacts).flatMap((entry) => {
+    const contact = normalizeContact(entry);
+    return contact ? [contact] : [];
+  });
+  const tenders = list(source.tenders).flatMap((entry) => {
+    const row = record(entry);
+    const id = text(row.id);
+    if (!id) return [];
+    return [{
+      id,
+      title: typeof row.title === 'string' ? row.title : '',
+      isPrimary: row.isPrimary === true,
+      archiveState: row.archiveState === 'archived' ? 'archived' as const : 'active' as const,
+      ...(isStage(row.stage) ? { stage: row.stage } : {}),
+      paused: typeof row.paused === 'boolean' ? row.paused : false,
+      revision: nonNegativeInt(row.revision) ?? 0,
+    }];
+  });
+  const estimated = typeof source.estimatedAmount === 'number' && Number.isFinite(source.estimatedAmount) ? source.estimatedAmount : null;
+  const detail: Record<string, unknown> = {
+    id: opportunityId,
+    opportunityId,
+    primaryTenderId,
+    tenderId: text(source.tenderId) ?? primaryTenderId,
+    title: typeof source.title === 'string' ? source.title : '',
+    paused: typeof source.paused === 'boolean' ? source.paused : false,
+    status: typeof source.status === 'string' && source.status ? source.status : 'new',
+    stageChangedAt: nullableText(source.stageChangedAt),
+    archiveState: source.archiveState === 'archived' ? 'archived' : 'active',
+    archivedAt: nullableText(source.archivedAt),
+    archiveReason: normalizeOpportunityArchiveReason(source.archiveReason),
+    archiveOverride: source.archiveOverride === true,
+    ownerId: nullableText(source.ownerId),
+    ownerName: nullableText(source.ownerName),
+    accountId,
+    account,
+    accountName: accountId === null ? null : (nullableText(source.accountName) ?? account?.name ?? null),
+    accountMatch: normalizeAccountMatch(source.accountMatch),
+    creditCodeMissing: source.creditCodeMissing === true,
+    contacts,
+    tenders,
+    estimatedAmount: estimated,
+    revision: nonNegativeInt(source.revision) ?? 0,
+    allowedNextStages: normalizeStageList(source.allowedNextStages) ?? [],
+    adminRollbackStages: normalizeStageList(source.adminRollbackStages) ?? [],
+    createdAt: text(source.createdAt) ?? '',
+    updatedAt: text(source.updatedAt) ?? '',
+  };
+  if (isStage(source.stage)) detail.stage = source.stage;
+  const tenderCount = nonNegativeInt(source.tenderCount);
+  if (tenderCount !== undefined) detail.tenderCount = tenderCount;
+  return detail as unknown as OpportunityDetail;
+}
+
+export function normalizeOpportunityWriteResult(raw: unknown): OpportunityWriteResult {
+  const source = record(raw);
+  const opportunityId = text(source.opportunityId) ?? text(source.id) ?? '';
+  const result: Record<string, unknown> = { id: opportunityId, opportunityId };
+  const tenderId = text(source.tenderId);
+  if (tenderId !== undefined) result.tenderId = tenderId;
+  const revision = nonNegativeInt(source.revision);
+  if (revision !== undefined) result.revision = revision;
+  const contentVersion = nonNegativeInt(source.contentVersion);
+  if (contentVersion !== undefined) result.contentVersion = contentVersion;
+  const attachmentsVersion = nonNegativeInt(source.attachmentsVersion);
+  if (attachmentsVersion !== undefined) result.attachmentsVersion = attachmentsVersion;
+  if (source.archiveState === 'active' || source.archiveState === 'archived') result.archiveState = source.archiveState;
+  if (Object.prototype.hasOwnProperty.call(source, 'archivedAt')) result.archivedAt = nullableText(source.archivedAt);
+  if (Object.prototype.hasOwnProperty.call(source, 'archiveReason')) result.archiveReason = normalizeOpportunityArchiveReason(source.archiveReason);
+  if (isStage(source.stage)) result.stage = source.stage;
+  if (typeof source.paused === 'boolean') result.paused = source.paused;
+  if (typeof source.status === 'string' && source.status) result.status = source.status;
+  const allowed = normalizeStageList(source.allowedNextStages);
+  if (allowed !== undefined) result.allowedNextStages = allowed;
+  const rollback = normalizeStageList(source.adminRollbackStages);
+  if (rollback !== undefined) result.adminRollbackStages = rollback;
+  if (Object.prototype.hasOwnProperty.call(source, 'ownerId')) result.ownerId = nullableText(source.ownerId);
+  if (Object.prototype.hasOwnProperty.call(source, 'ownerName')) result.ownerName = nullableText(source.ownerName);
+  if (Object.prototype.hasOwnProperty.call(source, 'accountId')) result.accountId = nullableText(source.accountId);
+  if (Object.prototype.hasOwnProperty.call(source, 'accountMatch')) result.accountMatch = normalizeAccountMatch(source.accountMatch);
+  if (typeof source.creditCodeMissing === 'boolean') result.creditCodeMissing = source.creditCodeMissing;
+  if (typeof source.title === 'string') result.title = source.title;
+  const updatedAt = text(source.updatedAt);
+  if (updatedAt !== undefined) result.updatedAt = updatedAt;
+  return result as unknown as OpportunityWriteResult;
+}
+
+export function normalizeAccountObject(raw: unknown): AccountObject {
+  const source = record(raw);
+  const aliases = list(source.aliases).flatMap((entry) => {
+    const row = record(entry);
+    const id = text(row.id);
+    const alias = text(row.alias);
+    return id && alias ? [{ id, alias }] : [];
+  });
+  return {
+    id: text(source.id) ?? '',
+    name: typeof source.name === 'string' ? source.name : '',
+    creditCode: nullableText(source.creditCode),
+    creditCodeMissing: source.creditCodeMissing === true,
+    revision: nonNegativeInt(source.revision) ?? 0,
+    aliases,
+    createdAt: text(source.createdAt) ?? '',
+    updatedAt: text(source.updatedAt) ?? '',
+  };
+}
+
+export function normalizeAccountListItem(raw: unknown): AccountListItem {
+  const source = record(raw);
+  return {
+    id: text(source.id) ?? '',
+    name: typeof source.name === 'string' ? source.name : '',
+    creditCode: nullableText(source.creditCode),
+    creditCodeMissing: source.creditCodeMissing === true,
+    aliasCount: nonNegativeInt(source.aliasCount) ?? 0,
+    opportunityCount: nonNegativeInt(source.opportunityCount) ?? 0,
+    revision: nonNegativeInt(source.revision) ?? 0,
+    updatedAt: text(source.updatedAt) ?? '',
+  };
+}
+
+export function normalizeAccountList(raw: unknown): AccountList {
+  if (Array.isArray(raw)) {
+    return { items: raw.map(normalizeAccountListItem), page: { hasMore: false } };
+  }
+  const source = record(raw);
+  const items = list(source.items).map(normalizeAccountListItem).filter((item) => item.id);
+  const page = record(source.page);
+  const hasMore = page.hasMore === true;
+  const cursor = hasMore ? text(page.cursor) : undefined;
+  return { items, page: { hasMore, ...(cursor ? { cursor } : {}) } };
+}
+
+function rawNullableText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.trim() ? value : null;
+}
+
+export function normalizeContact(raw: unknown): Contact | null {
+  const source = record(raw);
+  const id = text(source.id);
+  const accountId = text(source.accountId);
+  if (!id || !accountId) return null;
+  return {
+    id,
+    accountId,
+    name: typeof source.name === 'string' ? source.name : '',
+    title: rawNullableText(source.title),
+    phone: rawNullableText(source.phone),
+    email: rawNullableText(source.email),
+    wechat: rawNullableText(source.wechat),
+    isPrimary: source.isPrimary === true,
+    note: rawNullableText(source.note),
+    revision: nonNegativeInt(source.revision) ?? 0,
+    createdAt: text(source.createdAt) ?? '',
+    updatedAt: text(source.updatedAt) ?? '',
+  };
+}
+
+export function normalizeContactWriteResult(raw: unknown): Contact | null {
+  return normalizeContact(raw);
+}
+
+export function normalizeContactList(raw: unknown): ContactList {
+  if (Array.isArray(raw)) {
+    return { items: raw.map(normalizeContact).filter((item): item is Contact => item !== null), page: { hasMore: false } };
+  }
+  const source = record(raw);
+  const items = list(source.items).map(normalizeContact).filter((item): item is Contact => item !== null);
+  const page = record(source.page);
+  const hasMore = page.hasMore === true;
+  const cursor = hasMore ? text(page.cursor) : undefined;
+  return { items, page: { hasMore, ...(cursor ? { cursor } : {}) } };
+}
+
+function sanitizeTimelinePayload(kind: string, source: Record<string, unknown>): Record<string, unknown> {
+  if (kind === 'stage_changed') {
+    const payload: Record<string, unknown> = {};
+    if (isStage(source.from)) payload.from = source.from;
+    if (isStage(source.to)) payload.to = source.to;
+    if (typeof source.pausedFrom === 'boolean') payload.pausedFrom = source.pausedFrom;
+    if (typeof source.pausedTo === 'boolean') payload.pausedTo = source.pausedTo;
+    if (typeof source.rollback === 'boolean') payload.rollback = source.rollback;
+    const note = text(source.note);
+    if (note) payload.note = note;
+    const tenderId = text(source.tenderId);
+    if (tenderId) payload.tenderId = tenderId;
+    return payload;
+  }
+  if (kind === 'opportunity_archived') {
+    const payload: Record<string, unknown> = {};
+    const reason = normalizeOpportunityArchiveReason(source.reason);
+    if (reason) payload.reason = reason;
+    if (isStage(source.previousStage)) payload.previousStage = source.previousStage;
+    if (source.archiveStateBefore === 'active' || source.archiveStateBefore === 'archived') payload.archiveStateBefore = source.archiveStateBefore;
+    if (source.archiveStateAfter === 'active' || source.archiveStateAfter === 'archived') payload.archiveStateAfter = source.archiveStateAfter;
+    const tenderId = text(source.tenderId);
+    if (tenderId) payload.tenderId = tenderId;
+    return payload;
+  }
+  if (kind === 'opportunity_unarchived') {
+    const payload: Record<string, unknown> = {};
+    payload.previousReason = normalizeOpportunityArchiveReason(source.previousReason);
+    if (isStage(source.stage)) payload.stage = source.stage;
+    const tenderId = text(source.tenderId);
+    if (tenderId) payload.tenderId = tenderId;
+    return payload;
+  }
+  if (kind === 'account_linked') {
+    const payload: Record<string, unknown> = {};
+    const accountId = text(source.accountId);
+    if (accountId) payload.accountId = accountId;
+    const accountMatch = normalizeAccountMatch(source.accountMatch);
+    if (accountMatch) payload.accountMatch = accountMatch;
+    if (typeof source.creditCodeMissing === 'boolean') payload.creditCodeMissing = source.creditCodeMissing;
+    const previousAccountId = text(source.previousAccountId);
+    if (previousAccountId) payload.previousAccountId = previousAccountId;
+    return payload;
+  }
+  return source;
 }

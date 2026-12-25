@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Tender } from '@sparkii/connectors';
 import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
 import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 import {
   archiveListMeta, bandLabel, daysLeft, formatWhen, isArchivedTeam, isPrivate,
   LOCAL_ONLY_STATUSES, moneyText, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor,
+  stageFromStatusMirror, stageLabel,
   type ArchiveSegment, type Filters, type FilterStatus, type Opportunity, type Scope,
 } from '../model.js';
 
@@ -83,12 +85,16 @@ export function removedBarTitle(rows: RemovedRow[]): string {
   return `有 ${count} 条商机已删除或不可见`;
 }
 
-function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed, lifecycleEnabled = true }: {
+function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed, lifecycleEnabled = true, crmEnabled = false, onOpenOpportunity }: {
   item: Opportunity; onOpen(item: Opportunity): void; measure?: (node: HTMLTableRowElement | null) => void; selected?: boolean;
   imported?: ImportedRow | null; onOpenImported?(item: Opportunity, mark: ImportedRow): void; removed?: string;
-  lifecycleEnabled?: boolean;
+  lifecycleEnabled?: boolean; crmEnabled?: boolean; onOpenOpportunity?(opportunityId: string): void;
 }) {
   const left = daysLeft(item.deadline);
+  const crmItem = !isPrivate(item) ? item as Tender : undefined;
+  const crmOpportunityId = crmEnabled && crmItem && typeof crmItem.opportunityId === 'string' && crmItem.opportunityId ? crmItem.opportunityId : null;
+  const crmStage = crmEnabled && crmItem && crmOpportunityId ? (crmItem.stage ?? stageFromStatusMirror(crmItem.followUp?.status)?.stage) : undefined;
+  const crmPaused = crmEnabled && crmItem && crmOpportunityId ? (crmItem.stage ? crmItem.paused === true : stageFromStatusMirror(crmItem.followUp?.status)?.paused === true) : false;
   const archived = lifecycleEnabled && isArchivedTeam(item);
   const archiveMeta = archiveListMeta(item);
   const disabled = Boolean(removed);
@@ -113,6 +119,13 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
       <div className="opportunity-title" title={item.title}>
         {item.title}
         {archived ? <span className="badge outline archived-badge" data-testid={`archived-badge-${item.id}`}>已归档</span> : null}
+        {crmOpportunityId && crmStage ? <button
+          type="button"
+          className="badge outline opportunity-stage-badge"
+          data-testid={`opportunity-badge-${item.id}`}
+          title="查看机会详情"
+          onClick={(event) => { event.stopPropagation(); onOpenOpportunity?.(crmOpportunityId); }}
+        ><span>{stageLabel(crmStage)}</span>{crmStage === 'following' && crmPaused ? <><span> · </span><span data-testid={`opportunity-paused-badge-${item.id}`}>已暂停</span></> : null}</button> : null}
       </div>
       <div className="opportunity-meta">
         {item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} />
@@ -127,22 +140,23 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
     <td className="row-actions">{!disabled && imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}{disabled ? null : <button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button>}</td>
   </tr>;
 }
-function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported, removedRowIds, lifecycleEnabled = true }: {
+function TenderRows({ items, onOpen, scrollTop, height, rowHeight, measure, selectedId, imported, onOpenImported, removedRowIds, lifecycleEnabled = true, crmEnabled = false, onOpenOpportunity }: {
   items: Opportunity[]; onOpen(item: Opportunity): void; scrollTop: number; height: number; rowHeight: number; measure?(node: HTMLTableRowElement | null): void; selectedId?: string | null;
   imported?: Record<string, ImportedRow>; onOpenImported?(item: Opportunity, mark: ImportedRow): void;
-  removedRowIds?: Readonly<Record<string, string>>; lifecycleEnabled?: boolean;
+  removedRowIds?: Readonly<Record<string, string>>; lifecycleEnabled?: boolean; crmEnabled?: boolean; onOpenOpportunity?(opportunityId: string): void;
 }) {
   const markOf = (item: Opportunity) => imported?.[item.id] ?? null;
-  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} />)}</>;
+  if (items.length <= 200) return <>{items.map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmEnabled} onOpenOpportunity={onOpenOpportunity} />)}</>;
   const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 5);
   const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + 5);
-  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
+  return <><tr aria-hidden="true"><td colSpan={7} style={{ height: start * rowHeight, padding: 0, border: 0 }} /></tr>{items.slice(start, end).map((item, index) => <TenderRow key={item.id} item={item} onOpen={onOpen} measure={index === 0 ? measure : undefined} selected={item.id === selectedId} imported={markOf(item)} onOpenImported={onOpenImported} removed={removedRowIds?.[item.id]} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmEnabled} onOpenOpportunity={onOpenOpportunity} />)}<tr aria-hidden="true"><td colSpan={7} style={{ height: (items.length - end) * rowHeight, padding: 0, border: 0 }} /></tr></>;
 }
 export function RadarList({
   items, facets, counts, filters, setFilters, loading, loadingMore, hasMore, serverTotal, error, offline,
   onRefresh, onOpen, onManual, onLoadMore, onNotice, selectedId, imported, onOpenImported,
   onDismissError, removed, removedRowIds, onAcknowledgeRemoved, searchMode = false, onClearSearch, legacy = false,
   lifecycleEnabled = true, advancedSearchEnabled = true, capabilityUnknown = false, forbidden = false, onRecheck,
+  crmEnabled = false, onOpenOpportunity,
 }: {
   items: Opportunity[]; facets?: RadarFacets; counts?: RadarCounts; filters: Filters; setFilters(filters: Filters): void; loading: boolean;
   loadingMore?: boolean; hasMore?: boolean; serverTotal?: number; error: string | null; offline: boolean;
@@ -170,6 +184,8 @@ export function RadarList({
   /** Read-403 whole-account revoke: persistent list forbidden state with manual rows still usable. */
   forbidden?: boolean;
   onRecheck?(): void;
+  crmEnabled?: boolean;
+  onOpenOpportunity?(opportunityId: string): void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
@@ -391,7 +407,7 @@ export function RadarList({
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
-      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} lifecycleEnabled={lifecycleEnabled} /></tbody></table></div>}
+      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmEnabled} onOpenOpportunity={onOpenOpportunity} /></tbody></table></div>}
       {!removedOpen && !loading && items.length > 0 ? <div className="list-foot">
         <span className="muted">{searchMode ? `已加载 ${items.length} 条` : hasMore ? `已加载 ${items.length}${typeof serverTotal === 'number' ? ` / ${serverTotal}` : ''} 条 · 继续滚动加载` : `共 ${items.length} 条`}</span>
         {hasMore && onLoadMore ? <button className="btn small" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button> : null}

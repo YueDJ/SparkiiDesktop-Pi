@@ -26,9 +26,19 @@ import type {
 } from '../../../../shared/contract-review/types-config.js';
 
 export type PreflightUiResult = ContractPreflightResult & {
+  ok?: true;
   businessLines?: BusinessLine[];
   templateSummary?: ConfigSummaryTemplate | null;
 };
+
+export interface PreflightUiFailure {
+  ok?: false;
+  error: { code?: string; message?: string; fsCode?: string; errno?: number } | string;
+  code?: string;
+  message?: string;
+}
+
+export type PreflightUiResponse = PreflightUiResult | PreflightUiFailure;
 
 export interface ContractStartReviewResult {
   reviewId?: string;
@@ -58,7 +68,8 @@ export interface ContractReviewWindowApi {
     sessionId: string;
     documentPath: string;
     draftInput?: ContractPreflightDraftInput;
-  }): Promise<PreflightUiResult>;
+    source?: 'chooser' | 'drop';
+  }): Promise<PreflightUiResponse>;
   contractStartReview?(req: ContractStartReviewRequest): Promise<ContractStartReviewResult | unknown>;
   contractCancelReview?(req: { sessionId?: string; reviewId: string } | string): Promise<unknown>;
   contractGetReview?(req: { sessionId?: string; reviewId: string } | string, sessionId?: string): Promise<unknown>;
@@ -72,6 +83,7 @@ export interface ContractReviewWindowApi {
   openWorkspace?(path: string): Promise<unknown>;
   openPath?(path: string): Promise<unknown>;
   getPathForFile?(file: unknown): string;
+  grantDroppedDocument?(file: unknown): Promise<{ ok?: boolean; path?: string; error?: { code?: string; message?: string } | string }>;
   getLocalSubject?(): Promise<{ userId?: string; roles?: string[] }>;
   platformStatus?(): Promise<Record<string, unknown> & { roles?: string[] }>;
   listChatSessions?(profileId?: string, opts?: Record<string, unknown>): Promise<unknown>;
