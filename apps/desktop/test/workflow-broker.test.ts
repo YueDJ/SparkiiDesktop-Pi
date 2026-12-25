@@ -767,7 +767,7 @@ describe('runWorkflow session id and JSONL', () => {
     expect(end?.data).toMatchObject({
       stepId: 'load',
       status: 'failed',
-      error: expect.objectContaining({ code: 'WORKFLOW_STEP_FAILED', message: expect.stringMatching(/UNKNOWN_TOOL|WORKFLOW_TOOL_NOT_ALLOWED|routeAction/) }),
+      error: expect.objectContaining({ code: 'WORKFLOW_STEP_FAILED', message: expect.stringContaining('WORKFLOW_TOOL_NOT_ALLOWED') }),
     });
     expect(typeof end?.data.finishedAt).toBe('string');
     expect(release).toHaveBeenCalled();
@@ -1061,6 +1061,31 @@ it('R8-P1-1 denies a tool approval completed after the original lease is replace
   await expect(pending).rejects.toThrow('stale binding');
   await expect(route.mock.results[0].value).resolves.toMatchObject({ approved: false, status: 'denied' });
   expect(binding).toMatchObject({ lease: 2 });
+});
+
+it('routes workflow tool steps through hooks.routeAction with workflow subset', async () => {
+  const { rt, getWindow, appends } = makeHarness({
+    steps: [{ id: 'load', type: 'tool', ref: 'read' }],
+  });
+  const seen: Array<{ request: any; owner: any; allowed: string[] }> = [];
+  const broker = createBroker(rt, getWindow);
+  const running = runWf(rt, getWindow, { documents: [] }, broker, 'contract-review', {
+    async routeAction(request, owner, allowed) {
+      seen.push({ request, owner, allowed: [...allowed] });
+      return {
+        requestId: request.requestId, status: 'executed' as const,
+        decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' },
+        result: { ok: true, data: { text: 'workflow ok' } },
+      };
+    },
+  });
+  await running;
+  await waitUntil(() => appends.some((entry) => entry.customType === 'workflow_step_end'));
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.request.toolName).toBe('read');
+  expect(seen[0]!.allowed).toEqual(['read']);
+  const end = appends.find((entry) => entry.customType === 'workflow_step_end');
+  expect(end?.data).toMatchObject({ stepId: 'load', status: 'completed', output: { text: 'workflow ok' } });
 });
 
 it('does not swallow start/end append failures with empty catch', async () => {

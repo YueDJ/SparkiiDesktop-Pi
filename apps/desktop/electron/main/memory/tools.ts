@@ -8,7 +8,7 @@ export interface MemoryExecutionDeps {
   audit: {
     append(event: {
       actor: string; action: string; resource: string; decision: string; ruleId: string;
-      payloadSummary: string; sessionId: string;
+      payloadSummary: string; sessionId: string; capability?: string; scope?: string;
     }): Promise<unknown>;
   };
   actor: string;
@@ -36,6 +36,8 @@ export async function executeMemoryToolAction(action: SecurityAction, deps: Memo
       ruleId: 'memory.trusted-branch',
       payloadSummary: summary.slice(0, 512),
       sessionId: deps.sessionId,
+      capability: action.capability,
+      scope: 'plugin',
     }).catch(() => {});
   };
   try { deps.assertOwner(); }

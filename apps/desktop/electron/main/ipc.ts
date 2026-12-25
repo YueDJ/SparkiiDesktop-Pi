@@ -5,7 +5,7 @@ import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { listPiSessions, readPiSessionEntries, connectorWriteProposal, writeToolPresentation, safePresentationLine, type PiProviderInfo, type SessionSaddle, type ConnectorReadRequest, type ConnectorReadResult, type PiRuntimeRequestContext } from '@sparkii/agent-host';
 import { knowledgeConnector, parseDocument, sparkiiOntoConnector, SparkiiRagClient, type DocumentStructure } from '@sparkii/connectors';
-import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, type WorkflowRunHooks } from './workflow.js';
+import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, resolveSessionModel, resolveThinkingLevel, runWorkflow, selectModel, sendPromptForSession, createWorkflowRouteAction, type WorkflowRunHooks } from './workflow.js';
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -1044,6 +1044,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           const rec = rt.chatSessions.get(sessionId);
           return resolveMemoryGateway().route(request, {
             sessionId, profileId: rec?.profileId ?? '', ownerAssert: assertOwner,
+            ...(rec?.workspacePath !== undefined ? { workspacePath: rec.workspacePath } : {}),
+            workspaceKind: rec?.workspaceKind === 'user' ? 'user' : 'auto',
           });
         }
         return {
@@ -6270,59 +6272,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const workspacePath = requestedWorkspace
       ?? allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
     let activeWorkflowSessionId: string | undefined;
-    const routeAction: WorkflowRunHooks['routeAction'] = async (request, owner, allowedTools) => {
-      const currentWorkflowSessionId = activeWorkflowSessionId;
-      if (!currentWorkflowSessionId) {
-        return {
-          requestId: request.requestId, status: 'denied',
-          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow session missing' },
-          error: { code: 'TASK_REVOKED', message: 'workflow session missing' },
-        };
-      }
-      const sid: string = currentWorkflowSessionId;
-      if (!owner.taskId) {
-        return {
-          requestId: request.requestId, status: 'denied',
-          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow task missing' },
-          error: { code: 'TASK_REVOKED', message: 'workflow task missing' },
-        };
-      }
-      const expectedOwner = { taskId: owner.taskId, admission: owner.admission };
-      try {
-        assertTaskOwner(sid, expectedOwner, 'action');
-      } catch (error) {
-        return {
-          requestId: request.requestId, status: 'denied',
-          decision: { decision: 'deny', ruleId: 'task-grant.revoked', reason: 'workflow task owner is no longer active' },
-          error: { code: 'TASK_REVOKED', message: error instanceof Error ? error.message : String(error) },
-        };
-      }
-      if (!allowedTools.has(request.toolName)) {
-        await rt.audit.append({
-          actor: rt.subject?.userId ?? 'agent', action: 'action.denied', resource: request.toolName,
-          sessionId: sid, ruleId: 'workflow.tool-not-allowed', capability: 'unknown', scope: 'system',
-          decision: 'denied', payloadSummary: 'workflow.tool-not-allowed: step tool outside workflow subset',
-        }).catch(() => {});
-        return {
-          requestId: request.requestId, status: 'denied',
-          decision: { decision: 'deny', ruleId: 'workflow.tool-not-allowed', reason: '工具不在 workflow 允许子集中' },
-          error: { code: 'WORKFLOW_TOOL_NOT_ALLOWED', message: 'workflow tool not allowed' },
-        };
-      }
-      const workflowOwnerAssert = (): void => {
-        assertTaskOwner(sid, expectedOwner, 'action');
-      };
-      if (!actionRouter) {
-        return {
-          requestId: request.requestId, status: 'denied',
-          decision: { decision: 'deny', ruleId: 'platform.security-unavailable', reason: 'Main security layer is unavailable' },
-          error: { code: 'SECURITY_UNAVAILABLE', message: 'security unavailable' },
-        };
-      }
-      const result = await actionRouter.route(request, sid, owner.admission, workflowOwnerAssert);
-      assertTaskOwner(sid, { taskId: owner.taskId, admission: owner.admission }, 'action');
-      return result;
-    };
+    const routeAction: WorkflowRunHooks['routeAction'] = createWorkflowRouteAction({
+      getActiveSessionId: () => activeWorkflowSessionId,
+      assertTaskOwner,
+      audit: rt.audit,
+      actor: () => rt.subject?.userId ?? 'agent',
+      actionRouter,
+    });
     const sessionId = await runWorkflow(rt, getWindow, {
       ...input,
       workspacePath,

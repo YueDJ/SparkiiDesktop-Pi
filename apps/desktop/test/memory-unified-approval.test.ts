@@ -331,6 +331,226 @@ describe('P0b-A11 memory unified approval', () => {
     );
     expect(expired.status).toBe('denied');
     expect(deniedRows).toHaveLength(1);
+    const successActions = auditRows.filter((r: any) => r.action === 'action.ask' || r.action === 'action.approved');
+    expect(successActions.every((r: any) => r.scope === 'plugin' && r.capability === 'memory.write')).toBe(true);
+    const forgetRows = auditRows.filter((r: any) => r.action === 'memory.forget');
+    expect(forgetRows).toHaveLength(1);
+    expect(forgetRows[0]).toMatchObject({ scope: 'plugin', capability: 'memory.write', decision: 'allowed' });
     h.audit.close();
+  });
+
+  it('memory gateway early rejects audit action.denied metadata and construction requires every callback', async () => {
+    const events: any[] = [];
+    const audit = { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async (e: any) => { events.push(e); }) };
+    const disabledMemory = { ...memService([]), getSettings: () => ({ enabled: false }) } as any;
+    const broker = vi.fn();
+    const disabledGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: ['memory_forget'] }), memory: disabledMemory, audit,
+      broker: { request: broker }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [],
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    });
+    const disabled = await disabledGateway.route(
+      { requestId: 'early-1', toolName: 'memory_forget', args: { query: 'secret-query' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(disabled).toMatchObject({ status: 'denied', error: { code: 'MEMORY_DISABLED' } });
+    expect(events.filter((e) => e.action === 'action.denied')).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      action: 'action.denied', resource: 'memory_forget', ruleId: 'memory.disabled',
+      capability: 'unknown', scope: 'system', decision: 'denied',
+    });
+    expect(JSON.stringify(events[0])).not.toContain('secret-query');
+
+    events.length = 0;
+    const undeclaredGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: disabledMemory, audit,
+      broker: { request: broker }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [],
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    });
+    const undeclared = await undeclaredGateway.route(
+      { requestId: 'early-2', toolName: 'memory_forget', args: { query: 'q' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(undeclared).toMatchObject({ status: 'denied', error: { code: 'TOOL_NOT_DECLARED' } });
+    expect(events.filter((e) => e.action === 'action.denied')).toHaveLength(1);
+    expect(events[0]).toMatchObject({ action: 'action.denied', resource: 'memory_forget', ruleId: 'profile.tool-not-declared' });
+
+    events.length = 0;
+    const notReadyGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => undefined,
+      profileOf: () => ({ tools: [] }), memory: memService([]), audit,
+      broker: { request: broker }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [],
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    });
+    const notReady = await notReadyGateway.route(
+      { requestId: 'early-3', toolName: 'memory_search', args: { query: 'q' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(notReady).toMatchObject({ status: 'denied', error: { code: 'POLICY_DENIED' } });
+    expect(events.filter((e) => e.action === 'action.denied')).toHaveLength(1);
+    expect(events[0]).toMatchObject({ action: 'action.denied', resource: 'memory_search', ruleId: 'platform.not-ready' });
+    expect(broker).not.toHaveBeenCalled();
+
+    const valid = {
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: memService([]),
+      audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async () => {}) } as any,
+      broker: { request: vi.fn() }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [],
+      redactMemoryPreview: (s: string) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    } as any;
+    for (const key of ['resolveMemoryForgetTargets', 'redactMemoryPreview', 'containsValue', 'recordPreviewDrop', 'ownerAssert', 'getProposal', 'profilePolicyOf', 'profileOf', 'memory', 'broker', 'audit']) {
+      expect(() => createMemoryActionGateway({ ...valid, [key]: undefined }), key).toThrow();
+    }
+  });
+
+  it('memory gateway failed execution maps action.failed/action.denied and handles missing proposalId/audit failures without deleting', async () => {
+    const rows = [{ id: 'm1', kind: 'memory', text: 'hello' }];
+    const events: any[] = [];
+    const broker = {
+      request: vi.fn(async (req: any, meta: any) => {
+        rows.splice(0, rows.length, { id: 'm2', kind: 'memory', text: 'hello changed' });
+        return {
+          approved: true, status: 'approved' as const, proposalId: 'p1',
+        };
+      }),
+    };
+    const proposalFor = (req: any, meta: any) => ({
+      id: 'p1', requestId: req.requestId, profileId: meta.profileId, sessionId: meta.sessionId,
+      taskId: meta.proposalTaskId, toolName: req.toolName, targetSystem: req.targetSystem,
+      summary: req.summary, preview: req.preview, payload: req.payload,
+      payloadHash: hashPayload(req.payload), risk: req.risk, executionMode: 'caller',
+      auditMode: 'engine-action', status: 'approved', createdAt: Date.now(),
+    });
+    let capturedReq: any;
+    let capturedMeta: any;
+    const gateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: memService(rows),
+      audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async (e: any) => { events.push(e); }) } as any,
+      broker: {
+        request: vi.fn(async (req: any, meta: any) => {
+          capturedReq = req;
+          capturedMeta = meta;
+          return broker.request(req, meta);
+        }),
+      },
+      subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => rows,
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: () => proposalFor(capturedReq, capturedMeta),
+    });
+    const toctou = await gateway.route(
+      { requestId: 'toctou', toolName: 'memory_forget', args: { query: 'hello' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(toctou).toMatchObject({ status: 'failed', error: { code: 'MEMORY_TARGETS_CHANGED' } });
+    expect(rows).toHaveLength(1);
+    const failedAudit = events.filter((e) => e.action === 'action.failed');
+    expect(failedAudit).toHaveLength(1);
+    expect(failedAudit[0]).toMatchObject({
+      action: 'action.failed', ruleId: 'memory.targets-changed', capability: 'memory.write', scope: 'plugin',
+    });
+    expect(events.some((e) => e.action === 'action.allowed')).toBe(false);
+    expect(events.some((e) => e.action === 'memory.forget' && e.decision === 'failed')).toBe(true);
+
+    const ownerEvents: any[] = [];
+    const ownerRows = [{ id: 'm1', kind: 'memory', text: 'hello' }];
+    let ownerLost = false;
+    let ownerReq: any;
+    let ownerMeta: any;
+    const ownerGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: memService(ownerRows),
+      audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async (e: any) => { ownerEvents.push(e); }) } as any,
+      broker: {
+        request: vi.fn(async (req: any, meta: any) => {
+          ownerReq = req;
+          ownerMeta = meta;
+          ownerLost = true;
+          return { approved: true, status: 'approved', proposalId: 'p-owner' };
+        }),
+      },
+      subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => ownerRows,
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => { if (ownerLost) throw new Error('owner inactive'); },
+      getProposal: () => ({
+        ...proposalFor(ownerReq, ownerMeta), id: 'p-owner',
+      }),
+    });
+    const ownerOut = await ownerGateway.route(
+      { requestId: 'owner-loss', toolName: 'memory_forget', args: { query: 'hello' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => { if (ownerLost) throw new Error('owner inactive'); } },
+    );
+    expect(ownerOut).toMatchObject({ status: 'denied', error: { code: 'TASK_REVOKED' } });
+    expect(ownerRows).toHaveLength(1);
+    const ownerDenied = ownerEvents.filter((e) => e.action === 'action.denied');
+    expect(ownerDenied).toHaveLength(1);
+    expect(ownerDenied[0]).toMatchObject({ ruleId: 'task-grant.revoked', scope: 'plugin', capability: 'memory.write' });
+
+    const missingPidEvents: any[] = [];
+    const getProposalMissing = vi.fn();
+    const missingGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: memService([{ id: 'm1', kind: 'memory', text: 'hello' }]),
+      audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async (e: any) => { missingPidEvents.push(e); }) } as any,
+      broker: { request: vi.fn(async () => ({ approved: true, status: 'approved' })) },
+      subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [{ id: 'm1', kind: 'memory', text: 'hello' }],
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: getProposalMissing,
+    });
+    const missingPid = await missingGateway.route(
+      { requestId: 'missing-pid', toolName: 'memory_forget', args: { query: 'hello' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(missingPid).toMatchObject({ status: 'denied', error: { code: 'APPROVAL_INVALIDATED' } });
+    expect(getProposalMissing).not.toHaveBeenCalled();
+    expect(missingPidEvents.filter((e) => e.action === 'action.denied')).toHaveLength(1);
+
+    const auditFailEvents: any[] = [];
+    const auditFailRows = [{ id: 'm-audit', kind: 'memory', text: 'hello' }];
+    const auditFailBroker = vi.fn();
+    const auditFailGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: ['memory_forget'] }), memory: memService(auditFailRows),
+      audit: {
+        containsValue: () => false, redactText: (s: string) => s,
+        append: vi.fn(async (e: any) => { auditFailEvents.push(e); if (e.action === 'action.ask') throw new Error('audit down'); }),
+      } as any,
+      broker: { request: auditFailBroker }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => auditFailRows,
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    });
+    const askAuditFail = await auditFailGateway.route(
+      { requestId: 'ask-audit-fail', toolName: 'memory_forget', args: { query: 'hello' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {} },
+    );
+    expect(askAuditFail).toMatchObject({ status: 'denied', error: { code: 'AUDIT_FAILED' } });
+    expect(auditFailBroker).not.toHaveBeenCalled();
+    expect(auditFailEvents).toHaveLength(1);
+    expect(auditFailEvents[0]).toMatchObject({ action: 'action.ask' });
+    expect(auditFailRows).toHaveLength(1);
+
+    const projectAdd = vi.fn((x: any) => ({ id: 'mem-proj', text: x.text }));
+    const projectGateway = createMemoryActionGateway({
+      memoryEnabledFor: () => true, profilePolicyOf: () => ({ requireApproval: [], timeoutMs: 300_000 }),
+      profileOf: () => ({ tools: [] }), memory: { ...memService([]), addMemory: projectAdd } as any,
+      audit: { containsValue: () => false, redactText: (s: string) => s, append: vi.fn(async () => {}) } as any,
+      broker: { request: vi.fn() }, subject: { userId: 'u1' }, resolveMemoryForgetTargets: () => [],
+      redactMemoryPreview: (s) => s, containsValue: () => false, recordPreviewDrop: vi.fn(),
+      ownerAssert: () => {}, getProposal: vi.fn(),
+    });
+    const projectOut = await projectGateway.route(
+      { requestId: 'proj', toolName: 'memory_remember', args: { scope: 'project', text: 'project fact' } },
+      { sessionId: 's1', profileId: 'knowledge-qa', ownerAssert: () => {}, workspacePath: 'C:/ws', workspaceKind: 'user' },
+    );
+    expect(projectOut).toMatchObject({ status: 'executed', result: { ok: true, id: 'mem-proj' } });
+    expect(projectAdd).toHaveBeenCalledWith(expect.objectContaining({
+      scope: 'project', workspacePath: 'C:/ws', workspaceKind: 'user', text: 'project fact',
+    }));
   });
 });

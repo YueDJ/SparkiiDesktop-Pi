@@ -42,7 +42,7 @@ export interface MemoryActionGatewayDeps {
 export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
   if (!deps || !deps.audit || !deps.memory || !deps.broker || !deps.profilePolicyOf || !deps.profileOf
     || !deps.resolveMemoryForgetTargets || !deps.redactMemoryPreview || typeof deps.containsValue !== 'function'
-    || typeof deps.recordPreviewDrop !== 'function' || !deps.getProposal) {
+    || typeof deps.recordPreviewDrop !== 'function' || typeof deps.ownerAssert !== 'function' || !deps.getProposal) {
     throw new Error('memory action gateway requires all injected dependencies');
   }
   const now = deps.now ?? Date.now;
@@ -83,7 +83,10 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
   return {
     async route(
       request: RuntimeActionRequest,
-      ctx: { sessionId: string; profileId: string; ownerAssert: () => void },
+      ctx: {
+        sessionId: string; profileId: string; ownerAssert: () => void;
+        workspacePath?: string; workspaceKind?: 'auto' | 'user';
+      },
     ): Promise<ActionExecutionResult> {
       const profilePolicy = deps.profilePolicyOf(ctx.profileId);
       const memoryEnabled = deps.memoryEnabledFor(ctx.profileId) && deps.memory.getSettings().enabled === true;
@@ -96,17 +99,31 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
         ...(memoryEnabled ? ['memory_remember', 'memory_search', 'memory_forget'] : []),
       ]);
       const requestedTool = request.toolName.toLowerCase();
+      const auditEarlyDenied = async (
+        outcome: any, code: string, ruleId: string, reason: string,
+      ): Promise<ActionExecutionResult> => {
+        try {
+          await (deps.audit as any).append({
+            actor: deps.subject.userId, action: 'action.denied', resource: request.toolName,
+            sessionId: ctx.sessionId, ruleId, capability: 'unknown', scope: 'system',
+            decision: 'denied', payloadSummary: `${ruleId}: ${reason}`,
+          });
+        } catch {
+          return auditFailedResult(request.requestId, outcome);
+        }
+        return deniedResult(request.requestId, outcome, code, ruleId, reason);
+      };
       if (requestedTool.startsWith('memory_') && baseDeclared.has(requestedTool) && !memoryEnabled) {
         const outcome = { decision: 'deny' as const, ruleId: 'memory.disabled', reason: '记忆功能已关闭' };
-        return deniedResult(request.requestId, outcome, 'MEMORY_DISABLED', outcome.ruleId, outcome.reason);
+        return auditEarlyDenied(outcome, 'MEMORY_DISABLED', outcome.ruleId, outcome.reason);
       }
       if (!declared.has(requestedTool)) {
         const outcome = { decision: 'deny' as const, ruleId: 'profile.tool-not-declared', reason: '工具未在当前 Profile 的 tools 中声明' };
-        return deniedResult(request.requestId, outcome, 'TOOL_NOT_DECLARED', outcome.ruleId, outcome.reason);
+        return auditEarlyDenied(outcome, 'TOOL_NOT_DECLARED', outcome.ruleId, outcome.reason);
       }
       if (!platformReady) {
         const outcome = { decision: 'deny' as const, ruleId: 'platform.not-ready', reason: '平台无法证明所需的执行边界' };
-        return deniedResult(request.requestId, outcome, 'POLICY_DENIED', outcome.ruleId, outcome.reason);
+        return auditEarlyDenied(outcome, 'POLICY_DENIED', outcome.ruleId, outcome.reason);
       }
       const t = now();
       const grant: TaskGrant = {
@@ -219,7 +236,10 @@ export function createMemoryActionGateway(deps: MemoryActionGatewayDeps) {
         : action;
       const result = await executeMemoryToolAction(execAction, {
         service: deps.memory, audit: deps.audit as any, actor: deps.subject.userId,
-        sessionId: ctx.sessionId, profileId: ctx.profileId, assertOwner: ownerAssert,
+        sessionId: ctx.sessionId, profileId: ctx.profileId,
+        ...(ctx.workspacePath !== undefined ? { workspacePath: ctx.workspacePath } : {}),
+        ...(ctx.workspaceKind !== undefined ? { workspaceKind: ctx.workspaceKind } : {}),
+        assertOwner: ownerAssert,
       });
       if ('failure' in result) {
         const f = result.failure;

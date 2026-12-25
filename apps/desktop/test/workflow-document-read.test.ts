@@ -44,6 +44,26 @@ describe('workflow document.read', () => {
     expect(JSON.stringify(out)).toContain('vision');
   });
 
+  it('recursively strips nested images fields from routeAction result', async () => {
+    const base64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
+    const routeAction = vi.fn(async (req: any) => ({
+      requestId: req.requestId, status: 'executed' as const,
+      decision: { decision: 'allow' as const, ruleId: 'workspace.read', reason: 'ok' },
+      result: {
+        ok: true,
+        data: { text: 'ok', images: [{ data: base64 }], nested: { images: [{ data: base64 }], keep: 1 } },
+        items: [{ images: [{ data: base64 }], id: 'a' }],
+      },
+    }));
+    const out = await runTool(
+      docRt as any, {} as any, 'document.read', { documents: ['/tmp/a.pdf'] }, 's1', 'contract-review',
+      undefined, { taskId: 't1' }, { routeAction }, new Set(['document.read']),
+    );
+    expect(JSON.stringify(out)).not.toContain(base64);
+    expect(JSON.stringify(out)).not.toContain('images');
+    expect(JSON.stringify(out)).toContain('"keep":1');
+  });
+
   it('runTool fails closed without routeAction hook', async () => {
     const out = await runTool(
       docRt as any, {} as any, 'document.read', { documents: ['/tmp/a.pdf'] }, 's1', 'contract-review',

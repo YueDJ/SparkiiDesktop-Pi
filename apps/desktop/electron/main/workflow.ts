@@ -496,6 +496,64 @@ export interface WorkflowRunHooks {
   routeAction?: (request: RuntimeActionRequest, owner: { taskId?: string; admission?: TaskAdmissionToken }, allowedTools: ReadonlySet<string>) => Promise<ActionExecutionResult>;
 }
 
+export function createWorkflowRouteAction(deps: {
+  getActiveSessionId(): string | undefined;
+  assertTaskOwner(sessionId: string, expected: { taskId: string; admission?: TaskAdmissionToken }, kind: 'action'): void;
+  audit: { append(event: Record<string, unknown>): Promise<unknown> };
+  actor?: () => string;
+  actionRouter?: { route(request: RuntimeActionRequest, sessionId: string, admission?: TaskAdmissionToken, ownerAssert?: () => void): Promise<ActionExecutionResult> } | null;
+}): NonNullable<WorkflowRunHooks['routeAction']> {
+  return async (request, owner, allowedTools) => {
+    const sid = deps.getActiveSessionId();
+    const denied = (code: string, ruleId: string, reason: string, message = reason): ActionExecutionResult => ({
+      requestId: request.requestId,
+      status: 'denied',
+      decision: { decision: 'deny', ruleId, reason },
+      error: { code, message },
+    });
+    if (!sid) return denied('TASK_REVOKED', 'task-grant.revoked', 'workflow session missing');
+    if (!owner.taskId) return denied('TASK_REVOKED', 'task-grant.revoked', 'workflow task missing');
+    const expectedOwner = { taskId: owner.taskId, admission: owner.admission };
+    const taskRevoked = (error: unknown) => denied(
+      'TASK_REVOKED', 'task-grant.revoked',
+      error instanceof Error ? error.message : 'workflow task owner is no longer active',
+    );
+    try { deps.assertTaskOwner(sid, expectedOwner, 'action'); }
+    catch (error) { return taskRevoked(error); }
+    const auditDenied = async (ruleId: string, detail: string): Promise<void> => {
+      try {
+        await deps.audit.append({
+          actor: deps.actor?.() ?? 'agent', action: 'action.denied', resource: request.toolName,
+          sessionId: sid, ruleId, capability: 'unknown', scope: 'system',
+          decision: 'denied', payloadSummary: `${ruleId}: ${detail}`,
+        });
+      } catch { /* best effort for deny audit */ }
+    };
+    if (!allowedTools.has(request.toolName)) {
+      await auditDenied('workflow.tool-not-allowed', 'step tool outside workflow subset');
+      return denied('WORKFLOW_TOOL_NOT_ALLOWED', 'workflow.tool-not-allowed', '工具不在 workflow 允许子集中', 'workflow tool not allowed');
+    }
+    const workflowOwnerAssert = (): void => {
+      deps.assertTaskOwner(sid, expectedOwner, 'action');
+    };
+    if (!deps.actionRouter) {
+      await auditDenied('platform.security-unavailable', 'security unavailable');
+      return denied('SECURITY_UNAVAILABLE', 'platform.security-unavailable', 'Main security layer is unavailable', 'security unavailable');
+    }
+    let result: ActionExecutionResult;
+    try {
+      result = await deps.actionRouter.route(request, sid, owner.admission, workflowOwnerAssert);
+    } catch (error) {
+      try { deps.assertTaskOwner(sid, expectedOwner, 'action'); }
+      catch (ownerError) { return taskRevoked(ownerError); }
+      throw error;
+    }
+    try { deps.assertTaskOwner(sid, expectedOwner, 'action'); }
+    catch (error) { return taskRevoked(error); }
+    return result;
+  };
+}
+
 export async function runWorkflow(
   rt: Runtime,
   getWindow: () => BrowserWindow | null,
