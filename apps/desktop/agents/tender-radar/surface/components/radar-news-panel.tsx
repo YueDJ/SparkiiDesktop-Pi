@@ -171,7 +171,7 @@ export function RadarNewsPanel({
           ) : null}
           {pagingEnabled && hasMore && canLoadMore ? (
             <div className="news-panel-foot">
-              <button type="button" className="btn small" data-testid="news-load-more" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button>
+              <button type="button" className="btn small" data-testid="news-load-more" disabled={loadingMore || loading} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button>
               {items.length ? <span className="news-count" data-testid="news-loaded-count">已加载 {items.length} 条</span> : null}
             </div>
           ) : null}

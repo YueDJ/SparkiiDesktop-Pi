@@ -1001,7 +1001,8 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const loadMoreNews = useCallback(async () => {
     const pagingEnabled = capabilityGatesRef.current.newsPaging === true;
     const cursor = newsPage.cursor;
-    if (!pagingEnabled || !newsPage.hasMore || !cursor || newsLoadMoreInFlightRef.current) return;
+    // B9: never append an old cursor page while the first-page/refresh load is in flight.
+    if (!pagingEnabled || !newsPage.hasMore || !cursor || newsLoadMoreInFlightRef.current || newsLoadInFlightRef.current) return;
     const client = apiRef.current.client;
     const epoch = newsEpochRef.current;
     const accountGen = storeRef.current.accountGeneration();

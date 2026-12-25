@@ -784,6 +784,105 @@ describe('P2-News UI · review blockers (B1/B2/B6/B7/B8 + N2/N6/N8)', () => {
     await screen.findByTestId('news-row-N-NEW-2');
   });
 
+  it('B9: refresh first-page in flight disables load-more and old cursor page never appends into new first screen', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let listCall = 0;
+    let cursorCalls = 0;
+    let resolveRefresh!: (value: TenderRadarTransportResponse<unknown>) => void;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.cursor === 'c1') {
+        cursorCalls += 1;
+        return json({ items: [newsItem('OLD-CURSOR', { title: '旧 cursor 页' })], page: { hasMore: false } });
+      }
+      if (request.query?.cursor === 'rc1') return json({ items: [newsItem('R-3', { title: '刷新后第三' })], page: { hasMore: false } });
+      listCall += 1;
+      if (listCall === 1) return json({ items: [newsItem('N-1', { title: '旧首屏' })], page: { hasMore: true, cursor: 'c1' } });
+      if (listCall === 2) return await new Promise<TenderRadarTransportResponse<unknown>>((resolve) => { resolveRefresh = resolve; });
+      return json({ items: [newsItem('R-1', { title: '刷新后第一' }), newsItem('R-2', { title: '刷新后第二' })], page: { hasMore: true, cursor: 'rc1' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-row-N-1');
+    fireEvent.click(screen.getByTestId('news-refresh'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(2));
+    const loadMore = screen.getByTestId('news-load-more') as HTMLButtonElement;
+    expect(loadMore.disabled).toBe(true);
+    fireEvent.click(loadMore);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(2);
+    expect(cursorCalls).toBe(0);
+    await act(async () => {
+      resolveRefresh(json({ items: [newsItem('R-1', { title: '刷新后第一' }), newsItem('R-2', { title: '刷新后第二' })], page: { hasMore: true, cursor: 'rc1' } }));
+    });
+    await screen.findByTestId('news-row-R-1');
+    expect(screen.getByTestId('news-row-R-2')).toBeTruthy();
+    expect(screen.queryByTestId('news-row-N-1')).toBeNull();
+    await waitFor(() => expect((screen.getByTestId('news-load-more') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    expect(fixture.transport.gets('/v1/news')[2]?.query).toEqual({ limit: 20, cursor: 'rc1' });
+    await screen.findByTestId('news-row-R-3');
+    expect(screen.getAllByTestId(/^news-row-/).map((row) => row.getAttribute('data-testid'))).toEqual([
+      'news-row-R-1', 'news-row-R-2', 'news-row-R-3',
+    ]);
+    expect(screen.queryByTestId('news-row-OLD-CURSOR')).toBeNull();
+    expect(screen.queryByText('旧 cursor 页')).toBeNull();
+    expect(cursorCalls).toBe(0);
+  });
+
+  it('B10: load-more failure keeps items, shows persistent 加载更多失败/重试/关闭, no auto retry; close keeps list/no fake empty; retry appends', async () => {
+    const fixture = createFixture({ capability: readyCapability({ newsPaging: true, crm: false }) });
+    let moreCall = 0;
+    baseRoutes(fixture.transport, async (request) => {
+      if (request.query?.cursor === 'c1') {
+        moreCall += 1;
+        if (moreCall === 1) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } }, 502);
+        if (moreCall === 2) return json({ error: { code: 'VALIDATION_ERROR', message: 'bad cursor' } }, 400);
+        return json({ items: [newsItem('N-2', { title: '第二页动态' })], page: { hasMore: false } });
+      }
+      return json({ items: [newsItem('N-1', { title: '第一页动态' })], page: { hasMore: true, cursor: 'c1' } });
+    });
+    fixture.renderSurface();
+    await screen.findByTestId('ticker-view-all');
+    fireEvent.click(screen.getByTestId('ticker-view-all'));
+    await screen.findByTestId('news-row-N-1');
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(2));
+    await screen.findByTestId('news-load-more-error');
+    expect(screen.getByTestId('news-load-more-error-title').textContent).toContain('加载更多失败：');
+    expect(screen.getByTestId('news-load-more-retry').textContent).toBe('重试');
+    expect(screen.getByTestId('news-load-more-close').textContent).toBe('关闭');
+    expect(screen.getByTestId('news-row-N-1').textContent).toContain('第一页动态');
+    expect(screen.queryByTestId('news-row-N-2')).toBeNull();
+    // No auto retry while error card stays open.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(2);
+    // Manual close: error card gone, loaded rows remain, no fake success empty.
+    fireEvent.click(screen.getByTestId('news-load-more-close'));
+    await waitFor(() => expect(screen.queryByTestId('news-load-more-error')).toBeNull());
+    expect(screen.getByTestId('news-row-N-1')).toBeTruthy();
+    expect(screen.queryByTestId('news-empty')).toBeNull();
+    expect(screen.queryByText('当前时间窗内没有动态')).toBeNull();
+    expect(screen.queryByTestId('news-all-loaded')).toBeNull();
+    // Another failure (400) shows readable copy and no auto retry.
+    fireEvent.click(screen.getByTestId('news-load-more'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(3));
+    await screen.findByTestId('news-load-more-error');
+    expect(screen.getByTestId('news-load-more-error-title').textContent).toContain('加载更多失败：bad cursor');
+    expect(screen.getByTestId('news-row-N-1')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(fixture.transport.gets('/v1/news')).toHaveLength(3);
+    // Manual retry sends exactly one request and appends in server order.
+    fireEvent.click(screen.getByTestId('news-load-more-retry'));
+    await waitFor(() => expect(fixture.transport.gets('/v1/news')).toHaveLength(4));
+    await screen.findByTestId('news-row-N-2');
+    expect(fixture.transport.gets('/v1/news')[3]?.query).toEqual({ limit: 20, cursor: 'c1' });
+    expect(screen.getAllByTestId(/^news-row-/).map((row) => row.getAttribute('data-testid'))).toEqual(['news-row-N-1', 'news-row-N-2']);
+    expect(screen.queryByTestId('news-load-more-error')).toBeNull();
+    expect(screen.getByTestId('news-all-loaded').textContent).toBe('已显示全部（2 条）');
+  });
+
   it('B6: capability_unknown uses safe legacy-gated requests but never shows legacy-server copy', async () => {
     const fixture = createFixture({ capability: {
       state: 'capability_unknown', legacy: false, confirmed: false,
