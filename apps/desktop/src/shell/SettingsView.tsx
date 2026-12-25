@@ -66,7 +66,7 @@ export interface SettingsApi {
   platformStatus?(): Promise<PlatformStatusView>;
   platformRefreshKnowledge?(): Promise<{ ok: boolean; error?: string }>;
   platformLlmRetry?(): Promise<{ ok: boolean }>;
-  platformLlmUseLocal?(): Promise<{ ok: boolean }>;
+  platformLlmUseLocal?(): Promise<{ ok: boolean; error?: string }>;
   platformLogout?(input?: { clearManaged?: boolean }): Promise<{ ok: boolean }>;
   on?(channel: string, cb: (payload: unknown) => void): () => void;
   saveSettings?(settings: unknown): Promise<unknown>;

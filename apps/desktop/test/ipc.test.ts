@@ -22,7 +22,7 @@ import { buildAgentSaddle } from '../electron/main/saddle.js';
 import { listUserSkills } from '../electron/main/skill-library.js';
 import { resetGrantedDocumentPaths } from '../electron/main/document-bytes.js';
 import { selectModel, sendPromptForSession } from '../electron/main/workflow.js';
-import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID } from '../electron/main/platform-llm.js';
+import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID, PlatformLlmController } from '../electron/main/platform-llm.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { createTrustedDirStore } from '../electron/main/security/trusted-dirs.js';
 import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
@@ -12363,6 +12363,11 @@ describe('platform llm local fallback enforcement and platform provider id', () 
     expect(complete).toEqual({ ok: false, error: LOCAL_FALLBACK_DISABLED_MESSAGE });
     const sentCommands = (client.send as any).mock.calls.map((call: any[]) => call[0]);
     expect(sentCommands.some((cmd: any) => ['set_model', 'set_api_key', 'prompt', 'complete'].includes(cmd?.type))).toBe(false);
+    // D + local_fallback=off + 已有平台配置也是冻结文案（不走 proxy 503）
+    (rt as any).platformLlm.view = () => ({ state: 'D', localMode: false, disconnectId: 1, model: 'm-platform', baseUrl: 'http://platform/v1' });
+    await expect(selectModel(rt as any, 'chat', 's1')).rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:createSession')!(null, { profileId: 'contract-review' })))
+      .rejects.toThrow(LOCAL_FALLBACK_DISABLED_MESSAGE);
   });
 
   it('local chat still runs in B/unavailable (local_fallback=on / old server) using local provider+key', async () => {
@@ -12443,5 +12448,57 @@ describe('platform llm local fallback enforcement and platform provider id', () 
     }) as { ok: boolean; error?: string };
     expect(activeConflict.ok).toBe(false);
     expect(activeConflict.error).toMatch(/平台保留名/);
+  });
+});
+
+describe('platform llm A-state IPC guards', () => {
+  it('A state platformLlmUseLocal IPC returns rejection with explanation and stays A', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-platform-a-use-local-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const rt = await makeRuntime({ dataDir, piAgentDir, client: new FakeHandle() });
+    const secrets = new Map<string, string>();
+    const fakePlatform: any = {
+      platformSessionExists: () => true,
+      ticket: () => 'spk_x',
+      status: () => ({
+        state: 'live', managed: true, baseUrl: 'https://platform.example', source: 'platform',
+        features: { tenderRadar: false }, datasets: [], firstRun: false, remembered: true,
+        gatewayBaseUrl: 'https://platform.example/api/v1/llm/v1', localFallback: 'on',
+      }),
+      subscribe: () => () => {},
+      bootstrap: async () => 'ok',
+      handleAuthFailure: async () => {},
+      platformUserId: () => 'u-1',
+      secretAccountKey: () => 'https://platform.example|u-1',
+    };
+    const controller = new PlatformLlmController({
+      platform: fakePlatform,
+      secrets: {
+        get: async (name) => secrets.get(name) ?? null,
+        set: async (name, value) => { secrets.set(name, value); },
+        delete: async (name) => secrets.delete(name),
+      },
+      fetchImpl: (async () => new Response(JSON.stringify({
+        code: 0,
+        data: {
+          mode: 'gateway', wire: 'openai-completions',
+          base_url: 'https://platform.example/api/v1/llm/v1',
+          model: 'm-platform', context_window: 0, capabilities: ['chat'],
+          token_source: 'api_key', key: 'sk-spk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as any,
+    });
+    await controller.refreshFromPlatform('manual');
+    expect(controller.view().state).toBe('A');
+    (rt as any).platformLlm = controller;
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:platformLlmUseLocal')!(null) as { ok: boolean; error?: string };
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('平台模型正常时不能切换到本地模型');
+    expect(controller.view().state).toBe('A');
+    expect(controller.view().localMode).toBe(false);
+    controller.close();
   });
 });

@@ -800,8 +800,10 @@ describe('review BLOCK fixes', () => {
     });
     expect(res503.status).toBe(503);
     expect(String(res503.body)).toContain('platform_unavailable');
+    // 用户显式本地模式移除平台 provider
+    expect((await h.controller.useLocalModel()).ok).toBe(true);
+    expect(await h.controller.proxyProvider()).toBeNull();
     // unavailable（已有 config）仍保留 provider
-    await h.controller.refreshFromPlatform('manual', { allowWhileDisconnected: true });
     let failLlm = false;
     const h2 = makeHarness({ llm: () => failLlm ? json({ code: 500, message: 'down' }, 500) : json({ code: 0, data: LLM_DATA }) });
     await activate(h2);
@@ -809,9 +811,8 @@ describe('review BLOCK fixes', () => {
     await h2.controller.refreshFromPlatform('manual');
     expect(h2.controller.view().state).toBe('unavailable');
     expect(await h2.controller.proxyProvider()).not.toBeNull();
-    // 用户显式本地模式移除平台 provider
-    await h.controller.useLocalModel();
-    expect(await h.controller.proxyProvider()).toBeNull();
+    expect((await h2.controller.useLocalModel()).ok).toBe(true);
+    expect(await h2.controller.proxyProvider()).toBeNull();
   });
 
   it('B4: blocksLocalFallback only for B/D with local_fallback=off; unavailable/B(on) allow local', async () => {
@@ -1022,5 +1023,116 @@ describe('loopback proxy session-invalid response timing', () => {
     });
     expect(second.status).toBe(503);
     await h.controller.close();
+  });
+});
+
+describe('R2 BLOCK-8 and non-blocking fixes', () => {
+  it('BLOCK-8: D recovery via /client/llm 113 enters B with 5-min timer re-armed; next refresh returns A', async () => {
+    let alive = false;
+    let response113 = false;
+    const h = makeHarness({
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+      llm: () => response113 ? json({ code: 113, message: 'not configured' }) : json({ code: 0, data: LLM_DATA }),
+    });
+    await activate(h);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.scheduler.delays()).not.toContain(5 * 60_000);
+    alive = true;
+    response113 = true;
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('B');
+    // D 恢复进入 B 后必须重新挂上 5 分钟刷新
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+    // 下一次定时刷新把 B 拉回 A
+    response113 = false;
+    const beforeBootstrap = h.calls.bootstrap;
+    await h.scheduler.fireByDelay(5 * 60_000);
+    for (let i = 0; i < 100 && h.controller.view().state !== 'A'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(h.controller.view().state).toBe('A');
+    expect(h.calls.bootstrap).toBeGreaterThan(beforeBootstrap);
+  });
+
+  it('BLOCK-8: D recovery to unavailable (108) also re-arms 5-min refresh timer', async () => {
+    let alive = false;
+    let revoked = false;
+    const h = makeHarness({
+      ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
+      llm: () => revoked ? json({ code: 108, message: 'desktop_key_revoked' }, 403) : json({ code: 0, data: LLM_DATA }),
+    });
+    await activate(h);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    alive = true;
+    revoked = true;
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(await h.controller.probeNow()).toBe(true);
+    expect(h.controller.view().state).toBe('unavailable');
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+  });
+
+  it('nonblock-1: logout→relogin rotates loopback proxy URL and token', async () => {
+    const h = makeHarness();
+    await activate(h);
+    const first = await h.controller.proxyProvider();
+    expect(first).not.toBeNull();
+    h.platform.logout();
+    for (let i = 0; i < 100 && h.controller.view().state !== 'C'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(h.controller.view().state).toBe('C');
+    h.platform.setTicket('spk_relogin_ticket');
+    h.platform.setOwner('https://rag.corp.com|u-1');
+    h.platform.setStatus({ state: 'live', managed: true, baseUrl: 'https://rag.corp.com' });
+    await h.controller.refreshFromPlatform('manual');
+    expect(h.controller.view().state).toBe('A');
+    const second = await h.controller.proxyProvider();
+    expect(second).not.toBeNull();
+    expect(second!.baseUrl).not.toBe(first!.baseUrl);
+    expect(second!.token).not.toBe(first!.token);
+    await h.controller.close();
+  });
+
+  it('nonblock-2: D + local_fallback=off returns frozen local-fallback message, not proxy 503 target', async () => {
+    const h = makeHarness({ platformStatus: { localFallback: 'off' }, ping: () => new Response(null, { status: 500 }) });
+    await activate(h);
+    await h.controller.probeNow();
+    await h.scheduler.fireByDelay(2_000);
+    expect(h.controller.view().state).toBe('D');
+    expect(h.controller.blocksLocalFallback()).toBe(true);
+    expect(h.controller.activeModelTarget()).toBeNull();
+  });
+
+  it('nonblock-3: A state rejects useLocalModel IPC call with explanation', async () => {
+    const h = makeHarness();
+    await activate(h);
+    const result = await h.controller.useLocalModel();
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('平台模型正常时不能切换到本地模型');
+    expect(h.controller.view().state).toBe('A');
+    expect(h.controller.view().localMode).toBe(false);
+  });
+
+  it('nonblock-4: syncInitialState directly clears stale keyring on loggedOut/C startup', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.set(PLATFORM_LLM_KEY, 'sk-spk-stale-startup');
+    await secrets.set(PLATFORM_LLM_KEY_OWNER, 'https://rag.corp.com|u-old');
+    await secrets.set('apiKey.deepseek', 'sk-local');
+    const h = makeHarness({
+      secrets,
+      platformStatus: { state: 'loggedOut', managed: false },
+      initialTicket: null,
+    });
+    expect(h.controller.view().state).toBe('C');
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBe('sk-spk-stale-startup');
+    await h.controller.syncInitialState();
+    expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    expect(await secrets.get(PLATFORM_LLM_KEY_OWNER)).toBeNull();
+    expect(await secrets.get('apiKey.deepseek')).toBe('sk-local');
   });
 });

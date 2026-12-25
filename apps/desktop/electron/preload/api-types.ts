@@ -1065,7 +1065,7 @@ export interface SparkiiApi {
   /** 平台模型重试：重拉 bootstrap + `/api/v1/client/llm`（不清票）。 */
   platformLlmRetry(): Promise<{ ok: boolean }>;
   /** D 态用户手动选择本地模型：进入本地模式并开始恢复探活（不自动切换）。 */
-  platformLlmUseLocal(): Promise<{ ok: boolean }>;
+  platformLlmUseLocal(): Promise<{ ok: boolean; error?: string }>;
   /** 「先不登录，只用本地 Agent」：只在首启写入标记，后续启动不再出门。 */
   platformDismiss(): Promise<{ ok: boolean }>;
   /** 用户主动点「登录」前强制重探 public_key。 */

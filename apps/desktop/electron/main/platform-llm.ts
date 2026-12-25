@@ -28,6 +28,7 @@ export { PLATFORM_PROVIDER_ID };
 export const PLATFORM_LLM_KEY = 'platform.llmKey';
 export const PLATFORM_LLM_KEY_OWNER = 'platform.llmKeyOwner';
 export const LOCAL_FALLBACK_DISABLED_MESSAGE = '管理员已关闭本地模型后备，请稍后重试或联系管理员';
+export const LOCAL_MODE_UNAVAILABLE_IN_A_MESSAGE = '平台模型正常时不能切换到本地模型';
 
 const CAPABILITY_SET = new Set<PlatformLlmCapability>([
   'chat', 'toolCall', 'reasoning', 'thinking', 'vision', 'longContext',
@@ -206,7 +207,8 @@ export class PlatformLlmController {
   private pingSuccesses = 0;
   private lastPlatformSnapshot = '';
   private proxy: LocalPlatformGatewayProxy | null = null;
-  private readonly proxyTokenValue = randomUUID();
+  private retiredProxies = new Set<LocalPlatformGatewayProxy>();
+  private proxyTokenValue = randomUUID();
 
   private readonly fetchImpl: typeof fetch;
   private readonly scheduler: PlatformLlmScheduler;
@@ -255,9 +257,10 @@ export class PlatformLlmController {
     this.unsubscribe = undefined;
     this.cancelProbeTimer();
     this.cancelRefreshTimer();
-    const proxy = this.proxy;
+    const proxies = [this.proxy, ...this.retiredProxies].filter((p): p is LocalPlatformGatewayProxy => Boolean(p));
     this.proxy = null;
-    void proxy?.close();
+    this.retiredProxies.clear();
+    for (const proxy of proxies) void proxy.close();
   }
 
   /** 账号切换/登出/失效时由 runtime 显式调用（也由 platform-status 订阅兜底）。 */
@@ -283,8 +286,18 @@ export class PlatformLlmController {
     this.cancelRefreshTimer();
     this.refreshPromise = null;
     this.reloadPromise = null;
-    // 不关闭 loopback proxy listener：401 session_revoked 等响应需要先写回客户端，
-    // 且 listener 本身不持有凭据（gatewayCredential 在非 A 时返回 null）。
+    // 退场 proxy：不在当前响应写回前立刻关闭 listener（401 session_revoked 需要写回摘要），
+    // 但立刻解除引用并轮换 token，下一次登录会起新的 listener/token；旧 listener 稍后关闭。
+    const oldProxy = this.proxy;
+    this.proxy = null;
+    this.proxyTokenValue = randomUUID();
+    if (oldProxy) {
+      this.retiredProxies.add(oldProxy);
+      this.scheduler.setTimeout(() => {
+        this.retiredProxies.delete(oldProxy);
+        void oldProxy.close().catch(() => undefined);
+      }, 250);
+    }
     await this.deleteStoredKey();
     this.key = null;
     this.config = null;
@@ -337,6 +350,8 @@ export class PlatformLlmController {
    */
   activeModelTarget(): { provider: string; modelId: string } | null {
     if (this.localMode) return null;
+    // D + local_fallback=off：优先返回冻结阻断文案，不能走 proxy 503。
+    if (this.blocksLocalFallback()) return null;
     const model = this.config?.model;
     if (!model) return null;
     if (this.state !== 'A' && this.state !== 'D') return null;
@@ -398,6 +413,8 @@ export class PlatformLlmController {
     this.error = { code, message };
     this.localMode = false;
     this.cancelProbeTimer();
+    // 从 D 恢复/刷新失败转出到 unavailable 时也要重新挂上 5 分钟刷新。
+    this.armRefreshTimer();
     this.emit();
   }
 
@@ -419,6 +436,8 @@ export class PlatformLlmController {
     this.pingFailures = 0;
     this.pingSuccesses = 0;
     this.cancelProbeTimer();
+    // BLOCK-8：从 D 恢复回到 B 时 enterDisconnected 已取消 refresh 定时器，这里必须重新挂上。
+    this.armRefreshTimer();
     this.emit();
   }
 
@@ -1030,10 +1049,12 @@ export class PlatformLlmController {
   }
 
   /** D/B 态用户手动选择「配置本地模型」：进入本地模式（不自动切回，靠 30s 恢复探活）。 */
-  async useLocalModel(): Promise<{ ok: boolean }> {
+  async useLocalModel(): Promise<{ ok: boolean; error?: string }> {
     if (this.localFallback() === 'off') return { ok: false };
     if (!this.options.platform.platformSessionExists()) return { ok: false };
     if (this.state === 'C') return { ok: false };
+    // A 态 IPC 不得强行切本地。
+    if (this.state === 'A') return { ok: false, error: LOCAL_MODE_UNAVAILABLE_IN_A_MESSAGE };
     // B(on) 本来就允许直接使用本地配置，无需特别 localMode；D 需手动选本地以避免自动切本地。
     if (this.state === 'B') return { ok: true };
     this.localMode = true;

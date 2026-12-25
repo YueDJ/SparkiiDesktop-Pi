@@ -850,7 +850,7 @@ function AppShell() {
   };
   const useLocalModel = async () => {
     if (disconnectId !== undefined) setDismissedDisconnectId(disconnectId);
-    const useLocal = (api as { platformLlmUseLocal?: () => Promise<{ ok: boolean }> }).platformLlmUseLocal;
+    const useLocal = (api as { platformLlmUseLocal?: () => Promise<{ ok: boolean; error?: string }> }).platformLlmUseLocal;
     if (typeof useLocal === 'function') {
       try { await useLocal.call(api); } catch { /* ignore */ }
     }
