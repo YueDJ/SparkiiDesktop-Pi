@@ -567,15 +567,25 @@ export function SettingsView(props: SettingsViewProps) {
     return childDirty[p] === true;
   };
 
+  // 平台托管时本机没有可配置的知识库/数据项：导航与渲染都隐藏该页，
+  // 任何入口（initialPane / paneRequest / 状态切换）落到 knowledge 都回退到默认页。
+  const platformManaged = platformGateway?.managed === true;
+  const activePane: Pane = platformManaged && pane === 'knowledge' ? DEFAULT_PANE : pane;
+
+  useEffect(() => {
+    if (platformManaged && pane === 'knowledge') setPane(DEFAULT_PANE);
+  }, [platformManaged, pane]);
+
   const goPane = (next: Pane) => {
-    if (next === pane) return;
+    const target = platformManaged && next === 'knowledge' ? DEFAULT_PANE : next;
+    if (target === pane) return;
     if (paneDirty(pane)) {
       if (!window.confirm('当前页面有未保存的更改，离开将丢弃这些更改。')) return;
       if (pane === 'llm') { setLlm(llmSaved); setLlmDirty(false); setLlmError(''); }
       if (pane === 'runtime') { setRuntime(runtimeSaved); setRuntimeDirty(false); setRuntimeError(''); }
       setChildDirty((prev) => ({ ...prev, [pane]: false }));
     }
-    setPane(next);
+    setPane(target);
   };
 
   /**
@@ -598,33 +608,37 @@ export function SettingsView(props: SettingsViewProps) {
     : '未登录';
   const nav = (
     <>
-      {PANE_GROUPS.map((group) => (
-        <SettingsNavGroup key={group.label} label={group.label}>
-          {group.panes.map((p) => (
-            <SettingsNavItem
-              key={p}
-              label={PANE_LABELS[p]}
-              active={pane === p}
-              onClick={() => goPane(p)}
-              meta={p === 'account' ? (
-                <span
-                  data-testid="settings-nav-account-meta"
-                  className={accountLive ? 'settings-nav-account-id' : 'settings-nav-account-badge'}
-                  title={accountIdentity}
-                >
-                  {accountIdentity}
-                </span>
-              ) : undefined}
-            />
-          ))}
-        </SettingsNavGroup>
-      ))}
+      {PANE_GROUPS.map((group) => {
+        const panes = group.panes.filter((p) => !(platformManaged && p === 'knowledge'));
+        if (panes.length === 0) return null;
+        return (
+          <SettingsNavGroup key={group.label} label={group.label}>
+            {panes.map((p) => (
+              <SettingsNavItem
+                key={p}
+                label={PANE_LABELS[p]}
+                active={activePane === p}
+                onClick={() => goPane(p)}
+                meta={p === 'account' ? (
+                  <span
+                    data-testid="settings-nav-account-meta"
+                    className={accountLive ? 'settings-nav-account-id' : 'settings-nav-account-badge'}
+                    title={accountIdentity}
+                  >
+                    {accountIdentity}
+                  </span>
+                ) : undefined}
+              />
+            ))}
+          </SettingsNavGroup>
+        );
+      })}
     </>
   );
 
   return (
     <SettingsLayout nav={nav}>
-      {pane === 'llm' && (
+      {activePane === 'llm' && (
         <>
           <SettingsPageHeader title="大模型连接" />
           <SettingsSection title="连接">
@@ -760,27 +774,27 @@ export function SettingsView(props: SettingsViewProps) {
         </>
       )}
 
-      {pane === 'account' && (
+      {activePane === 'account' && (
         <>
           <SettingsPageHeader title="账号与平台" />
           <PlatformSection api={api} onOpenLogin={props.onOpenPlatformLogin} />
         </>
       )}
-      {pane === 'knowledge' && (
+      {activePane === 'knowledge' && (
         <SettingsKnowledgePane
           api={api}
           onDirtyChange={(dirty) => setChildDirty((prev) => (prev.knowledge === dirty ? prev : { ...prev, knowledge: dirty }))}
         />
       )}
-      {pane === 'memory' && <SettingsMemoryPane api={api} />}
-      {pane === 'documentParse' && (
+      {activePane === 'memory' && <SettingsMemoryPane api={api} />}
+      {activePane === 'documentParse' && (
         <SettingsDocumentParsePane
           api={api}
           onDirtyChange={(dirty) => setChildDirty((prev) => (prev.documentParse === dirty ? prev : { ...prev, documentParse: dirty }))}
         />
       )}
 
-      {pane === 'runtime' && (
+      {activePane === 'runtime' && (
         <>
           <SettingsPageHeader title="智能体与运行" />
           <SettingsSection title="并发">
@@ -860,13 +874,13 @@ export function SettingsView(props: SettingsViewProps) {
         </>
       )}
 
-      {pane === 'skills' && <SettingsSkillsPane api={api} />}
+      {activePane === 'skills' && <SettingsSkillsPane api={api} />}
 
-      {pane === 'permissions' && <SettingsPermissionsPane api={api} />}
+      {activePane === 'permissions' && <SettingsPermissionsPane api={api} />}
 
-      {pane === 'appearance' && <SettingsAppearancePane choice={themeChoice} onChange={changeTheme} />}
+      {activePane === 'appearance' && <SettingsAppearancePane choice={themeChoice} onChange={changeTheme} />}
 
-      {pane === 'audit' && (
+      {activePane === 'audit' && (
         <>
           <SettingsPageHeader title="审计" />
           {(() => {
@@ -878,14 +892,14 @@ export function SettingsView(props: SettingsViewProps) {
         </>
       )}
 
-      {pane === 'update' && (
+      {activePane === 'update' && (
         <SettingsUpdatePane
           api={api}
           onDirtyChange={(dirty) => setChildDirty((prev) => (prev.update === dirty ? prev : { ...prev, update: dirty }))}
         />
       )}
 
-      {pane === 'about' && (
+      {activePane === 'about' && (
         <>
           <SettingsPageHeader title="关于" />
           <SettingsSection>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { SettingsView } from '../src/shell/SettingsView.js';
 
 afterEach(cleanup);
@@ -314,27 +314,93 @@ describe('Settings knowledge pane platform management', () => {
     firstRun: false,
     remembered: true,
   });
+  const LEGACY_COPY = /迁移于|检测到登录前的旧配置|已启用平台下发|旧连接设置不再参与连接/;
 
   it.each(['live', 'degraded', 'expired', 'revoked', 'loggedOut'])(
-    'hides every manual connection control while managed (%s)',
+    'removes the knowledge nav item and pane while managed (%s)',
     async (state) => {
       render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(status(state)) })} />);
-      fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
-      expect(await screen.findByTestId('legacy-connection-superseded')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
+      expect(screen.getByRole('button', { name: '大模型连接' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+      expect(screen.queryByTestId('knowledge-rag-group')).toBeNull();
+      expect(screen.queryByTestId('knowledge-onto-group')).toBeNull();
       expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
       expect(screen.queryByTestId('rag-api-key-input')).toBeNull();
       expect(screen.queryByTestId('sparkiionto-base-url-input')).toBeNull();
       expect(screen.queryByTestId('sparkiionto-api-token-input')).toBeNull();
+      expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
+      expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
       cleanup();
     },
   );
 
-  it('keeps the manual form when the status is not managed', async () => {
+  it('falls back to the default pane when initialPane targets knowledge while managed', async () => {
+    const getSettings = vi.fn().mockResolvedValue({
+      activeProviderId: 'deepseek',
+      legacy: { supersededAt: '2026-12-12T08:00:00.000Z' },
+    });
+    render(<SettingsView
+      api={makeApi({
+        getSettings,
+        platformStatus: vi.fn().mockResolvedValue(status('live')),
+      })}
+      initialPane="knowledge"
+    />);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
+    expect(await screen.findByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
+    expect(screen.queryByTestId('sparkiionto-base-url-input')).toBeNull();
+    const text = document.body.textContent ?? '';
+    expect(text).not.toContain('2026-12-12');
+    expect(text).not.toMatch(LEGACY_COPY);
+    expect(text).not.toContain('legacy');
+  });
+
+  it('falls back to the default pane when paneRequest targets knowledge while managed', async () => {
+    const api = makeApi({ platformStatus: vi.fn().mockResolvedValue(status('live')) });
+    const { rerender } = render(<SettingsView api={api} />);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
+    rerender(<SettingsView api={api} paneRequest={{ pane: 'knowledge', nonce: 1 }} />);
+    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
+    expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
+    expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
+  });
+
+  it('falls back when an open knowledge pane becomes managed at runtime', async () => {
+    let listener: ((payload: unknown) => void) | undefined;
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue({ ...status('loggedOut'), managed: false }),
+      on: (channel: string, cb: (payload: unknown) => void) => {
+        if (channel === 'platform-status') listener = cb;
+        return () => {};
+      },
+    });
+    render(<SettingsView api={api} initialPane="knowledge" />);
+    await screen.findByTestId('rag-base-url-input');
+    expect(screen.getByRole('button', { name: '知识与数据' })).toBeTruthy();
+    act(() => listener?.(status('live')));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
+    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
+    expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
+  });
+
+  it('keeps the knowledge nav and manual form when the status is not managed', async () => {
+    const saveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({
+      saveRagSettings,
       platformStatus: vi.fn().mockResolvedValue({ ...status('loggedOut'), managed: false }),
     })} />);
+    expect(screen.getByRole('button', { name: '知识与数据' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
-    expect(await screen.findByTestId('rag-base-url-input')).toBeTruthy();
+    const baseUrl = await screen.findByTestId('rag-base-url-input');
+    expect(screen.getByTestId('sparkiionto-base-url-input')).toBeTruthy();
     expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
+    expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
+    fireEvent.change(baseUrl, { target: { value: 'http://127.0.0.1:9382' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(saveRagSettings).toHaveBeenCalled());
   });
 });

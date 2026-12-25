@@ -82,8 +82,8 @@ describe('Settings 账号与平台 pane', () => {
     expect(screen.getByRole('button', { name: '退出登录' })).toBeTruthy();
   });
 
-  it('知识库 pane 不再渲染平台区（同一功能只留一个入口）', async () => {
-    render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(LIVE_STATUS) })} />);
+  it('知识库 pane 不再渲染平台区（同一功能只留一个入口，本地模式）', async () => {
+    render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(LOGGED_OUT_STATUS) })} />);
     fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
     await screen.findByTestId('rag-base-url-input');
     expect(screen.queryByTestId('platform-kb-section')).toBeNull();

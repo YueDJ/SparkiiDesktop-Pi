@@ -190,19 +190,6 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
   onDirtyChange?(dirty: boolean): void;
 }) {
   const { reportError } = useErrors();
-  // 平台接入开启时，旧手填连接不再作为任何连接凭据（设计 v1.2 §6.5），界面也不给输入框。
-  // 判据只用平台给的 `managed`（票未清即托管，含 expired/revoked），
-  // 不再自己从 state 推导：那会把降级态漏掉，旧表单在降级后复活（B3）。
-  const [platformManaged, setPlatformManaged] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const apply = (status: PlatformStatusView) => {
-      if (!cancelled) setPlatformManaged(status.managed === true);
-    };
-    void api?.platformStatus?.().then(apply).catch(() => undefined);
-    const off = api?.on?.('platform-status', (payload) => apply(payload as PlatformStatusView));
-    return () => { cancelled = true; off?.(); };
-  }, [api]);
   const [rag, setRag] = useState<RagState>(DEFAULT_RAG);
   const [apiKey, setApiKey] = useState('');
   const [info, setInfo] = useState('');
@@ -216,7 +203,6 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
   const [ontoDatasets, setOntoDatasets] = useState<DatasetOption[]>([]);
   const [graphProbe, setGraphProbe] = useState<OntologyGraphProbeResult | null>(null);
   const [ragDirty, setRagDirty] = useState(false);
-  const [legacySupersededAt, setLegacySupersededAt] = useState<string | undefined>(undefined);
   const [ontoDirty, setOntoDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -234,8 +220,6 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
       const raw = await api.getSettings();
       const next = readRag(raw);
       const nextOnto = readOnto(raw);
-      const legacy = (raw as { legacy?: { supersededAt?: unknown } } | null)?.legacy;
-      setLegacySupersededAt(typeof legacy?.supersededAt === 'string' ? legacy.supersededAt : undefined);
       setRag(next);
       setApiKey('');
       setOnto(nextOnto);
@@ -398,16 +382,6 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
     <>
       <SettingsPageHeader title="知识与数据" />
 
-      {platformManaged && (
-        <p className="ui-muted settings-hint" data-testid="legacy-connection-superseded">
-          {legacySupersededAt
-            ? `检测到登录前的旧配置，已停用（迁移于 ${legacySupersededAt.slice(0, 10)}）。`
-            : '已启用平台下发：旧连接设置不再参与连接。'}
-        </p>
-      )}
-
-      {!platformManaged && (
-        <>
       <SettingsSection
         testId="knowledge-rag-group"
         title="SparkiiRAG"
@@ -566,18 +540,14 @@ export function SettingsKnowledgePane({ api, onDirtyChange }: {
           </>
         )}
       </SettingsSection>
-        </>
-      )}
 
-      {!platformManaged && (
-        <SettingsSaveBar
-          dirty={ragDirty || ontoDirty}
-          saving={saving}
-          status={savedMessage}
-          error={saveError}
-          onSave={() => void save()}
-        />
-      )}
+      <SettingsSaveBar
+        dirty={ragDirty || ontoDirty}
+        saving={saving}
+        status={savedMessage}
+        error={saveError}
+        onSave={() => void save()}
+      />
     </>
   );
 }
