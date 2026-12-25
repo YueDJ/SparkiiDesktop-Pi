@@ -10,7 +10,8 @@ import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type R
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
 import { platformSourceCopy } from './platform-source.js';
 import { TextField } from '../primitives/TextField.js';
-import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, CloseIcon, MinimizeIcon, MaximizeIcon, WindowRestoreIcon, BellIcon, SparkiiMark } from '../icons/index.js';
+import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, BellIcon, SparkiiMark } from '../icons/index.js';
+import { WindowControls, useWindowControls } from './WindowChrome.js';
 
 export type PlatformScreen = 'home' | 'approvals' | 'settings';
 /** 主题三档：与宿主 `apps/desktop/src/shell/theme.ts` 的 ThemeChoice 值域一致。 */
@@ -191,7 +192,7 @@ export function Shell(props: ShellProps) {
   const [renameDraft, setRenameDraft] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [maximized, setMaximized] = useState(false);
+  const { maximized, minimize, toggleMaximize, close } = useWindowControls();
   // 退出登录的一次性本地状态：成功不留痕（视图随 platform.managed 翻转），失败只回一行行内错误。
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
@@ -201,26 +202,6 @@ export function Shell(props: ShellProps) {
   const [paletteIndex, setPaletteIndex] = useState(0);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
   const paletteReturnRef = useRef<HTMLElement | null>(null);
-  // The preload bridge returns a fresh proxy per `window.sparkii` access, so read it
-  // once: a render-time read gives the effect a new dependency identity every render
-  // and re-subscribes `window-maximized` / re-asks `windowIsMaximized` needlessly.
-  const windowApi = useMemo(() => (globalThis as any).window?.sparkii as
-    | {
-        windowMinimize?: () => Promise<boolean>;
-        windowToggleMaximize?: () => Promise<boolean>;
-        windowClose?: () => Promise<boolean>;
-        windowIsMaximized?: () => Promise<boolean>;
-        on?: (channel: string, cb: (payload: unknown) => void) => () => void;
-      }
-    | undefined, []);
-
-  useEffect(() => {
-    if (!windowApi?.windowIsMaximized) return;
-    const off = windowApi.on?.('window-maximized', (v) => setMaximized(!!v));
-    windowApi.windowIsMaximized().then((v) => setMaximized(!!v)).catch(() => {});
-    return () => off?.();
-  }, [windowApi]);
-
   // 首页「查看全部」把焦点交给左栏的会话搜索，不新造页面。
   useEffect(() => {
     if ((props.railSearchSignal ?? 0) > 0) setSearchOpen(true);
@@ -473,7 +454,7 @@ export function Shell(props: ShellProps) {
         className="ui-topbar"
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).closest('button')) return;
-          windowApi?.windowToggleMaximize?.();
+          toggleMaximize();
         }}
       >
         <div className="ui-topbar-left">
@@ -497,11 +478,12 @@ export function Shell(props: ShellProps) {
           </Button>
           <IconButton label="账号" onClick={() => openDrawer('account')}><UserIcon /></IconButton>
           <span className="ui-topbar-divider" aria-hidden="true" />
-          <div className="ui-window-controls">
-            <button type="button" className="ui-window-btn" aria-label="最小化" onClick={() => windowApi?.windowMinimize?.()}><MinimizeIcon /></button>
-            <button type="button" className="ui-window-btn" aria-label={maximized ? '还原' : '最大化'} onClick={() => windowApi?.windowToggleMaximize?.()}>{maximized ? <WindowRestoreIcon /> : <MaximizeIcon />}</button>
-            <button type="button" className="ui-window-btn ui-window-btn--close" aria-label="关闭" onClick={() => windowApi?.windowClose?.()}><CloseIcon /></button>
-          </div>
+          <WindowControls
+            maximized={maximized}
+            onMinimize={minimize}
+            onToggleMaximize={toggleMaximize}
+            onClose={close}
+          />
         </div>
       </header>
 

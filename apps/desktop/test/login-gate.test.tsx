@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import { LoginGate } from '../src/platform/LoginGate.js';
+import { LoginGate, LoginGateLoading } from '../src/platform/LoginGate.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
 
 afterEach(cleanup);
@@ -169,6 +171,48 @@ describe('login gate', () => {
     renderGate({ ...RETURNING, state: 'revoked', revokedAt: '2026-12-11T00:00:00Z' });
     expect(screen.getByText('该设备先前已被注销，请重新登录。')).toBeTruthy();
     expect(screen.queryByText(/联系管理员/)).toBeNull();
+  });
+
+  it('renders the login gate inside a draggable window frame with working window controls', () => {
+    const minimize = vi.fn().mockResolvedValue(true);
+    const toggleMaximize = vi.fn().mockResolvedValue(true);
+    const close = vi.fn().mockResolvedValue(true);
+    const windowIsMaximized = vi.fn().mockResolvedValue(false);
+    const on = vi.fn(() => vi.fn());
+    Object.defineProperty(window, 'sparkii', {
+      configurable: true,
+      value: { windowMinimize: minimize, windowToggleMaximize: toggleMaximize, windowClose: close, windowIsMaximized, on },
+    });
+    try {
+      renderGate(FIRST_RUN);
+      expect(document.querySelector('.platform-gate-frame')).toBeTruthy();
+      const titlebar = screen.getByTestId('platform-titlebar');
+      expect(titlebar.className).toContain('platform-gate-titlebar');
+      fireEvent.click(screen.getByRole('button', { name: '最小化' }));
+      fireEvent.click(screen.getByRole('button', { name: '最大化' }));
+      fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+      expect(minimize).toHaveBeenCalledTimes(1);
+      expect(toggleMaximize).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      fireEvent.doubleClick(titlebar);
+      expect(toggleMaximize).toHaveBeenCalledTimes(2);
+      const css = readFileSync(join(__dirname, '..', 'src', 'platform', 'login-gate.css'), 'utf8');
+      expect(css).toMatch(/\.platform-gate-titlebar\s*\{[^}]*-webkit-app-region:\s*drag/s);
+    } finally {
+      delete (window as any).sparkii;
+    }
+  });
+
+  it('shows a visible first-screen loading state with window controls instead of a blank screen', () => {
+    const { container } = render(<LoginGateLoading />);
+    const loading = screen.getByTestId('platform-gate-loading');
+    expect(loading.getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByText('正在准备 Sparkii')).toBeTruthy();
+    expect(screen.getByText(/正在读取登录状态与本地配置/)).toBeTruthy();
+    expect(container.querySelector('.platform-gate-frame')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '最小化' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '最大化' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy();
   });
 
   it('always offers the local-only exit at the bottom', () => {

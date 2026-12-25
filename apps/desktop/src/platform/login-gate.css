@@ -1,9 +1,48 @@
 /* 登录门（形态稿 2026-12-11-platform-login 01/02/03/04）。 */
 
+/* 无边框主窗口的登录框：顶栏可拖拽 + 窗口控制按钮，内容区占满剩余高度。 */
+.platform-gate-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-body);
+}
+
+.platform-gate-titlebar {
+  height: 48px;
+  flex: none;
+  padding: 0 0 0 var(--spacing-md);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.platform-gate-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.platform-gate-titlebar-brand {
+  font-weight: var(--font-weight-semibold);
+}
+
+.platform-gate-titlebar-sub {
+  color: var(--color-textMuted);
+  font-size: var(--font-size-sm);
+}
+
+.platform-gate-titlebar .ui-window-controls {
+  margin-right: 0;
+}
+
 .platform-gate {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--z-modal, 50) + 2);
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -9,7 +9,7 @@ import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
 import { HomeView } from './platform/HomeView.js';
-import { LoginGate } from './platform/LoginGate.js';
+import { LoginGate, LoginGateLoading } from './platform/LoginGate.js';
 import type { PlatformStatusView } from '../electron/preload/api-types.js';
 import { clearProjectListCache, dropLegacyProjectListCache } from '../shared/bid-project/project-list-cache.js';
 import { useAgentSurface } from './platform/surface-registry.js';
@@ -955,7 +955,7 @@ function AppShell() {
   );
 
   if (!platformChecked) {
-    return <div className="platform-gate" aria-busy="true" />;
+    return <LoginGateLoading />;
   }
 
   if (gateVisible) {
