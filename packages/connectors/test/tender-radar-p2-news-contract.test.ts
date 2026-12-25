@@ -92,22 +92,25 @@ describe('P2-News contract · parameterized query & envelope (C2 §2)', () => {
     expect(requests).toHaveLength(3);
   });
 
-  it('cursor is forwarded; limit precheck rejects 0/101/1.5/string locally; empty query still rejects', async () => {
+  it('cursor is forwarded; desktop client self-limit rejects 0/51/100/1.5/string locally (0 requests); limit=50 passes; server 100 cap stays in mock only', async () => {
     const { client, requests } = harness(async () => ok({ items: [], page: { hasMore: false } }));
     await client.listNewsPage({ limit: 20, cursor: 'c2' });
     expect(requests[0]?.query).toEqual({ limit: 20, cursor: 'c2' });
-    for (const limit of [0, 101, 1.5, '20' as unknown as number]) {
+    for (const limit of [0, 51, 100, 1.5, '20' as unknown as number]) {
       const error = await caught(client.listNewsPage({ limit }));
       expect(error.code).toBe('VALIDATION_ERROR');
-    }
-    expect(requests).toHaveLength(1);
-    await client.listNewsPage({ limit: 100 });
-    await client.listNewsPage({ limit: 50 });
-    expect(requests).toHaveLength(3);
-    for (const limit of [0, 101, 1.5, '20' as unknown as number]) {
-      const error = await caught(client.listNewsPage({ limit }));
       expect(error.message).toBe('每页条数需为 1–100 的整数');
     }
+    expect(requests).toHaveLength(1);
+    await client.listNewsPage({ limit: 50 });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.query).toEqual({ limit: 50 });
+    for (const limit of [0, 51, 100, 1.5, '20' as unknown as number]) {
+      const error = await caught(client.listNewsPage({ limit }));
+      expect(error.code).toBe('VALIDATION_ERROR');
+      expect(error.message).toBe('每页条数需为 1–100 的整数');
+    }
+    expect(requests).toHaveLength(2);
     await expect(client.listNewsPage({})).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 

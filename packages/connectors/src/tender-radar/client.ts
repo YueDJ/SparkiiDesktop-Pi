@@ -2,6 +2,7 @@ import {
   TenderRadarError,
   isValidIdempotencyKey,
   isValidIfMatch,
+  NEWS_CLIENT_LIMIT_MAX,
   isStage,
   normalizeAccountConflictCurrent,
   normalizeConflictCurrent,
@@ -620,7 +621,8 @@ export class TenderRadarClient {
     }
     if (query.limit !== undefined) {
       const limit = query.limit;
-      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      // Desktop client self-limit is <= 50 (NEWS_CLIENT_LIMIT_MAX); server range stays 1..100.
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > NEWS_CLIENT_LIMIT_MAX) {
         throw new TenderRadarError('VALIDATION_ERROR', '每页条数需为 1–100 的整数');
       }
       wire.limit = limit;
