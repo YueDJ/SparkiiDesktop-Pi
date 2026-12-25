@@ -7768,6 +7768,222 @@ describe('ipc user skill library', () => {
     expect(existsSync(join(dataDir, 'contract-review', 'users', forgedUserKey, 'reviews', forgedReviewId))).toBe(false);
   });
 
+  it('B2/B3 delayed Pi persistence: createSession owner record makes immediate open/list/get work before JSONL exists; cross-account hidden/rejected; restart visible; delete cleans up', async () => {
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const { readContractSessionOwnerRecord } = await import('../electron/main/contract-review/session-owner-meta.js');
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-delayed-owner-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const USER_A = 'aaaaaaaaaaaaaaaa';
+    const USER_B = 'bbbbbbbbbbbbbbbb';
+    const sessionId = 'sess-contract-delayed';
+    const sessionFile = join(sessionsDir, `2026-12-25T00-00-00-000Z_${sessionId}.jsonl`);
+    const workspacePath = join(dataDir, 'ws-contract-delayed');
+    const rows = new Map<string, any>();
+    const makeClient = () => {
+      const memoryEntries: any[] = [];
+      return {
+        onEvent: () => () => {},
+        send: async (command: any) => {
+          if (command.type === 'new_session') { memoryEntries.length = 0; return { success: true }; }
+          if (command.type === 'get_state') {
+            return { success: true, data: { sessionId, sessionFile, isStreaming: false } };
+          }
+          if (command.type === 'append_workflow_entry') {
+            // 真实 Pi：首条 user/assistant 消息落盘前 append_workflow_entry 只进内存，不创建 JSONL。
+            memoryEntries.push({
+              type: 'custom',
+              id: `c-${memoryEntries.length + 1}`,
+              parentId: null,
+              timestamp: new Date().toISOString(),
+              customType: command.customType,
+              data: command.data,
+            });
+            return { success: true };
+          }
+          if (command.type === 'get_session_entries') return { success: true, data: memoryEntries.slice() };
+          return { success: true };
+        },
+      };
+    };
+    const chatSessionsFor = () => ({
+      get: (id: string) => rows.get(id) ?? null,
+      rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
+      list: () => [...rows.values()],
+      profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
+      create: (rec: any) => {
+        const row = {
+          ...rec,
+          piSessionFile: rec.piSessionFile ?? null,
+          title: undefined,
+          createdAt: 1,
+          updatedAt: 2,
+          pinned: false,
+          archived: false,
+          sortOrder: null,
+        };
+        rows.set(rec.id, row);
+        return row;
+      },
+      update: vi.fn(),
+      delete: (id: string) => { rows.delete(id); return true; },
+    });
+    const profile = {
+      dir: join(dataDir, 'profiles', 'contract-review'),
+      profile: {
+        manifest: { name: 'contract-review', displayName: '合同审核' },
+        agent: { tools: ['read'], prompts: { system: 'sys' }, workflow: { version: 1, engine: 'linear', steps: [] } },
+      },
+      router: { resolve: () => undefined },
+    } as any;
+    const security = makeWorkspaceSecurity([]);
+
+    // 1) 登录态 A 新建：createSession 返回前 owner 已原子写入主进程存储，JSONL 仍不存在
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile, security,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(),
+    });
+    let handlers = await registeredHandlers();
+    const created = await handlers.get('sparkii:createSession')!(null, {
+      profileId: 'contract-review', workspacePath, workspaceKind: 'user',
+    }) as { ok: boolean; sessionId?: string };
+    expect(created).toMatchObject({ ok: true, sessionId });
+    expect(existsSync(sessionFile)).toBe(false);
+    expect(await readContractSessionOwnerRecord(dataDir, sessionId)).toMatchObject({
+      schemaVersion: 1, sessionId, userKey: USER_A, scopeKey: USER_A,
+    });
+
+    // 2) 立即 openChatSession / getChatSession / listChatSessions（不依赖 Pi JSONL）
+    expect(await handlers.get('sparkii:getChatSession')!(null, sessionId)).toMatchObject({ id: sessionId });
+    const opened = await handlers.get('sparkii:openChatSession')!(null, sessionId) as { entries: any[] };
+    expect(opened.entries.some((entry) => entry.customType === 'contract_owner')).toBe(true);
+    const listedImmediate = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; legacy?: boolean }>;
+    expect(listedImmediate.map((row) => row.id)).toEqual([sessionId]);
+    expect(listedImmediate[0]!.legacy).toBeUndefined();
+    // 标题兜底同样不依赖 JSONL
+    expect(await handlers.get('sparkii:setChatTitle')!(null, sessionId, '延迟合同.pdf', 'agent')).toEqual({ ok: true });
+    expect(existsSync(sessionFile)).toBe(false);
+
+    // 3) 跨账号 B：列表隐藏、get/open 拒绝
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile, security,
+      platform: { ticket: () => 'spk_b', contractUserKey: () => USER_B },
+      chatSessions: chatSessionsFor(),
+    });
+    handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true })).toEqual([]);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:getChatSession')!(null, sessionId))).rejects.toThrow('无权访问该会话');
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, sessionId))).rejects.toThrow('无权访问该会话');
+
+    // 4) 重启后同账号仍可列出/打开（新进程无 openSessions/内存条目，JSONL 依然不存在）
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), profile, security,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+      chatSessions: chatSessionsFor(),
+    });
+    handlers = await registeredHandlers();
+    const listedRestart = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string; legacy?: boolean }>;
+    expect(listedRestart.map((row) => row.id)).toEqual([sessionId]);
+    expect(listedRestart[0]!.title).toBe('延迟合同.pdf');
+    expect(listedRestart[0]!.legacy).toBeUndefined();
+    expect(await handlers.get('sparkii:getChatSession')!(null, sessionId)).toMatchObject({ id: sessionId });
+    const openedRestart = await handlers.get('sparkii:openChatSession')!(null, sessionId) as { entries: any[] };
+    expect(openedRestart.entries).toEqual([]);
+    expect(existsSync(sessionFile)).toBe(false);
+
+    // 5) 删除会话同步清理 owner 记录与标题兜底
+    expect(await handlers.get('sparkii:deleteChatSession')!(null, sessionId)).toEqual({ ok: true });
+    expect(await readContractSessionOwnerRecord(dataDir, sessionId)).toBeNull();
+    expect(rows.size).toBe(0);
+    expect(await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true })).toEqual([]);
+  });
+
+  it('B2/B3 dual identity: stable chat_session id keeps owner record/title backfill when Pi rewrites header.id; header-id fallback still resolves owner', async () => {
+    const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');
+    vi.mocked(listPiSessions).mockReset();
+    vi.mocked(listPiSessions).mockImplementation(actualAgentHost.listPiSessions);
+    const { createReviewMeta, writeReviewMeta } = await import('../electron/main/contract-review/review-store.js');
+    const { readContractSessionOwnerRecord, writeContractSessionOwnerRecord } = await import('../electron/main/contract-review/session-owner-meta.js');
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-dual-identity-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    const sessionsDir = join(piAgentDir, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    const USER_A = 'aaaaaaaaaaaaaaaa';
+    const USER_B = 'bbbbbbbbbbbbbbbb';
+    const stableId = 'stable-contract-1';
+    const headerId = 'header-rewritten-1';
+    const reviewId = 'rv_55555555-5555-4555-8555-555555555555';
+    const workspacePath = join(dataDir, 'ws-dual');
+    const sessionFile = join(sessionsDir, `2026-12-25T00-00-00-000Z_${stableId}.jsonl`);
+    await writeFile(sessionFile, [
+      JSON.stringify({ type: 'session', version: 3, id: headerId, timestamp: '2026-12-25T00:00:00.000Z', cwd: workspacePath }),
+      JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-25T00:00:01.000Z', message: { role: 'user', content: '合同审核' } }),
+      JSON.stringify({ type: 'custom', id: 'c1', parentId: 'm1', timestamp: '2026-12-25T00:00:02.000Z', customType: 'contract_owner', data: { sessionId: stableId, userKey: USER_A, scopeKey: USER_A, reviewId } }),
+    ].join('\n') + '\n', 'utf8');
+    await writeContractSessionOwnerRecord(dataDir, { sessionId: stableId, userKey: USER_A, scopeKey: USER_A });
+    const snapshot = {
+      schemaVersion: 1, reviewId, userKey: USER_A, source: 'builtin', configVersion: null,
+      config: { configVersion: 1 }, seedVersion: 'seed',
+      lawLibrary: { id: 'x', version: '1', checksum: 'a'.repeat(64) }, lawSnapshotSource: 'none',
+    } as any;
+    await writeReviewMeta(dataDir, USER_A, createReviewMeta({
+      reviewId, sessionId: stableId, userKey: USER_A, scopeKey: USER_A,
+      documentPath: 'C:/tmp/双身份合同.pdf', input: {}, snapshot, now: '2026-12-25T00:00:00.000Z',
+    }));
+    const rows = new Map<string, any>([[stableId, {
+      id: stableId, profileId: 'contract-review', model: null, piSessionFile: sessionFile,
+      workspacePath, titleLockedByUser: false, pinned: false, archived: false, sortOrder: null, createdAt: 1, updatedAt: 2,
+    }]]);
+    const chatSessions = {
+      get: (id: string) => rows.get(id) ?? null,
+      rawPiSessionFile: (id: string) => rows.get(id)?.piSessionFile ?? undefined,
+      list: () => [...rows.values()],
+      profileBindings: () => [...rows.values()].map((r) => ({ id: r.id, profileId: r.profileId })),
+      create: vi.fn(), update: vi.fn(), delete: (id: string) => { rows.delete(id); return true; },
+    };
+    const makeClient = () => ({ onEvent: () => () => {}, send: async () => ({ success: true }) });
+
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), chatSessions,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+    });
+    let handlers = await registeredHandlers();
+    const listed = await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true }) as Array<{ id: string; title?: string; legacy?: boolean }>;
+    expect(listed.map((row) => row.id)).toEqual([stableId]);
+    expect(listed[0]!.title).toBe('双身份合同');
+    expect(listed[0]!.legacy).toBeUndefined();
+    // 标题回填按稳定 sessionId 落到文件；owner 条目/记录也都用稳定 sessionId
+    expect(await readFile(sessionFile, 'utf8')).toContain('"name":"双身份合同"');
+    const openedStable = await handlers.get('sparkii:openChatSession')!(null, stableId) as { entries: any[] };
+    expect(openedStable.entries.some((entry) => entry.type === 'custom' && entry.customType === 'contract_owner' && entry.data?.sessionId === stableId)).toBe(true);
+    // 磁盘回退按 Pi header.id 打开：通过文件名后缀别名命中同一 owner 记录
+    const openedHeader = await handlers.get('sparkii:openChatSession')!(null, headerId) as { entries: any[] };
+    expect(openedHeader.entries.length).toBeGreaterThan(0);
+
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), chatSessions,
+      platform: { ticket: () => 'spk_b', contractUserKey: () => USER_B },
+    });
+    handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:listChatSessions')!(null, 'contract-review', { includeEmpty: true })).toEqual([]);
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, stableId))).rejects.toThrow('无权访问该会话');
+    await expect(Promise.resolve().then(() => handlers.get('sparkii:openChatSession')!(null, headerId))).rejects.toThrow('无权访问该会话');
+
+    await makeRuntime({
+      dataDir, piAgentDir, client: makeClient(), chatSessions,
+      platform: { ticket: () => 'spk_a', contractUserKey: () => USER_A },
+    });
+    handlers = await registeredHandlers();
+    await handlers.get('sparkii:deleteChatSession')!(null, stableId);
+    expect(await readContractSessionOwnerRecord(dataDir, stableId)).toBeNull();
+  });
+
   it('B2/B3: contract-review session creation writes owner immediately; login reopen visible, cross-account hidden/rejected incl. disk fallback', async () => {
     // 前面的用例把 listPiSessions mock 重置成了自身（递归）；这里显式恢复实际实现。
     const actualAgentHost = await vi.importActual<typeof import('@sparkii/agent-host')>('@sparkii/agent-host');

@@ -65,6 +65,7 @@ import {
   type ContractRunHandle,
 } from './run-registry.js';
 import {
+  LOCAL_REVIEW_SCOPE,
   createReviewMeta,
   isValidReviewId,
   listReviewIds,
@@ -74,12 +75,12 @@ import {
   readProgress,
   readResultPackage,
   readReviewMeta,
-  scanReviewOwners,
   updateReviewMeta,
   writeDecisionsFile,
   writeProgress,
   writeReviewMeta,
 } from './review-store.js';
+import { resolveContractSessionOwnerFromStores, type ContractSessionOwner } from './session-owner.js';
 import {
   advanceProgressPhase,
   createInitialProgress,
@@ -360,36 +361,26 @@ function validateStartInput(raw: unknown): { ok: true; value: ContractStartRevie
   return validateDraftInput(raw) as { ok: true; value: ContractStartReviewInput } | { ok: false; error: string };
 }
 
-interface OwnerScope {
-  scopeKey: string;
-  userKey: string;
-}
-
 async function resolveSessionOwner(
   ctx: ContractIpcContext,
   sessionId: string,
-): Promise<OwnerScope | null> {
+): Promise<ContractSessionOwner | null> {
   const dataDir = ctx.dataDir;
   const runtime = ctx.reviewRuntime;
   if (!dataDir || !runtime) return null;
-  const owners = await scanReviewOwners(dataDir).catch(() => new Map());
-  const fromMeta = owners.get(sessionId);
-  if (fromMeta) return { scopeKey: fromMeta.scopeKey, userKey: fromMeta.userKey };
-  if (runtime.readSessionCustomEntry) {
-    try {
-      const entry = await runtime.readSessionCustomEntry(sessionId, 'contract_owner');
-      if (entry && typeof entry === 'object') {
-        const scopeKey = typeof entry.scopeKey === 'string' && entry.scopeKey
-          ? entry.scopeKey
-          : typeof entry.userKey === 'string' && entry.userKey
-            ? entry.userKey
-            : null;
-        const userKey = typeof entry.userKey === 'string' ? entry.userKey : scopeKey ?? '';
-        if (scopeKey && userKey) return { scopeKey, userKey };
-      }
-    } catch { /* ignore */ }
-  }
-  return null;
+  return resolveContractSessionOwnerFromStores({
+    dataDir,
+    sessionId,
+    readPiOwner: () => runtime.readSessionCustomEntry
+      ? runtime.readSessionCustomEntry(sessionId, 'contract_owner')
+      : null,
+  });
+}
+
+/** owner 存在但 scope 不匹配 → 拒；无 owner 仅 local 范围放行（登录态 fail-closed）。 */
+function ownerScopeDenied(owner: ContractSessionOwner | null, scopeKey: string): boolean {
+  if (owner) return owner.scopeKey !== scopeKey;
+  return scopeKey !== LOCAL_REVIEW_SCOPE;
 }
 
 function requireW4Context(ctx: ContractIpcContext): { dataDir: string; runtime: ContractReviewRuntime; userKey: string; scopeKey: string } | null {
@@ -521,7 +512,7 @@ export function registerContractPreflightIpc(
       if (!session) throw new Error('会话不存在，请先创建会话');
       if (session.profileId !== 'contract-review') throw new Error('当前会话不属于合同审核智能体');
       const owner = await resolveSessionOwner(ctx, req.sessionId);
-      if (owner && owner.scopeKey !== scopeKey) throw new Error('无权访问该会话');
+      if (ownerScopeDenied(owner, scopeKey)) throw new Error('无权访问该会话');
       const access = await runtime.assertDocumentAccess(req.sessionId, req.documentPath);
       if (!access.ok) {
         const failureInfo = documentFailureFromAccess(access);
@@ -596,7 +587,7 @@ export function registerContractReviewFlowIpc(
       if (!session) return failure('SESSION_NOT_FOUND', '会话不存在，请先创建会话');
       if (session.profileId !== 'contract-review') return failure('FORBIDDEN', '当前会话不属于合同审核智能体');
       const owner = await resolveSessionOwner(ctx, sessionId);
-      if (owner && owner.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权访问该会话');
+      if (ownerScopeDenied(owner, scopeKey)) return failure('FORBIDDEN', '无权访问该会话');
 
       if (req.resume === true) {
         if (typeof req.reviewId !== 'string' || !isValidReviewId(req.reviewId)) {
@@ -742,7 +733,7 @@ export function registerContractReviewFlowIpc(
       if (meta.userKey !== userKey) return failure('FORBIDDEN', '无权访问该审核记录');
       if (meta.scopeKey && meta.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权访问该审核记录');
       const owner = await resolveSessionOwner(ctx, req.sessionId);
-      if (owner && owner.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权访问该审核记录');
+      if (ownerScopeDenied(owner, scopeKey)) return failure('FORBIDDEN', '无权访问该审核记录');
       // owner/meta 校验通过：为历史结果/文档预览恢复该 review 的文档授权（TTL 过期后仍可预览）。
       const reviewDocPath = (typeof meta.document?.path === 'string' && meta.document.path) || meta.documentPath;
       if (reviewDocPath) runtime.authorizeReviewDocument?.(meta.sessionId, reviewDocPath);
@@ -888,7 +879,7 @@ export function registerContractReviewFlowIpc(
       }
       if (meta.scopeKey && meta.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权修改该审核记录');
       const owner = await resolveSessionOwner(ctx, req.sessionId);
-      if (owner && owner.scopeKey !== scopeKey) return failure('FORBIDDEN', '无权修改该审核记录');
+      if (ownerScopeDenied(owner, scopeKey)) return failure('FORBIDDEN', '无权修改该审核记录');
       const resultRead = await readResultPackage(dataDir, userKey, req.reviewId);
       if (!resultRead.ok) {
         return failure(resultRead.code === 'MISSING' ? 'RESULT_MISSING' : 'RESULT_INVALID', resultRead.message);

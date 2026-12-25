@@ -36,6 +36,7 @@ import {
 import type { ContractReviewRuntime } from '../electron/main/contract-review/contract-ipc.js';
 import type { ContractReviewRunArgs } from '../shared/contract-review/runtime-types.js';
 import { ContractExportService, type ContractExportSessionLike, type ExportProposeInput } from '../electron/main/contract-review/export-service.js';
+import { writeContractSessionOwnerRecord } from '../electron/main/contract-review/session-owner-meta.js';
 import {
   findQuoteAnchor,
   makeFence,
@@ -139,6 +140,7 @@ async function setupIntegration(opts: SetupOpts = {}) {
   const workspace = join(base, 'workspace');
   await mkdir(dataDir, { recursive: true });
   await mkdir(join(workspace, 'input'), { recursive: true });
+  await writeContractSessionOwnerRecord(dataDir, { sessionId: SESSION_ID, userKey: USER_KEY, scopeKey: USER_KEY });
   const documentPath = join(workspace, 'input', '合同.txt');
   const text = opts.text ?? STRUCTURE_TEXT;
   await writeFile(documentPath, text, 'utf8');
