@@ -18,7 +18,7 @@ import {
 export const SERVICE = 'tender-radar';
 export type ConnectorConfig = { ok: true; configured: boolean; mode: 'mock' | 'live' | 'disabled'; source?: 'platform' | 'local'; managed?: boolean; superseded?: boolean; baseUrl?: string; timeoutMs?: number } | { ok: false; error: ConnectorError };
 export type ConnectorSaveInput = { mode: 'mock' | 'live'; baseUrl?: string; timeoutMs?: number; token?: string };
-export type ConnectorError = string | { code: string; status?: number; message: string; current?: unknown; opportunityCurrent?: unknown; accountCurrent?: unknown; contactCurrent?: unknown; allowedNextStages?: string[] };
+export type ConnectorError = string | { code: string; status?: number; requestId?: string; retryable?: boolean; retryAfterMs?: number; message: string; current?: unknown; opportunityCurrent?: unknown; accountCurrent?: unknown; contactCurrent?: unknown; allowedNextStages?: string[] };
 export type ConnectorResponse<T = unknown> = { ok: true; status: number; headers: Record<string, string>; data: T; requestId?: string } | { ok: false; status?: number; error: ConnectorError };
 export interface ConnectorEvent { subscriptionId: string; event: TenderRadarSseEvent<unknown> }
 /** Local declarations only: platform preload types are owned by another agent. */
@@ -112,7 +112,8 @@ interface ErrorCurrentFields {
   contactCurrent?: unknown;
   allowedNextStages?: string[];
 }
-function errorCode(error: string, status = 0, message?: string, detail: ErrorCurrentFields = {}): TenderRadarError {
+function errorCode(error: string, status = 0, message?: string, detail: ErrorCurrentFields = {}, requestId?: string): TenderRadarError {
+  const id = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined;
   const known: Record<string, ConstructorParameters<typeof TenderRadarError>[0]> = {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
     REVISION_CONFLICT: 'REVISION_CONFLICT', TENDER_ARCHIVED: 'TENDER_ARCHIVED', TENDER_DELETED: 'TENDER_DELETED',
@@ -131,30 +132,34 @@ function errorCode(error: string, status = 0, message?: string, detail: ErrorCur
     ...(detail.contactCurrent === undefined ? {} : { contactCurrent: detail.contactCurrent }),
     ...(detail.allowedNextStages === undefined ? {} : { allowedNextStages: detail.allowedNextStages }),
   };
+  const base = { status: status || undefined, ...(id ? { requestId: id } : {}), ...fields };
   const gate = GATE_COPY[error];
-  if (gate) return new TenderRadarError(gate.code, gate.copy, { status: status || undefined, ...fields });
-  const currentOption = fields;
+  if (gate) return new TenderRadarError(gate.code, gate.copy, base);
+  if (error === 'CONNECTOR_DENIED') {
+    // Main preserves the original preflight/config failure text now; surface it instead of "未知错误".
+    const supplied = typeof message === 'string' ? message.trim() : '';
+    const reason = supplied && !/^[A-Z][A-Z0-9_]+$/.test(supplied) ? supplied : 'external service request denied';
+    return new TenderRadarError('INTERNAL_ERROR', `连接器配置错误（${SERVICE}）：${reason}`, base);
+  }
   // P1/P2 new envelope codes keep code/message/status/current fields intact; never collapse to legacy CONFLICT.
   if (NEW_RADAR_CODES.has(error)) {
     const text = typeof message === 'string' ? message.trim() : '';
-    return new TenderRadarError(known[error]!, text && !/^[A-Z][A-Z0-9_]+$/.test(text) ? text : error, {
-      status: status || undefined, ...currentOption,
-    });
+    return new TenderRadarError(known[error]!, text && !/^[A-Z][A-Z0-9_]+$/.test(text) ? text : error, base);
   }
   // 403 只有一个枚举位：无雷达资格（requireRadarAccess）与无配置权（CanConfigure）
   // 在雷达信封里都是 FORBIDDEN，客户端分辨不出，文案只能是权限语义、不能写角色名。
-  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { status, ...currentOption });
+  if (status === 403) return new TenderRadarError('FORBIDDEN', 'CONNECTOR_FORBIDDEN', { ...base, status });
   if (known[error]) {
     const supplied = typeof message === 'string' ? message.trim() : '';
     const humanMessage = supplied && !/^[A-Z][A-Z0-9_]+$/.test(supplied);
-    return new TenderRadarError(known[error], humanMessage ? supplied : error, { status, ...currentOption });
+    return new TenderRadarError(known[error], humanMessage ? supplied : error, { ...base, status });
   }
-  if (status >= 400) return new TenderRadarError(statusCode(status), error, { status, ...currentOption });
+  if (status >= 400) return new TenderRadarError(statusCode(status), error, { ...base, status });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
   // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。
-  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, { status, ...currentOption });
+  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, base);
   // 连码都没有：未知，不是网络。文案走 describeFailure 的「未知错误 + 诊断 id」。
-  return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', { status, ...currentOption });
+  return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', base);
 }
 
 /** 主进程超时 / 主动 abort 后回乘的形状。两者都是 AbortError 家族，区分不了。 */
@@ -216,15 +221,17 @@ export class ConnectorTransport implements TenderRadarTransport {
       if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消');
       if (!response.ok) {
         const detail = typeof response.error === 'string'
-          ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined, opportunityCurrent: undefined, accountCurrent: undefined, contactCurrent: undefined, allowedNextStages: undefined }
+          ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, requestId: undefined, current: undefined, opportunityCurrent: undefined, accountCurrent: undefined, contactCurrent: undefined, allowedNextStages: undefined }
           : response.error;
+        const requestId = typeof detail.requestId === 'string' && detail.requestId.trim() ? detail.requestId.trim() : undefined;
+        const requestIdOption = requestId ? { requestId } : {};
         // 主进程已把两套信封各自解析成这两个内部码；这里只负责给用户可见文案，
         // 不再把平台 reason 或雷达 error.code 混回对方的枚举。
         if (detail.code === 'PLATFORM_ACCESS_DISABLED') {
-          throw new TenderRadarError('ACCESS_DISABLED', detail.message || '该部署未开放客户端接入', { status: detail.status ?? 403 });
+          throw new TenderRadarError('ACCESS_DISABLED', detail.message || '该部署未开放客户端接入', { status: detail.status ?? 403, ...requestIdOption });
         }
         if (detail.code === 'PLATFORM_SESSION_EXPIRED') {
-          throw new TenderRadarError('AUTHENTICATION_REQUIRED', detail.message || '平台登录已失效，请重新登录', { status: detail.status ?? 401 });
+          throw new TenderRadarError('AUTHENTICATION_REQUIRED', detail.message || '平台登录已失效，请重新登录', { status: detail.status ?? 401, ...requestIdOption });
         }
         throw errorCode(detail.code, detail.status ?? response.status, detail.message, {
           current: detail.current,
@@ -232,7 +239,7 @@ export class ConnectorTransport implements TenderRadarTransport {
           accountCurrent: detail.accountCurrent,
           contactCurrent: detail.contactCurrent,
           allowedNextStages: detail.allowedNextStages,
-        });
+        }, requestId);
       }
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };
     } catch (error) {
@@ -427,9 +434,16 @@ export interface FailureCopy {
 
 const TIMEOUT_WITH_SECONDS = /(\d+)\s*秒/;
 const diagnosticIdOf = (error: unknown): string => {
-  const requestId = error instanceof TenderRadarError ? error.requestId?.trim() : undefined;
+  const rawId = error instanceof TenderRadarError
+    ? error.requestId
+    : error !== null && typeof error === 'object' && 'requestId' in error
+      ? (error as { requestId?: unknown }).requestId
+      : undefined;
+  const requestId = typeof rawId === 'string' ? rawId.trim() : undefined;
   if (requestId) return requestId;
-  const seed = `${messageOf(error)}|${Date.now()}|${Math.random()}`;
+  // Local-only failures have no main requestId: keep the id deterministic (no Date.now/Math.random)
+  // so the same failure is always the same diagnostic id.
+  const seed = `${error instanceof Error ? error.name : typeof error}|${messageOf(error)}`;
   let hash = 0x811c9dc5;
   for (let index = 0; index < seed.length; index += 1) {
     hash ^= seed.charCodeAt(index);
@@ -485,6 +499,14 @@ export function describeFailure(error: unknown): FailureCopy {
   };
   // 取消不是错误：不写“失败”，也不给重试按钮。
   if (code === 'CANCELLED') return { message: CODE_COPY.CANCELLED, retryable: false, code, ...currentPart };
+  // CONNECTOR_DENIED (preflight/config failure): keep the concrete reason and main requestId, never "未知错误".
+  if (code === 'INTERNAL_ERROR' && error instanceof TenderRadarError && raw.startsWith('连接器配置错误（')) {
+    const diagnosticId = diagnosticIdOf(error);
+    return {
+      message: `${raw}（诊断 id：${diagnosticId}）。请把该 id 告诉管理员，在主进程日志或审计里按它查找 external_request_failed。`,
+      retryable: false, code, ...(diagnosticId ? { diagnosticId } : {}), ...currentPart,
+    };
+  }
   if (code === 'TIMEOUT' || /^(?:ABORTED|AbortError)$/i.test(raw) || /\bAbortError\b/.test(raw)) {
     const seconds = TIMEOUT_WITH_SECONDS.exec(raw)?.[1];
     const base = seconds ? `平台在 ${seconds} 秒内没有返回结果（超时）` : human ? raw : '请求超时：平台没有在规定时间内返回结果';

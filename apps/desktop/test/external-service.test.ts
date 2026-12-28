@@ -478,6 +478,115 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
       .toMatchObject({ ok: false, error: { code: 'ROLE_DENIED' } });
     expect(vi.mocked(fetchImpl).mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(['/v1/me']);
   });
+
+  it('routes tender-radar to the current platform origin even when the legacy file has an older cleartext platform host', async () => {
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+      return json({ items: [], page: { hasMore: false } });
+    }) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-legacy-old-platform-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const log = vi.fn();
+    const events: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (event: Record<string, unknown>) => { events.push(event); return event; }),
+    } as unknown as AuditStore;
+    const ticket = 'spk_platform';
+    const hub = new ExternalServiceHub({
+      dataDir, audit, safeStorage: fakeStorage(), fetchImpl, log,
+      platformTicket: () => ticket,
+      platformRoute: () => true,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => 'http://113.46.158.86',
+      platformLoginOrigin: () => 'http://113.46.158.86',
+    });
+    hub.register({ ...definition(), id: 'tender-radar' });
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'tender-radar.json'), JSON.stringify({
+      mode: 'disabled', superseded: true,
+      baseUrl: 'http://1.94.55.61', tokenOrigin: 'http://1.94.55.61',
+      tokenEncrypted: fakeStorage().encryptString('legacy-key').toString('base64'),
+    }));
+
+    // getConfig must not validate the old legacy cleartext origin in platform mode.
+    expect(hub.getConfig('tender-radar')).toMatchObject({
+      ok: true, configured: true, source: 'platform', managed: true, baseUrl: 'http://113.46.158.86',
+    });
+    const result = await hub.request('session:a', 'tender-radar', { method: 'GET', path: '/v1/opportunities' });
+    expect(result).toMatchObject({ ok: true });
+    expect(seen).toEqual([{ url: 'http://113.46.158.86/v1/opportunities', auth: 'Bearer spk_platform' }]);
+    const failures = log.mock.calls.filter(([, msg]) => msg === 'external_request_failed');
+    expect(failures).toEqual([]);
+    expect(log.mock.calls.some(([, msg, ctx]) => msg === 'external_request_failed' && (ctx as { errorCode?: string })?.errorCode === 'CONNECTOR_DENIED')).toBe(false);
+
+    await expect(hub.supersedeLegacy()).resolves.toBeUndefined();
+    await expect(hub.purgeLegacyCredentials()).resolves.toBeUndefined();
+    const stored = JSON.parse(readFileSync(join(dataDir, 'external-services', 'tender-radar.json'), 'utf8')) as Record<string, unknown>;
+    expect(stored).toMatchObject({ mode: 'disabled', superseded: true, baseUrl: 'http://1.94.55.61' });
+    expect(stored.tokenEncrypted).toBeUndefined();
+    expect(stored.purgedAt).toBeTruthy();
+  });
+
+  it('keeps legacy preflight failures diagnosable with method/path/origin/phase/error instead of only CONNECTOR_DENIED', async () => {
+    const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-preflight-failure-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const log = vi.fn();
+    const events: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (event: Record<string, unknown>) => { events.push(event); return event; }),
+    } as unknown as AuditStore;
+    const hub = new ExternalServiceHub({ dataDir, audit, safeStorage: fakeStorage(), fetchImpl, log });
+    hub.register({ ...definition(), id: 'tender-radar' });
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'tender-radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'http://1.94.55.61', tokenOrigin: 'http://1.94.55.61',
+      tokenEncrypted: fakeStorage().encryptString(TOKEN).toString('base64'),
+    }));
+
+    const result = await hub.request('session:a', 'tender-radar', { method: 'GET', path: '/v1/opportunities' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain('cleartext HTTP is allowed only for loopback/private development origins');
+    const requestId = result.error.requestId;
+    expect(requestId).toBeTruthy();
+
+    const failures = log.mock.calls.filter(([, msg]) => msg === 'external_request_failed');
+    expect(failures).toHaveLength(1);
+    const ctx = failures[0][2] as Record<string, unknown>;
+    expect(ctx).toMatchObject({
+      service: 'tender-radar', method: 'GET', path: '/v1/opportunities',
+      origin: 'http://1.94.55.61', phase: 'preflight', requestId,
+    });
+    expect(String(ctx.error)).toContain('cleartext HTTP is allowed only for loopback/private development origins');
+    expect(JSON.stringify(ctx)).not.toContain(TOKEN);
+    // No bare preflight failure without phase/path.
+    expect(log.mock.calls.some(([, msg, c]) => msg === 'external_request_failed'
+      && (c as { errorCode?: string })?.errorCode === 'CONNECTOR_DENIED'
+      && !(c as { phase?: string })?.phase && !(c as { path?: string })?.path)).toBe(false);
+    const denied = events.find((event) => event.action === 'connector.request.denied');
+    expect(String(denied?.payloadSummary)).toContain(`requestId=${requestId}`);
+    expect(String(denied?.payloadSummary)).toContain('phase=preflight');
+  });
+
+  it('still allows a loopback/private legacy cleartext baseUrl outside platform mode', async () => {
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const { hub } = fixture(fetchImpl);
+    expect(await hub.saveConfig('session:a', 'radar', {
+      mode: 'live', baseUrl: 'http://127.0.0.1:8000', token: TOKEN,
+    })).toMatchObject({ ok: true });
+    expect(await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/opportunities' })).toMatchObject({ ok: true });
+    expect(seen).toEqual(['http://127.0.0.1:8000/v1/opportunities']);
+  });
 });
 
 describe('P-TR3 request boundary, retries and cancellation', () => {

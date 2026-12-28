@@ -378,7 +378,30 @@ export class ExternalServiceHub {
     }
   }
 
-  private readConfig(service: ExternalServiceDefinition, allowCredentialMismatch = false): StoredConfig {
+  /**
+   * 平台托管/平台路由态下，旧 external-services/*.json 只作历史诊断读取：
+   * 不再校验旧 baseUrl 的明文规则，也不校验旧 credential 的 origin 绑定。
+   * 非平台（纯本地/旧连接）路径保持原有校验语义不变。
+   */
+  private platformConfigBypass(): boolean {
+    if (this.options.platformManaged?.() === true) return true;
+    if (this.options.platformRoute?.() === true) return true;
+    if (this.options.platformBaseUrl?.() && this.options.platformLoginOrigin?.()) return true;
+    const ticket = this.options.platformTicket?.();
+    if (ticket && typeof (ticket as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(ticket).catch(() => undefined);
+      return false;
+    }
+    return Boolean(ticket);
+  }
+
+  private async platformActive(): Promise<boolean> {
+    if (this.platformConfigBypass()) return true;
+    const platform = await this.options.platformTicket?.() ?? null;
+    return platform !== null && (this.options.platformRoute?.() ?? true);
+  }
+
+  private readConfig(service: ExternalServiceDefinition, allowCredentialMismatch = false, skipLegacyOriginValidation = false): StoredConfig {
     const file = this.configFile(service.id);
     if (!existsSync(file)) return { mode: service.defaultMode };
     mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
@@ -389,11 +412,11 @@ export class ExternalServiceHub {
     try { parsed = JSON.parse(readFileSync(file, 'utf8')) as StoredConfig; }
     catch { throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' }); }
     if (!parsed || !['mock', 'live', 'disabled'].includes(parsed.mode)) throw Object.assign(new Error('service config is corrupt'), { code: 'CONFIG_CORRUPT' });
-    if (parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl, this.plaintextPlatformOrigin());
+    if (!skipLegacyOriginValidation && parsed.baseUrl !== undefined) validateBaseUrl(parsed.baseUrl, this.plaintextPlatformOrigin());
     if (parsed.timeoutMs !== undefined && (!Number.isInteger(parsed.timeoutMs) || parsed.timeoutMs < 1000 || parsed.timeoutMs > 120_000)) throw new Error('invalid service timeout');
     if (parsed.tokenEncrypted !== undefined && (typeof parsed.tokenEncrypted !== 'string' || parsed.tokenEncrypted.length > 1024 * 1024)) throw new Error('invalid encrypted credential');
     if (parsed.tokenOrigin !== undefined && (typeof parsed.tokenOrigin !== 'string' || parsed.tokenOrigin.length > 2048)) throw new Error('invalid credential origin');
-    if (!allowCredentialMismatch) this.assertCredentialOrigin(parsed);
+    if (!skipLegacyOriginValidation && !allowCredentialMismatch) this.assertCredentialOrigin(parsed);
     return parsed;
   }
 
@@ -512,7 +535,7 @@ export class ExternalServiceHub {
 
   async identity(owner: string, serviceId: string): Promise<ExternalServiceIdentity> {
     const service = this.service(serviceId);
-    const config = this.readConfig(service);
+    const config = this.readConfig(service, false, await this.platformActive());
     const authenticated = await this.effectiveToken(service, config);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT);
@@ -534,7 +557,7 @@ export class ExternalServiceHub {
 
   getConfig(serviceId: string): ConnectorPublicConfig {
     const service = this.service(serviceId);
-    const config = this.readConfig(service);
+    const config = this.readConfig(service, false, this.platformConfigBypass());
     const hasToken = Boolean(config.tokenEncrypted);
     const managed = this.options.platformManaged?.() === true;
     // B2：不再把 `disabled` 翻译成 `mock`——那个谎言让「旧连接已停用」在界面上
@@ -558,18 +581,20 @@ export class ExternalServiceHub {
 
   /** 旧连接 superseded 事务第 ② 步：改 disabled + superseded，保留地址与凭据供诊断。 */
   async supersedeLegacy(): Promise<void> {
+    const skipLegacyOriginValidation = await this.platformActive();
     for (const service of this.services.values()) {
       if (!existsSync(this.configFile(service.id))) continue;
-      const config = this.readConfig(service, true);
+      const config = this.readConfig(service, true, skipLegacyOriginValidation);
       this.writeConfig(service, { ...config, mode: 'disabled', superseded: true });
     }
   }
 
   /** 30 天清理：删掉旧凭据（票 / 兑换凭据），保留 baseUrl 与 supersededAt。 */
   async purgeLegacyCredentials(): Promise<void> {
+    const skipLegacyOriginValidation = await this.platformActive();
     for (const service of this.services.values()) {
       if (!existsSync(this.configFile(service.id))) continue;
-      const config = this.readConfig(service, true);
+      const config = this.readConfig(service, true, skipLegacyOriginValidation);
       const {
         tokenEncrypted: _token, tokenOrigin: _tokenOrigin,
         ...rest
@@ -654,6 +679,31 @@ export class ExternalServiceHub {
     }
   }
 
+  /** Failure logging only: derive an origin hint from the stored config without trusting it for transport. */
+  private configOriginHint(serviceId: string): string | undefined {
+    try {
+      const file = this.configFile(serviceId);
+      if (!existsSync(file)) return undefined;
+      const stat = lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size > 1024 * 1024) return undefined;
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { baseUrl?: unknown };
+      return typeof parsed.baseUrl === 'string' ? originOf(parsed.baseUrl) : undefined;
+    } catch { return undefined; }
+  }
+
+  /** Failure logs/returned errors must never carry tokens/keys. */
+  private safeErrorText(text: string, secrets: string[] = []): string {
+    let output = text.slice(0, 2000);
+    for (const secret of secrets) {
+      if (secret && secret.length >= 4) output = output.split(secret).join('[redacted]');
+    }
+    return output
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+      .replace(/sk-spk-[A-Za-z0-9_-]+/g, '[redacted]')
+      .replace(/spk_[A-Za-z0-9_-]+/g, '[redacted]')
+      .replace(/((?:token|api[_-]?key|secret|password)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]');
+  }
+
   private notePlaintextOrigin(origin: string): void {
     if (this.plaintextOriginsLogged.has(origin)) return;
     this.plaintextOriginsLogged.add(origin);
@@ -693,7 +743,7 @@ export class ExternalServiceHub {
     return bytes;
   }
 
-  private async http(serviceId: string, config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined): Promise<HttpResult> {
+  private async http(serviceId: string, config: StoredConfig, request: ConnectorRequest, signal: AbortSignal, token: string | undefined, onBeforeFetch?: () => void): Promise<HttpResult> {
     const headers: Record<string, string> = { ...request.headers, accept: request.headers?.accept ?? 'application/json' };
     if (this.options.clientVersion) headers['x-client-version'] = this.options.clientVersion;
     headers['x-request-id'] = randomUUID();
@@ -708,7 +758,9 @@ export class ExternalServiceHub {
     const body = request.json !== undefined
       ? JSON.stringify(request.json)
       : multipart?.body ?? (request.bytes ? Uint8Array.from(request.bytes).buffer : undefined);
-    const response = await this.fetchImpl(this.url(config, request), {
+    const url = this.url(config, request);
+    onBeforeFetch?.();
+    const response = await this.fetchImpl(url, {
       method: request.method,
       headers,
       body,
@@ -734,6 +786,7 @@ export class ExternalServiceHub {
     this.options.log?.(response.status >= 400 ? 'warn' : 'info',
       response.status >= 400 ? 'external_request_failed' : 'external_request', {
         service: serviceId, method: request.method, path: request.path, origin,
+        ...(response.status >= 400 ? { phase: 'transport' } : {}),
         status: response.status, requestId,
         ...(routeMissing ? { nonJson: 'text/plain' } : {}),
         ...(errorCode ? { errorCode } : {}),
@@ -741,12 +794,13 @@ export class ExternalServiceHub {
     return { status: response.status, headers: safeHeaders, data };
   }
 
-  private async once(service: ExternalServiceDefinition, config: StoredConfig, request: ConnectorRequest, controller: AbortController, token: string | undefined): Promise<HttpResult> {
+  private async once(service: ExternalServiceDefinition, config: StoredConfig, request: ConnectorRequest, controller: AbortController, token: string | undefined, onBeforeFetch?: () => void): Promise<HttpResult> {
     if (config.mode === 'mock') {
+      onBeforeFetch?.();
       const result = await service.mockTransport({ ...request, signal: controller.signal });
       return { ...result, headers: Object.fromEntries(Object.entries(result.headers ?? {}).filter(([key]) => !SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase()))) };
     }
-    return this.http(service.id, config, request, controller.signal, token);
+    return this.http(service.id, config, request, controller.signal, token, onBeforeFetch);
   }
 
   /** Main-process coordinator sync GET: forced transport maxRetries=0 (coordinator owns retries). */
@@ -803,14 +857,18 @@ export class ExternalServiceHub {
     const requestId = randomUUID();
     let operationId = '';
     let failureOrigin: string | undefined;
+    let failureToken: string | undefined;
+    let phase: 'preflight' | 'transport' = 'preflight';
     let registeredController: AbortController | undefined;
     try {
       const service = this.service(serviceId);
       let request = validateRequest(raw);
-      let config = this.readConfig(service);
+      const platformBypass = await this.platformActive();
+      let config = this.readConfig(service, false, platformBypass);
       // 先拆谓词让平台分支可达（B1）：平台票在时旧闸门不再早退。
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
+      failureToken = authenticated.token;
       failureOrigin = originOf(config.baseUrl);
       // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败；仅非平台时硬失败。
       if (config.mode === 'disabled' && !authenticated.platform) throw new ConnectorServiceError('NOT_CONFIGURED', 'legacy connection is superseded');
@@ -889,7 +947,7 @@ export class ExternalServiceHub {
         for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
           if (controller.signal.aborted) throw abortError();
           try {
-            result = await this.once(service, config, request, controller, token);
+            result = await this.once(service, config, request, controller, token, () => { phase = 'transport'; });
             // `/v1` 未匹配路径是**纯文本 404**（4xx 但不是信封）：按路由不存在处理，
             // 不要当成 JSON 信封或权限错误；requestId 仍取服务端回写值。
             if (result.status === 404 && typeof result.data === 'string') {
@@ -990,7 +1048,11 @@ export class ExternalServiceHub {
             : undefined;
           await delay(wait ?? Math.min(250 * 2 ** attempt, 2000), controller.signal);
         }
-        if (!result) throw lastError instanceof ConnectorServiceError ? lastError : new ConnectorServiceError('CONNECTOR_IO', 'external service request failed');
+        if (!result) {
+          if (lastError instanceof ConnectorServiceError) throw lastError;
+          const detail = lastError instanceof Error ? lastError.message : typeof lastError === 'string' ? lastError : '';
+          throw new ConnectorServiceError('CONNECTOR_IO', this.safeErrorText(detail || 'external service request failed', failureToken ? [failureToken] : []));
+        }
         if (result.status >= 400) return lastError as ConnectorRequestResult;
         const publicRequestId = header(result.headers, 'x-request-id')?.slice(0, 200) || requestId;
         if (!servedFrom304 && request.method === 'GET' && listCacheKey && result.status >= 200 && result.status < 300 && radarAccountCurrent()) {
@@ -1016,13 +1078,37 @@ export class ExternalServiceHub {
         if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       }
     } catch (e) {
-      const err = e instanceof ConnectorServiceError ? e : new ConnectorServiceError((e as Error & { code?: string }).code ?? 'CONNECTOR_DENIED', 'external service request denied');
-      // 失败可定位：枚举码/origin + 同一个 requestId；不落票或正文。
+      const rawCode = e !== null && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'string'
+        ? (e as { code: string }).code
+        : undefined;
+      const originalMessage = e instanceof Error
+        ? e.message
+        : typeof e === 'string' ? e : '';
+      const err = e instanceof ConnectorServiceError
+        ? e
+        : new ConnectorServiceError(rawCode || 'CONNECTOR_DENIED', originalMessage || 'external service request denied');
+      const safeMessage = this.safeErrorText(err.message, failureToken ? [failureToken] : []);
+      const logOrigin = failureOrigin
+        ?? originOf(this.options.platformBaseUrl?.() ?? undefined)
+        ?? this.configOriginHint(String(serviceId));
+      const method = raw !== null && typeof raw === 'object' && typeof raw.method === 'string' ? raw.method : undefined;
+      const path = raw !== null && typeof raw === 'object' && typeof raw.path === 'string' ? raw.path : undefined;
+      // 失败可定位：枚举码/origin/method/path/phase/原始错误文本 + 同一个 requestId；不落票或正文。
       this.options.log?.('warn', 'external_request_failed', {
-        service: serviceId, origin: failureOrigin, requestId, errorCode: err.code,
+        service: serviceId,
+        method,
+        path,
+        origin: logOrigin,
+        phase,
+        requestId,
+        errorCode: err.code,
+        error: safeMessage,
       });
-      await this.audit(owner, 'request.denied', String(serviceId), err.code === 'ABORTED' ? 'failed' : 'denied', { requestId }).catch(() => undefined);
-      return requestError(err.code, err.message, { requestId, retryable: err.code === 'CONNECTOR_IO' });
+      await this.audit(owner, 'request.denied', String(serviceId), err.code === 'ABORTED' ? 'failed' : 'denied', {
+        requestId,
+        ...(phase === 'preflight' ? { phase: 'preflight' } : {}),
+      }).catch(() => undefined);
+      return requestError(err.code, safeMessage, { requestId, retryable: err.code === 'CONNECTOR_IO' });
     } finally {
       if (registeredController && this.operations.get(operationId)?.controller === registeredController) this.operations.delete(operationId);
     }
@@ -1043,7 +1129,7 @@ export class ExternalServiceHub {
       const service = this.service(serviceId);
       const request = validateRequest(raw);
       if (request.method !== 'GET') throw new Error('SSE subscriptions must use GET');
-      let config = this.readConfig(service);
+      let config = this.readConfig(service, false, await this.platformActive());
       const authenticated = await this.effectiveToken(service, config);
       config = authenticated.config;
       // 平台态下 supersede 写的 `disabled` 是「平台接管」，不是失败。
