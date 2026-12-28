@@ -530,6 +530,117 @@ describe('platform ticket and verified roles (no 12h exchange)', () => {
     expect(stored.purgedAt).toBeTruthy();
   });
 
+  it('does not bypass legacy validation when platform is managed but route is false and ticket is null', async () => {
+    const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-managed-no-ticket-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const log = vi.fn();
+    const events: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (event: Record<string, unknown>) => { events.push(event); return event; }),
+    } as unknown as AuditStore;
+    const hub = new ExternalServiceHub({
+      dataDir, audit, safeStorage: fakeStorage(), fetchImpl, log,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => 'http://113.46.158.86',
+      platformLoginOrigin: () => 'http://113.46.158.86',
+      platformTicket: () => null,
+      platformRoute: () => false,
+    });
+    hub.register({ ...definition(), id: 'tender-radar' });
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'tender-radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'http://1.94.55.61', tokenOrigin: 'http://1.94.55.61',
+      tokenEncrypted: fakeStorage().encryptString('legacy-key').toString('base64'),
+    }));
+
+    expect(() => hub.getConfig('tender-radar')).toThrow(/cleartext HTTP is allowed only for loopback\/private development origins/);
+    const result = await hub.request('session:a', 'tender-radar', { method: 'GET', path: '/v1/opportunities' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain('cleartext HTTP is allowed only for loopback/private development origins');
+    const failures = log.mock.calls.filter(([, msg]) => msg === 'external_request_failed');
+    expect(failures).toHaveLength(1);
+    expect(failures[0][2]).toMatchObject({
+      service: 'tender-radar', method: 'GET', path: '/v1/opportunities',
+      origin: 'http://1.94.55.61', phase: 'preflight', requestId: result.error.requestId,
+    });
+    expect(String((failures[0][2] as { error?: unknown }).error))
+      .toContain('cleartext HTTP is allowed only for loopback/private development origins');
+    const denied = events.find((event) => event.action === 'connector.request.denied');
+    expect(String(denied?.payloadSummary)).toContain('phase=preflight');
+  });
+
+  it('does not treat a Promise platform ticket as an active sync platform route for getConfig', () => {
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-async-ticket-getconfig-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const hub = new ExternalServiceHub({
+      dataDir,
+      audit: { append: vi.fn(async (event: unknown) => event) } as unknown as AuditStore,
+      safeStorage: fakeStorage(),
+      fetchImpl: vi.fn(async () => json({ ok: true })) as unknown as typeof fetch,
+      platformManaged: () => true,
+      platformBaseUrl: () => 'http://113.46.158.86',
+      platformLoginOrigin: () => 'http://113.46.158.86',
+      platformRoute: () => true,
+      platformTicket: async () => 'spk_platform',
+    });
+    hub.register({ ...definition(), id: 'tender-radar' });
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'tender-radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'http://1.94.55.61', tokenOrigin: 'http://1.94.55.61',
+    }));
+    expect(() => hub.getConfig('tender-radar')).toThrow(/cleartext HTTP is allowed only for loopback\/private development origins/);
+  });
+
+  it('refuses to send the platform ticket to the legacy host when platformBaseUrl is missing', async () => {
+    const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
+    const base = mkdtempSync(join(tmpdir(), 'sparkii-missing-platform-base-'));
+    bases.push(base);
+    const dataDir = join(base, 'data');
+    const log = vi.fn();
+    const events: Array<Record<string, unknown>> = [];
+    const audit = {
+      append: vi.fn(async (event: Record<string, unknown>) => { events.push(event); return event; }),
+    } as unknown as AuditStore;
+    const hub = new ExternalServiceHub({
+      dataDir, audit, safeStorage: fakeStorage(), fetchImpl, log,
+      platformTicket: () => 'spk_platform_ticket',
+      platformRoute: () => true,
+      platformManaged: () => true,
+      legacyBlocked: () => true,
+      platformBaseUrl: () => null,
+      platformLoginOrigin: () => 'http://113.46.158.86',
+    });
+    hub.register({ ...definition(), id: 'tender-radar' });
+    mkdirSync(join(dataDir, 'external-services'), { recursive: true });
+    writeFileSync(join(dataDir, 'external-services', 'tender-radar.json'), JSON.stringify({
+      mode: 'live', baseUrl: 'https://old.example', tokenOrigin: 'https://old.example',
+      tokenEncrypted: fakeStorage().encryptString('legacy-key').toString('base64'),
+    }));
+
+    const result = await hub.request('session:a', 'tender-radar', { method: 'GET', path: '/v1/opportunities' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain('platform base URL is missing');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('spk_platform_ticket');
+    const failures = log.mock.calls.filter(([, msg]) => msg === 'external_request_failed');
+    expect(failures).toHaveLength(1);
+    expect(failures[0][2]).toMatchObject({
+      service: 'tender-radar', method: 'GET', path: '/v1/opportunities',
+      origin: 'https://old.example', phase: 'preflight', requestId: result.error.requestId,
+    });
+    expect(String((failures[0][2] as { error?: unknown }).error)).toContain('platform base URL is missing');
+    const denied = events.find((event) => event.action === 'connector.request.denied');
+    expect(String(denied?.payloadSummary)).toContain(`requestId=${result.error.requestId}`);
+    expect(String(denied?.payloadSummary)).toContain('phase=preflight');
+  });
+
   it('keeps legacy preflight failures diagnosable with method/path/origin/phase/error instead of only CONNECTOR_DENIED', async () => {
     const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
     const base = mkdtempSync(join(tmpdir(), 'sparkii-preflight-failure-'));

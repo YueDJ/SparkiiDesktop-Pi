@@ -144,6 +144,23 @@ describe('tender-radar preflight diagnostics are traceable from UI to main logs/
     expect(copy.message).not.toContain('未知错误');
   });
 
+  it('preserves the main message for an unmapped error code and keeps its requestId', async () => {
+    const transport = new ConnectorTransport({
+      connectorRequest: async () => ({
+        ok: false,
+        error: { code: 'CONFIG_CORRUPT', message: 'service config is corrupt', requestId: 'req-corrupt-1' },
+      }),
+    });
+    const failure = await caught(transport.request({ method: 'GET', path: '/v1/opportunities' }));
+    expect(failure).toBeInstanceOf(TenderRadarError);
+    const radar = failure as TenderRadarError;
+    expect(radar.message).toBe('service config is corrupt');
+    expect(radar.requestId).toBe('req-corrupt-1');
+    const copy = describeFailure(radar);
+    expect(copy.diagnosticId).toBe('req-corrupt-1');
+    expect(copy.message).toContain('诊断 id：req-corrupt-1');
+  });
+
   it('keeps the local fallback diagnostic id deterministic instead of Date.now()+Math.random()', () => {
     const error = new Error('local renderer failure');
     const first = describeFailure(error);

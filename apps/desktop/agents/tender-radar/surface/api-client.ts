@@ -157,7 +157,10 @@ function errorCode(error: string, status = 0, message?: string, detail: ErrorCur
   if (status >= 400) return new TenderRadarError(statusCode(status), error, { ...base, status });
   // 有码但不认识：对方回了信封，只是码表还没跟上 ⇒ 不能冒充传输失败
   // （TRANSPORT_ERROR 的文案是「连不上平台」，会把真实原因盖成查网线）。
-  if (typeof error === 'string' && error.trim()) return new TenderRadarError('INTERNAL_ERROR', error, base);
+  if (typeof error === 'string' && error.trim()) {
+    const supplied = typeof message === 'string' ? message.trim() : '';
+    return new TenderRadarError('INTERNAL_ERROR', supplied || error, base);
+  }
   // 连码都没有：未知，不是网络。文案走 describeFailure 的「未知错误 + 诊断 id」。
   return new TenderRadarError('INTERNAL_ERROR', 'unknown error code', base);
 }

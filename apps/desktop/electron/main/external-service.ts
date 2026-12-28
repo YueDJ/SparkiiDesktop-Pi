@@ -379,26 +379,25 @@ export class ExternalServiceHub {
   }
 
   /**
-   * 平台托管/平台路由态下，旧 external-services/*.json 只作历史诊断读取：
-   * 不再校验旧 baseUrl 的明文规则，也不校验旧 credential 的 origin 绑定。
-   * 非平台（纯本地/旧连接）路径保持原有校验语义不变。
+   * 真正的平台路由态：platformRoute() !== false 且平台票为真且平台下发地址为真。
+   * 仅 platformManaged（managedSince 可能在登出/票过期后保留）或只剩登录 origin
+   * 都不足以放行旧 external-services/*.json 的校验。
    */
+  private platformRouteReady(ticket: unknown): boolean {
+    return this.options.platformRoute?.() !== false
+      && Boolean(ticket)
+      && Boolean(this.options.platformBaseUrl?.());
+  }
+
   private platformConfigBypass(): boolean {
-    if (this.options.platformManaged?.() === true) return true;
-    if (this.options.platformRoute?.() === true) return true;
-    if (this.options.platformBaseUrl?.() && this.options.platformLoginOrigin?.()) return true;
     const ticket = this.options.platformTicket?.();
-    if (ticket && typeof (ticket as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(ticket).catch(() => undefined);
-      return false;
-    }
-    return Boolean(ticket);
+    if (ticket && typeof (ticket as PromiseLike<unknown>).then === 'function') return false;
+    return this.platformRouteReady(ticket);
   }
 
   private async platformActive(): Promise<boolean> {
-    if (this.platformConfigBypass()) return true;
-    const platform = await this.options.platformTicket?.() ?? null;
-    return platform !== null && (this.options.platformRoute?.() ?? true);
+    const ticket = await this.options.platformTicket?.() ?? null;
+    return this.platformRouteReady(ticket);
   }
 
   private readConfig(service: ExternalServiceDefinition, allowCredentialMismatch = false, skipLegacyOriginValidation = false): StoredConfig {
@@ -495,11 +494,14 @@ export class ExternalServiceHub {
     // ① 平台路由优先（B1）：有票就带平台票。原先旧闸门在平台分支之上，
     //    而「有票」恰好也满足旧闸门，于是平台分支永远不可达、雷达带着空 token 出去。
     const platform = await this.options.platformTicket?.() ?? null;
-    if (platform !== null && (this.options.platformRoute?.() ?? true)) {
+    if (platform && (this.options.platformRoute?.() ?? true)) {
       // P1：平台态下地址一律取平台下发的同源 origin。旧文件里的 host 是旧连接，
       // 不能因为它存在就优先（否则「本机恰好已经改对」的机器绿灯、其它机器复发）。
-      const baseUrl = this.options.platformBaseUrl?.() ?? config.baseUrl ?? undefined;
-      return { config: baseUrl ? { ...config, baseUrl, mode: 'live' } : config, token: platform, platform: true };
+      const baseUrl = this.options.platformBaseUrl?.();
+      if (typeof baseUrl !== 'string' || !baseUrl) {
+        throw new ConnectorServiceError('INVALID_CONFIG', 'platform base URL is missing; refusing to send platform ticket to legacy origin');
+      }
+      return { config: { ...config, baseUrl, mode: 'live' }, token: platform, platform: true };
     }
     // ② 旧连接闸门：disabled，或平台托管 / 已 superseded 时旧 Key 取不出来。
     if (config.mode === 'disabled' || await this.options.legacyBlocked?.()) return { config, token: undefined };
@@ -1089,8 +1091,8 @@ export class ExternalServiceHub {
         : new ConnectorServiceError(rawCode || 'CONNECTOR_DENIED', originalMessage || 'external service request denied');
       const safeMessage = this.safeErrorText(err.message, failureToken ? [failureToken] : []);
       const logOrigin = failureOrigin
-        ?? originOf(this.options.platformBaseUrl?.() ?? undefined)
-        ?? this.configOriginHint(String(serviceId));
+        ?? this.configOriginHint(String(serviceId))
+        ?? originOf(this.options.platformBaseUrl?.() ?? undefined);
       const method = raw !== null && typeof raw === 'object' && typeof raw.method === 'string' ? raw.method : undefined;
       const path = raw !== null && typeof raw === 'object' && typeof raw.path === 'string' ? raw.path : undefined;
       // 失败可定位：枚举码/origin/method/path/phase/原始错误文本 + 同一个 requestId；不落票或正文。
