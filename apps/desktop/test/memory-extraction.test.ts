@@ -79,6 +79,9 @@ describe('memory extraction', () => {
 
   it('JSON 协议 fail closed：畸形/越界/非法 op 整批抛错', () => {
     expect(() => parseExtraction(VALID)).not.toThrow();
+    expect(() => parseExtraction(`${VALID}[DONE]`)).not.toThrow();
+    expect(() => parseExtraction(`${VALID}[DONE][DONE]\n`)).not.toThrow();
+    expect(parseExtraction(`${VALID}[DONE]`).sessionSummary).toBe('用户明确了汇报格式偏好');
     expect(() => parseExtraction('{not json')).toThrow();
     expect(() => parseExtraction(JSON.stringify({ sessionSummary: 'x', topics: [], ops: [{ op: 'ADD', text: '' }] }))).toThrow();
     expect(() => parseExtraction(JSON.stringify({ sessionSummary: 'x', topics: [], ops: Array(6).fill({ op: 'NOOP' }) }))).toThrow();
@@ -96,6 +99,17 @@ describe('memory extraction', () => {
     { sessionSummary: '摘要', topics: [], ops: [{ op: 'SUPERSEDE', targetId: 'mem_x', replacementText: {}, reason: {} }] },
   ])('拒绝被强制字符串化的提取字段：%j', (payload) => {
     expect(() => parseExtraction(JSON.stringify(payload))).toThrow();
+  });
+
+  it('端到端：尾部 [DONE] 哨兵后的 JSON 仍可提炼且摘要不含哨兵', async () => {
+    const s = scheduler(async () => `${VALID}[DONE][DONE]`);
+    const result = await s.flush('sess-done-sentinel');
+    expect(result.opsApplied).toBe(1);
+    expect(result.summary).toBe('用户明确了汇报格式偏好');
+    expect(JSON.stringify(service.store.listEpisodes())).not.toContain('[DONE]');
+    const pending = service.list().pending;
+    expect(pending).toHaveLength(1);
+    expect(pending[0].text).not.toContain('[DONE]');
   });
 
   it('端到端：对话增量 → pending（含来源 excerpt）→ 批准 → 下一条会话注入', async () => {

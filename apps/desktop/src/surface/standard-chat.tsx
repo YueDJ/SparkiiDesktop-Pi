@@ -569,7 +569,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     setVisionWarning(hasImage && selectedModel && supportsImages[selectedModelId] === false
       ? '当前模型不支持图片输入，发送后图片将被忽略，建议切换为支持视觉的模型。'
       : null);
-    setModelNotice(modelRequirementNotice(modelCompatibility[selectedModelId]));
+    setModelNotice(modelRequirementNotice(modelCompatibility[selectedModelId], { platformManaged: provider === 'sparkii-gateway' }));
 
     if (isBusy && sessionId) {
       // 第 5 参（promptOptions）只在确实有时才出现，保持历史调用形状不变。
@@ -713,7 +713,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const onModelChange = (next: string | null) => {
     setModel(next);
     setVisionWarning(null);
-    setModelNotice(modelRequirementNotice(modelCompatibility[modelIdOf(next)]));
+    setModelNotice(modelRequirementNotice(modelCompatibility[modelIdOf(next)], { platformManaged: provider === 'sparkii-gateway' }));
     if (sessionId) void api.setChatModel(sessionId, next);
     refreshThinkingLevels(next);
   };

@@ -1,3 +1,5 @@
+import { stripTrailingDoneSentinels } from '../../../shared/trailing-sentinel.js';
+
 export interface ExtractedOp {
   op: 'ADD' | 'UPDATE' | 'SUPERSEDE' | 'NOOP';
   scope?: string;
@@ -29,7 +31,7 @@ function optionalString(value: unknown): string {
 export function parseExtraction(raw: string): ParsedExtraction {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(stripTrailingDoneSentinels(raw));
   } catch {
     throw new Error('提炼输出不是合法 JSON');
   }

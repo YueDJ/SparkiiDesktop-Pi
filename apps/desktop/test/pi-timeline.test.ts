@@ -39,6 +39,27 @@ describe('normalizeSessionEntries', () => {
 
 });
 
+describe('trailing [DONE] defense in timeline normalization', () => {
+  it('strips trailing sentinels from assistant messages but preserves body mentions and code blocks', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: '你好[DONE][DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: '请解释 [DONE] 标记' }] } },
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: '```ts\nconst x = "[DONE]";\n```' }] } },
+    ]);
+    expect(entries[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '你好' });
+    expect(entries[1]).toMatchObject({ kind: 'message', role: 'assistant', text: '请解释 [DONE] 标记' });
+    expect(entries[2]).toMatchObject({ kind: 'message', role: 'assistant', text: '```ts\nconst x = "[DONE]";\n```' });
+  });
+
+  it('strips trailing sentinels from live assistant events', () => {
+    let entries = applyChatEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    entries = applyChatEvent(entries, { type: 'message_update', message: assistant('你好[DONE]') });
+    expect(entries.at(-1)).toMatchObject({ kind: 'message', role: 'assistant', text: '你好' });
+    entries = applyChatEvent(entries, { type: 'message_end', message: assistant('你好[DONE][DONE]') });
+    expect(entries.at(-1)).toMatchObject({ kind: 'message', role: 'assistant', text: '你好', streaming: false });
+  });
+});
+
 describe('normalizeHistoricalSessionEntries', () => {
   it('adds Pi start, end, and settled lifecycle cards around persisted entries', () => {
     const entries = normalizeHistoricalSessionEntries([

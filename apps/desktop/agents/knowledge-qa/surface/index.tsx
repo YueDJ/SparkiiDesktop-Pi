@@ -8,6 +8,7 @@ import {
   RAG_REFUSE_TEXT,
 } from '../../../src/surface/knowledge-citations.js';
 import { decideTitle, firstAssistantText, firstUserText, placeholderOf } from '../../general/surface/title.js';
+import { stripTrailingDoneSentinels } from '../../../shared/trailing-sentinel.js';
 import type { KnowledgeSelection } from '../../../electron/preload/api-types.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 
@@ -77,7 +78,7 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
 
     void (async () => {
       const result = await api.completeText?.(sessionId, decision.prompt);
-      const next = String(result?.text ?? '').trim().slice(0, 20);
+      const next = stripTrailingDoneSentinels(String(result?.text ?? '')).trim().slice(0, 20);
       if (!result?.ok || !next) return;
       await api.setChatTitle?.(sessionId, next, 'agent');
     })();

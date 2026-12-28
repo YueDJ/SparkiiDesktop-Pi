@@ -1,3 +1,5 @@
+import { stripTrailingDoneSentinels } from '../../../shared/trailing-sentinel.js';
+
 type TitleEntry = {
   kind: string;
   role?: string;
@@ -23,7 +25,8 @@ export function firstUserText(entries: readonly TitleEntry[]): string | undefine
 }
 
 export function firstAssistantText(entries: readonly TitleEntry[]): string | undefined {
-  return firstMessageText(entries, 'assistant');
+  const text = firstMessageText(entries, 'assistant');
+  return text === undefined ? undefined : stripTrailingDoneSentinels(text);
 }
 
 export function shortTitlePrompt(userText: string, assistantText: string): string {
@@ -31,7 +34,7 @@ export function shortTitlePrompt(userText: string, assistantText: string): strin
     '请根据下面的对话写一个不超过20字的会话标题。',
     '只输出标题，不要解释，不要引号。',
     `用户：${userText}`,
-    `助手：${assistantText}`,
+    `助手：${stripTrailingDoneSentinels(assistantText)}`,
   ].join('\n');
 }
 

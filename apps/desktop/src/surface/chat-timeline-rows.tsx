@@ -25,6 +25,7 @@ import {
 } from '@sparkii/ui';
 import type { CustomSessionEntry } from './contract.js';
 import { parseUserContextMessage } from './context-message.js';
+import { stripTrailingDoneSentinels } from '../../shared/trailing-sentinel.js';
 
 export type AssistantChatEntry = {
   kind: 'message';
@@ -50,10 +51,11 @@ export const AssistantRow = memo(function AssistantRow({
   following: CustomSessionEntry[];
   renderAssistantMessage?(args: { entry: AssistantChatEntry; following: CustomSessionEntry[] }): ReactNode;
 }) {
-  if (renderAssistantMessage) return <>{renderAssistantMessage({ entry, following })}</>;
+  const text = stripTrailingDoneSentinels(entry.text);
+  if (renderAssistantMessage) return <>{renderAssistantMessage({ entry: { ...entry, text }, following })}</>;
   return (
-    <ChatMessage role="assistant" text={entry.text} thinking={entry.thinking} streaming={entry.streaming}>
-      <MemoMarkdown text={entry.text} />
+    <ChatMessage role="assistant" text={text} thinking={entry.thinking} streaming={entry.streaming}>
+      <MemoMarkdown text={text} />
     </ChatMessage>
   );
 });

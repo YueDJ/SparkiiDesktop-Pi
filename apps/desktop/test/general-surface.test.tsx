@@ -189,6 +189,43 @@ describe('GeneralAgentSurface titles', () => {
     expect(api.setChatTitle).toHaveBeenCalledWith('g1', '你好', 'agent');
   });
 
+  it('strips trailing [DONE] from the title prompt, completed title and rendered assistant text', async () => {
+    const api = makeApi({
+      completeText: vi.fn().mockResolvedValue({ ok: true, text: '采购合同[DONE]' }),
+    });
+    const longUser = '帮我看看这份合同的违约责任条款怎么改';
+    renderGeneral({
+      api,
+      title: placeholderOf(longUser),
+      entries: [
+        { kind: 'message', id: 'u1', role: 'user', text: longUser, streaming: false },
+        { kind: 'message', id: 'a1', role: 'assistant', text: '建议修改[DONE][DONE]', streaming: false },
+      ],
+    });
+    await waitFor(() => expect(api.completeText).toHaveBeenCalled());
+    const prompt = api.completeText.mock.calls[0][1];
+    expect(prompt).toContain('建议修改');
+    expect(prompt).not.toContain('[DONE]');
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('g1', '采购合同', 'agent'));
+    expect(document.body.textContent).not.toContain('[DONE]');
+  });
+
+  it('keeps normal [DONE] mentions in body text in the title prompt and UI', async () => {
+    const api = makeApi();
+    const longUser = '请解释 [DONE] 标记';
+    renderGeneral({
+      api,
+      title: placeholderOf(longUser),
+      entries: [
+        { kind: 'message', id: 'u1', role: 'user', text: longUser, streaming: false },
+        { kind: 'message', id: 'a1', role: 'assistant', text: '请解释 [DONE] 标记', streaming: false },
+      ],
+    });
+    await waitFor(() => expect(api.completeText).toHaveBeenCalled());
+    expect(api.completeText.mock.calls[0][1]).toContain('请解释 [DONE] 标记');
+    expect(document.body.textContent).toContain('请解释 [DONE] 标记');
+  });
+
   it('does not project legacy approval_required onto the tool card', async () => {
     const api = makeApi();
     renderGeneral({

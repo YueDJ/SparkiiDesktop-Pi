@@ -69,6 +69,20 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+const DONE_SENTINEL = '[DONE]';
+
+/** Strip only trailing platform [DONE] sentinels; body mentions/code blocks stay intact. */
+function stripTrailingDoneSentinels(input: string): string {
+  if (!input) return input;
+  let out = input;
+  for (;;) {
+    const trimmedEnd = out.replace(/\s+$/, '');
+    if (!trimmedEnd.endsWith(DONE_SENTINEL)) break;
+    out = trimmedEnd.slice(0, -DONE_SENTINEL.length).replace(/\s+$/, '');
+  }
+  return out;
+}
+
 function contentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -248,7 +262,8 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
     const message = asRecord(record.message);
     const role = String(message.role ?? '');
     const content = message.content;
-    const text = typeof message.text === 'string' ? message.text : contentText(content);
+    const rawText = typeof message.text === 'string' ? message.text : contentText(content);
+    const text = role === 'assistant' ? stripTrailingDoneSentinels(rawText) : rawText;
     const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(content);
     if (role === 'user') {
       pushMessage(out, 'user', text);
@@ -358,7 +373,8 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
   for (const message of messages) {
     const record = asRecord(message);
     const role = record.role === 'user' ? 'user' : record.role === 'assistant' ? 'assistant' : null;
-    const text = typeof record.text === 'string' ? record.text : contentText(record.content);
+    const rawText = typeof record.text === 'string' ? record.text : contentText(record.content);
+    const text = role === 'assistant' ? stripTrailingDoneSentinels(rawText) : rawText;
     const thinking = typeof record.thinking === 'string' ? record.thinking : contentThinking(record.content);
     if (role && (text || thinking)) {
       out.push({ kind: 'message', id: `m${n++}`, role, text, thinking, streaming: false });
@@ -387,7 +403,8 @@ function messageText(message: Record<string, unknown>): { text: string; thinking
 }
 
 /** 末条已是相同文本的同角色气泡则跳过，其余追加（`appendMessage` 不发 `entry_appended`，两条路都要能画）。 */
-function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', text: string, thinking?: string): ChatEntry[] {
+function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', rawText: string, thinking?: string): ChatEntry[] {
+  const text = role === 'assistant' ? stripTrailingDoneSentinels(rawText) : rawText;
   if (!text && !thinking) return entries;
   const last = entries[entries.length - 1];
   if (last?.kind === 'message' && last.role === role && last.text === text) return entries;
@@ -395,7 +412,8 @@ function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', t
 }
 
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
-  const { text, thinking } = messageText(message);
+  const { text: rawText, thinking } = messageText(message);
+  const text = stripTrailingDoneSentinels(rawText);
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
     if (!streaming && !text && !thinking) return entries;
@@ -432,7 +450,8 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
     if (role !== 'assistant') return entries;
     // 全文换槽。`delta` 是 Pi 内部「这一 tick 新字」，不当合成规则用。
     if (type === 'message_start' && streamingSlotIndex(entries) < 0) {
-      const { text, thinking } = messageText(message);
+      const { text: rawText, thinking } = messageText(message);
+      const text = stripTrailingDoneSentinels(rawText);
       return [...entries, { kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming: true }];
     }
     return replaceStreamingSlot(entries, message, type !== 'message_end');

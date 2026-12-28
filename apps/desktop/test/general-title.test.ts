@@ -62,6 +62,11 @@ describe('first message extractors', () => {
   it('ignores still-streaming assistant text', () => {
     expect(firstAssistantText([assistant('半句', { streaming: true })])).toBeUndefined();
   });
+
+  it('strips trailing [DONE] sentinels but keeps body mentions', () => {
+    expect(firstAssistantText([assistant('你好[DONE][DONE]')])).toBe('你好');
+    expect(firstAssistantText([assistant('请解释 [DONE] 标记')])).toBe('请解释 [DONE] 标记');
+  });
 });
 
 describe('decideTitle', () => {
@@ -125,5 +130,13 @@ describe('shortTitlePrompt', () => {
     expect(prompt).toContain('助手句');
     expect(prompt).toMatch(/20/);
     expect(prompt).toContain('只输出标题');
+  });
+
+  it('strips trailing [DONE] from the assistant side without deleting normal mentions', () => {
+    const prompt = shortTitlePrompt('用户句', '助手回答[DONE][DONE]');
+    expect(prompt).toContain('助手回答');
+    expect(prompt).not.toContain('[DONE]');
+    const mention = shortTitlePrompt('用户句', '请解释 [DONE] 标记');
+    expect(mention).toContain('请解释 [DONE] 标记');
   });
 });

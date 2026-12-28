@@ -8,6 +8,7 @@
  *  - SSE 透传，不缓存；进行中的流不被打断。
  */
 
+import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 
@@ -91,12 +92,24 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
 
   async function sendUpstream(
     credential: GatewayProxyCredential,
-    payload: Record<string, unknown>,
+    pathname: string,
+    payload: Record<string, unknown> | undefined,
     headers: Record<string, string | string[] | undefined>,
     signal?: AbortSignal,
   ): Promise<Response> {
     const base = credential.baseUrl.replace(/\/+$/, '');
     const accept = headerValue(headers, 'accept') ?? 'application/json';
+    if (pathname.endsWith('/models')) {
+      return fetchImpl(`${base}/models`, {
+        method: 'GET',
+        headers: {
+          accept,
+          authorization: `Bearer ${credential.bearer}`,
+        },
+        signal,
+        redirect: 'manual',
+      });
+    }
     return fetchImpl(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -104,7 +117,7 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
         accept,
         authorization: `Bearer ${credential.bearer}`,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload ?? {}),
       signal,
       redirect: 'manual',
     });
@@ -127,46 +140,106 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
     };
   }
 
+  function wrapStreamForLog(
+    body: ReadableStream<Uint8Array>,
+    meta: Record<string, unknown>,
+  ): ReadableStream<Uint8Array> {
+    const reader = body.getReader();
+    let ended = false;
+    const logEnd = () => {
+      if (ended) return;
+      ended = true;
+      deps.log?.('info', 'platform_gateway_request', {
+        ...meta,
+        streamEnded: true,
+        phase: 'stream_end',
+      });
+    };
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            logEnd();
+            controller.close();
+            return;
+          }
+          if (value) controller.enqueue(value);
+        } catch (error) {
+          logEnd();
+          controller.error(error);
+        }
+      },
+      async cancel(reason) {
+        logEnd();
+        try { await reader.cancel(reason); } catch { /* ignore */ }
+      },
+    });
+  }
+
   async function handleRequest(req: ProxyRequest): Promise<ProxyResponse> {
     const method = req.method.toUpperCase();
-    if (method !== 'POST') return jsonError(405, 'method_not_allowed', 'method not allowed', 'invalid_request_error');
     let pathname = '';
     try { pathname = new URL(req.url, 'http://127.0.0.1').pathname; } catch { pathname = ''; }
-    if (!pathname.endsWith('/chat/completions')) {
-      return jsonError(404, 'not_found', 'not found', 'invalid_request_error');
+    const incomingRequestId = headerValue(req.headers, 'x-request-id')?.trim() || randomUUID();
+    let retried = false;
+    const finish = (response: ProxyResponse): ProxyResponse => {
+      const requestId = response.headers['x-request-id']?.trim() || incomingRequestId;
+      const meta = { method, path: pathname, status: response.status, requestId, retried };
+      deps.log?.('info', 'platform_gateway_request', meta);
+      if (typeof response.body !== 'string' && response.body) {
+        return { ...response, body: wrapStreamForLog(response.body, meta) };
+      }
+      return response;
+    };
+
+    const isCompletions = pathname.endsWith('/chat/completions');
+    const isModels = pathname.endsWith('/models');
+    if (!isCompletions && !isModels) {
+      return finish(jsonError(404, 'not_found', 'not found', 'invalid_request_error'));
+    }
+    if (isCompletions && method !== 'POST') {
+      return finish(jsonError(405, 'method_not_allowed', 'method not allowed', 'invalid_request_error'));
+    }
+    if (isModels && method !== 'GET') {
+      return finish(jsonError(405, 'method_not_allowed', 'method not allowed', 'invalid_request_error'));
     }
     const auth = headerValue(req.headers, 'authorization') ?? '';
     const expectedToken = typeof deps.authToken === 'function' ? deps.authToken() : deps.authToken;
     if (!expectedToken || auth !== `Bearer ${expectedToken}`) {
-      return jsonError(401, 'invalid_api_key', 'invalid local proxy token', 'authentication_error');
+      return finish(jsonError(401, 'invalid_api_key', 'invalid local proxy token', 'authentication_error'));
     }
-    const bodyText = typeof req.body === 'string' ? req.body : Buffer.from(req.body).toString('utf8');
-    let parsed: unknown;
-    try { parsed = JSON.parse(bodyText); } catch {
-      return jsonError(400, 'invalid_request', 'request body must be JSON');
+
+    let payload: Record<string, unknown> | undefined;
+    if (isCompletions) {
+      const bodyText = typeof req.body === 'string' ? req.body : Buffer.from(req.body).toString('utf8');
+      let parsed: unknown;
+      try { parsed = JSON.parse(bodyText); } catch {
+        return finish(jsonError(400, 'invalid_request', 'request body must be JSON'));
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return finish(jsonError(400, 'invalid_request', 'request body must be an object'));
+      }
+      // 契约：A 态桌面请求省略 model，由平台按用途路由/用户绑定/租户默认解析。
+      const { model: _omitModel, ...rest } = parsed as Record<string, unknown>;
+      payload = rest;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return jsonError(400, 'invalid_request', 'request body must be an object');
-    }
-    // 契约：A 态桌面请求省略 model，由平台按用途路由/用户绑定/租户默认解析。
-    const { model: _omitModel, ...payload } = parsed as Record<string, unknown>;
 
     let cred = await deps.credential();
     if (!cred) {
-      return jsonError(503, 'platform_unavailable', 'platform model route is unavailable', 'server_error');
+      return finish(jsonError(503, 'platform_unavailable', 'platform model route is unavailable', 'server_error'));
     }
 
     let upstream: Response;
     try {
-      upstream = await sendUpstream(cred, payload, req.headers, req.signal);
+      upstream = await sendUpstream(cred, pathname, payload, req.headers, req.signal);
     } catch {
-      if (req.signal?.aborted) return jsonError(499, 'request_aborted', 'request aborted', 'server_error');
-      return jsonError(502, 'upstream_error', 'gateway transport failed', 'server_error');
+      if (req.signal?.aborted) return finish(jsonError(499, 'request_aborted', 'request aborted', 'server_error'));
+      return finish(jsonError(502, 'upstream_error', 'gateway transport failed', 'server_error'));
     }
 
-    let retried = false;
     for (;;) {
-      if (upstream.status >= 200 && upstream.status < 300) return finalize(upstream);
+      if (upstream.status >= 200 && upstream.status < 300) return finish(await finalize(upstream));
       const text = await upstream.text().catch(() => '');
       const body = text || JSON.stringify({ error: { message: 'gateway request failed', type: 'server_error' } });
       const { code } = parseGatewayError(body);
@@ -176,28 +249,28 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
         const nextCred = await deps.onInvalidApiKey();
         if (nextCred) {
           try {
-            upstream = await sendUpstream(nextCred, payload, req.headers, req.signal);
+            upstream = await sendUpstream(nextCred, pathname, payload, req.headers, req.signal);
             continue;
           } catch {
-            return jsonError(502, 'upstream_error', 'gateway transport failed', 'server_error');
+            return finish(jsonError(502, 'upstream_error', 'gateway transport failed', 'server_error'));
           }
         }
-        return { status: upstream.status, headers: copyResponseHeaders(upstream), body };
+        return finish({ status: upstream.status, headers: copyResponseHeaders(upstream), body });
       }
 
       if (upstream.status === 401 && (code === 'session_revoked' || code === 'session_expired')) {
         await deps.onSessionInvalid(code);
-        return { status: upstream.status, headers: copyResponseHeaders(upstream), body };
+        return finish({ status: upstream.status, headers: copyResponseHeaders(upstream), body });
       }
 
       if (upstream.status === 503 && code === 'model_not_configured') {
         deps.onModelNotConfigured();
-        return { status: upstream.status, headers: copyResponseHeaders(upstream), body };
+        return finish({ status: upstream.status, headers: copyResponseHeaders(upstream), body });
       }
 
       // 其它网关错误（403 client_access_disabled / 503 license_inactive / 400 version / 429 / 402 / 502 等）
       // 一律如实返回，不判 D、不切本地。
-      return { status: upstream.status, headers: copyResponseHeaders(upstream), body };
+      return finish({ status: upstream.status, headers: copyResponseHeaders(upstream), body });
     }
   }
 

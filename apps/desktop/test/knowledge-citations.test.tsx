@@ -588,6 +588,37 @@ describe('knowledge-qa surface', () => {
     expect(actions.openSession).toHaveBeenCalledWith('k-left');
   });
 
+  it('strips trailing [DONE] from the knowledge-qa title prompt and completed title', async () => {
+    const api = makeApi({
+      completeText: vi.fn().mockResolvedValue({ ok: true, text: '知识标题[DONE]' }),
+    });
+    const userText = '帮我查一下高温津贴发放标准怎么规定';
+    const placeholder = userText.slice(0, 20);
+    render(
+      <KnowledgeQaSurface
+        agent={{ id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat', knowledge: { enabled: true, picker: 'session', backend: 'sparkiirag' } }}
+        sessionId="k1"
+        mode="live"
+        session={{
+          entries: [
+            { kind: 'message', id: 'u1', role: 'user', text: userText, streaming: false },
+            { kind: 'message', id: 'a1', role: 'assistant', text: '按日计发[DONE][DONE]', streaming: false },
+          ],
+          streaming: false,
+          meta: {},
+        }}
+        title={placeholder}
+        actions={actions}
+        api={api as any}
+      />,
+    );
+    await waitFor(() => expect(api.completeText).toHaveBeenCalled());
+    const prompt = api.completeText.mock.calls[0][1];
+    expect(prompt).toContain('按日计发');
+    expect(prompt).not.toContain('[DONE]');
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('k1', '知识标题', 'agent'));
+  });
+
   it('publishes a placeholder title from the first user message', async () => {
     const api = makeApi();
     render(
