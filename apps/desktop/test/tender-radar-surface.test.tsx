@@ -94,6 +94,7 @@ function mockWindow() {
     openAttachmentFile: vi.fn(async () => ({ ok: true as const, path: 'C:/tmp/x' })),
     listPendingApprovals: vi.fn(async () => []),
     decideApproval: vi.fn(async () => ({ ok: true as const, status: 'approved' as const })),
+    platformStatus: vi.fn(async () => null as null | { state?: string; managed?: boolean; source?: string }),
   };
   (window as unknown as { sparkii: unknown }).sparkii = sparkii;
   return sparkii;
@@ -1414,5 +1415,33 @@ describe('Tender Radar surface', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(calls.filter((entry) => entry.includes('/v1/tenders')).length).toBe(beforeOpen);
     }
+  });
+});
+
+describe('Tender Radar unconfigured copy in platform-managed vs local state', () => {
+  beforeEach(() => {
+    installMemoryStorage();
+  });
+  const renderUnconfigured = async (
+    platformStatus: { state?: string; managed?: boolean; source?: string } | null,
+    config: Record<string, unknown>,
+  ) => {
+    const sparkii = mockWindow();
+    sparkii.connectorGetConfig.mockResolvedValue({ ok: true as const, configured: false, mode: 'disabled' as const, ...config } as never);
+    sparkii.platformStatus.mockResolvedValue(platformStatus);
+    const { store } = memoryStore();
+    renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii)} personalStore={store} />);
+    return screen.findByTestId('radar-error-card');
+  };
+  it('platform-managed (logged out) never sends the user to the hidden 知识与数据 settings page', async () => {
+    const card = await renderUnconfigured({ state: 'loggedOut', managed: true, source: 'platform' }, { managed: false, source: 'local' });
+    expect(card.textContent).toContain('管理员');
+    expect(card.textContent).not.toContain('知识与数据');
+    await waitFor(() => expect(document.body.textContent ?? '').not.toContain('知识与数据'));
+    expect(document.body.textContent).toContain('管理员在平台侧');
+  });
+  it('local (non-managed) unconfigured state keeps the original 设置 → 知识与数据 entry', async () => {
+    const card = await renderUnconfigured({ state: 'loggedOut', managed: false, source: 'local' }, { managed: false, source: 'local' });
+    expect(card.textContent).toContain('设置 → 知识与数据');
   });
 });

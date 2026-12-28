@@ -226,6 +226,38 @@ describe('workspace CRUD passthrough', () => {
     expect(h.auditEvents.some((event) => event.action === 'action.ask')).toBe(false);
   });
 
+  it('allows ls/grep/find on the workspace root without approval while mutations stay hard-denied', async () => {
+    for (const toolName of ['ls', 'grep', 'find']) {
+      const result = await h.router.route({ requestId: `r-${toolName}`, toolName, args: { path: 'C:/ws' } }, 's1');
+      expect(result, toolName).toMatchObject({
+        status: 'executed',
+        decision: { decision: 'allow', ruleId: 'workspace.read' },
+      });
+      expect(h.execute.mock.calls.at(-1)?.[0], toolName).toMatchObject({
+        capability: 'fs.read',
+        resources: [expect.objectContaining({ value: 'C:/ws', scope: 'workspace' })],
+      });
+      expect(h.execute.mock.calls.at(-1)?.[0].resources[0].hardDenyReason, toolName).toBeUndefined();
+    }
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    h.execute.mockClear();
+    h.requestApproval.mockClear();
+    for (const request of [
+      write({ path: 'C:/ws', content: 'x' }, 'write'),
+      write({ path: 'C:/ws', content: 'x' }, 'delete'),
+      { requestId: 'r-move', toolName: 'move', args: { from: 'C:/ws/a.txt', to: 'C:/ws' } },
+    ]) {
+      const result = await h.router.route(request, 's1');
+      expect(result).toMatchObject({
+        status: 'denied',
+        decision: { decision: 'deny', ruleId: 'platform.critical-target' },
+      });
+      expect(result.error?.message).toContain('灾难或保留范围');
+    }
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
   it('hard-denies critical workspace root targets before approval or execution', async () => {
     const result = await h.router.route(write({ path: 'C:/ws', content: 'x' }, 'delete'), 's1');
     expect(result).toMatchObject({

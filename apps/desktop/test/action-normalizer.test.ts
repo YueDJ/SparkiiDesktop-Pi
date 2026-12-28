@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  evaluatePolicy,
   hashPayload,
   type TaskGrant,
   type WorkspacePathProbe,
@@ -673,6 +674,107 @@ describe('P0b action normalizer descriptors and memory privacy', () => {
     expect(a.noopReason).toBe('memory-forget-empty');
     expect(a.approvalClass).toBe('auto');
     expect(a.risk).toBe('read');
+  });
+
+  it('allows read-only tools to list/search/read the workspace root itself (trusted default read domain)', async () => {
+    for (const toolName of ['ls', 'grep', 'find', 'read']) {
+      const action = await normalizer().normalize(write({ path: 'C:/ws' }, toolName), grant);
+      expect(action.resources[0], toolName).toMatchObject({
+        kind: 'path',
+        value: 'C:/ws',
+        scope: 'workspace',
+      });
+      expect(action.resources[0].hardDenyReason, toolName).toBeUndefined();
+      expect(action.resources[0].scope, toolName).not.toBe('critical');
+      expect(action.risk, toolName).toBe('read');
+      expect(evaluatePolicy({
+        action,
+        grant,
+        profilePolicy: { requireApproval: [], timeoutMs: 300_000 },
+        platformReady: true,
+        now: 1_000,
+      }), toolName).toMatchObject({ decision: 'allow', ruleId: 'workspace.read' });
+    }
+    const dot = await normalizer().normalize(write({ path: '.' }, 'ls'), grant);
+    expect(key(dot.resources[0].value)).toBe('c:/ws');
+    expect(dot.resources[0]).toMatchObject({ scope: 'workspace' });
+    expect(dot.resources[0].hardDenyReason).toBeUndefined();
+  });
+
+  it('keeps workspace root mutations hard-denied and shell rm/target rules unchanged', async () => {
+    for (const toolName of ['write', 'edit', 'delete']) {
+      const action = await normalizer().normalize(write({ path: 'C:/ws', content: 'x' }, toolName), grant);
+      expect(action.resources[0], toolName).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+      expect(evaluatePolicy({
+        action,
+        grant,
+        profilePolicy: { requireApproval: [], timeoutMs: 300_000 },
+        platformReady: true,
+        now: 1_000,
+      }), toolName).toMatchObject({
+        decision: 'deny',
+        ruleId: 'platform.critical-target',
+        reason: '目标属于不可覆盖的灾难或保留范围',
+      });
+    }
+    const move = await normalizer().normalize({
+      requestId: 'r-move-root',
+      toolName: 'move',
+      args: { from: 'C:/ws/a.txt', to: 'C:/ws' },
+    }, grant);
+    expect(move.resources[1]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+
+    // bash rm 指向工作区根仍必须人工高危确认（不会因放行 ls 变成免审），系统根灾难命令仍硬拒。
+    const rmWorkspace = await normalizer().normalize({
+      requestId: 'r-rm-ws',
+      toolName: 'bash',
+      args: { command: 'rm -rf C:/ws' },
+    }, grant);
+    expect(rmWorkspace.approvalClass).toBe('human_required');
+    expect(rmWorkspace.risk).toBe('high-risk');
+    expect(rmWorkspace.shellSafety?.tier).toBe('high-risk');
+    expect(rmWorkspace.shellSafety?.tier).not.toBe('allow');
+    const rmRoot = await normalizer().normalize({
+      requestId: 'r-rm-root',
+      toolName: 'bash',
+      args: { command: 'rm -rf /' },
+    }, grant);
+    expect(rmRoot.hardDenyRule).toBe('platform.catastrophic-target');
+  });
+
+  it('keeps read-only ls on parent/outside/protected paths under the original policy', async () => {
+    const nestedGrant: TaskGrant = {
+      ...grant,
+      workspaceRoot: 'D:/projects/app/ws',
+      workspaceIdentity: 'object:d:/projects/app/ws',
+      scratchRoot: 'D:/data/tasks/t1/scratch',
+    };
+    const workspace = await normalizer().normalize(write({ path: 'D:/projects/app/ws' }, 'ls'), nestedGrant);
+    expect(workspace.resources[0]).toMatchObject({ scope: 'workspace' });
+    expect(workspace.resources[0].hardDenyReason).toBeUndefined();
+
+    const parent = await normalizer().normalize(write({ path: 'D:/projects/app' }, 'ls'), nestedGrant);
+    expect(parent.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+
+    const driveRoot = await normalizer().normalize(write({ path: 'D:/' }, 'ls'), nestedGrant);
+    expect(driveRoot.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+
+    const protectedRoot = await normalizer().normalize(write({ path: 'C:/Users/me' }, 'ls'), grant);
+    expect(protectedRoot.resources[0]).toMatchObject({ scope: 'critical', hardDenyReason: 'root' });
+
+    const outside = await normalizer().normalize(write({ path: 'C:/outside/notes' }, 'ls'), grant);
+    expect(outside.resources[0]).toMatchObject({ scope: 'external' });
+    expect(outside.resources[0].hardDenyReason).toBeUndefined();
+    expect(evaluatePolicy({
+      action: outside,
+      grant,
+      profilePolicy: { requireApproval: [], timeoutMs: 300_000 },
+      platformReady: true,
+      now: 1_000,
+    })).toMatchObject({ decision: 'allow', ruleId: 'workspace.read-outside' });
+
+    const windows = await normalizer().normalize(write({ path: 'C:/Windows/win.ini' }, 'ls'), grant);
+    expect(windows.resources[0]).toMatchObject({ scope: 'high-risk', highRiskReason: 'system' });
   });
 
   it('authorizeTarget classifies paths and buildOldFileSummaryLines returns credential-safe metadata', async () => {
