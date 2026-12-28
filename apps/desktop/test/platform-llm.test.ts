@@ -10,6 +10,7 @@ import {
   type PlatformLlmSecretStore,
 } from '../electron/main/platform-llm.js';
 import { createGatewayProxyHandler } from '../electron/main/platform-gateway-proxy.js';
+import { resolveModelTarget } from '../electron/main/workflow.js';
 import type { PlatformLlmView, PlatformStatusView } from '../electron/preload/api-types.js';
 
 const LLM_DATA = {
@@ -165,6 +166,7 @@ function makeHarness(opts: {
   gateway?: (input: string, init: RequestInit) => Response | Promise<Response>;
   llmData?: Record<string, unknown>;
   secrets?: MemorySecrets;
+  log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 } = {}) {
   const fakePlatform = makePlatform(opts.platformStatus, opts.initialTicket);
   const secrets = opts.secrets ?? new MemorySecrets();
@@ -179,6 +181,7 @@ function makeHarness(opts: {
     scheduler,
     ...(opts.onSecret ? { onSecret: opts.onSecret } : {}),
     onChange: (view) => views.push(view),
+    ...(opts.log ? { log: opts.log } : {}),
     requestTimeoutMs: 100,
     pingTimeoutMs: 50,
   });
@@ -312,6 +315,16 @@ describe('platform llm state machine A/B/C/D', () => {
     expect(h.calls.authFailures).toEqual([]);
     expect(h.getTicket()).toBe('spk_test_ticket');
     expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
+    // BLOCK-1: 108 清空 config 后 unavailable 不得静默回落本地
+    expect(h.controller.blocksLocalFallback()).toBe(true);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    const local = { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' };
+    expect(resolveModelTarget(local, 'chat', h.controller.activeModelTarget(), h.controller.blocksLocalFallback())).toBeNull();
+    expect((await h.controller.useLocalModel()).ok).toBe(true);
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.controller.blocksLocalFallback()).toBe(false);
+    expect(resolveModelTarget(local, 'chat', h.controller.activeModelTarget(), h.controller.blocksLocalFallback()))
+      .toEqual({ provider: 'deepseek', modelId: 'deepseek-flash' });
   });
 
   it('/client/llm 103 decrypt_failed clears platform key and reports business error', async () => {
@@ -327,6 +340,18 @@ describe('platform llm state machine A/B/C/D', () => {
     expect(view.error?.message).toContain('重新登录或联系管理员');
     expect(await secrets.get(PLATFORM_LLM_KEY)).toBeNull();
     expect(h.getTicket()).toBe('spk_test_ticket');
+    // BLOCK-1: 103 清空 config 后 unavailable 不得静默回落本地
+    expect(h.controller.blocksLocalFallback()).toBe(true);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    expect(resolveModelTarget(
+      { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+      'chat',
+      h.controller.activeModelTarget(),
+      h.controller.blocksLocalFallback(),
+    )).toBeNull();
+    expect((await h.controller.useLocalModel()).ok).toBe(true);
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.controller.blocksLocalFallback()).toBe(false);
   });
 
   it('token_source missing -> session; no key is stored', async () => {
@@ -558,6 +583,159 @@ describe('gateway proxy and 401 reload-once semantics', () => {
       fetchImpl,
     });
   }
+
+  it('GET /models forwards to platform /models with Bearer and applies the same auth/error handling; non-platform paths stay 404', async () => {
+    const seen: Array<{ url: string; method: string; auth: string }> = [];
+    const handler = createGatewayProxyHandler({
+      authToken: 'local-token',
+      credential: async () => ({ baseUrl: 'https://platform.example/api/v1/llm/v1', bearer: 'sk-spk-models-secret' }),
+      onInvalidApiKey: async () => null,
+      onSessionInvalid: async () => {},
+      onModelNotConfigured: () => {},
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push({
+          url: String(input),
+          method: init?.method ?? 'GET',
+          auth: String((init?.headers as Record<string, string>)?.authorization ?? ''),
+        });
+        return json({ object: 'list', data: [{ id: 'm-platform', object: 'model' }] }, 200, { 'x-request-id': 'models-req-1' });
+      }) as typeof fetch,
+    });
+    const res = await handler({
+      method: 'GET',
+      url: '/api/v1/llm/v1/models',
+      headers: { authorization: 'Bearer local-token', accept: 'application/json' },
+      body: '',
+    });
+    expect(res.status).toBe(200);
+    const modelsBody = typeof res.body === 'string' ? res.body : await new Response(res.body as ReadableStream).text();
+    expect(JSON.parse(modelsBody).data[0].id).toBe('m-platform');
+    expect(seen).toEqual([{ url: 'https://platform.example/api/v1/llm/v1/models', method: 'GET', auth: 'Bearer sk-spk-models-secret' }]);
+    const notFound = await handler({
+      method: 'GET',
+      url: '/api/v1/llm/v1/other',
+      headers: { authorization: 'Bearer local-token' },
+      body: '',
+    });
+    expect(notFound.status).toBe(404);
+    const suffixOnly = await handler({
+      method: 'GET',
+      url: '/api/v1/llm/v1/foo/models',
+      headers: { authorization: 'Bearer local-token' },
+      body: '',
+    });
+    expect(suffixOnly.status).toBe(404);
+    const unauthorized = await handler({
+      method: 'GET',
+      url: '/api/v1/llm/v1/models',
+      headers: { authorization: 'Bearer wrong-token' },
+      body: '',
+    });
+    expect(unauthorized.status).toBe(401);
+  });
+
+  it('A refresh 500 keeps platform target and proxy answers 503 platform_unavailable (never local)', async () => {
+    let fail = false;
+    const h = makeHarness({
+      llm: () => fail ? json({ code: 500, message: 'down' }, 500) : json({ code: 0, data: LLM_DATA }),
+    });
+    await activate(h);
+    fail = true;
+    await h.controller.refreshFromPlatform('manual');
+    expect(h.controller.view().state).toBe('unavailable');
+    expect(h.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
+    const proxy = makeProxy(h.controller, h.fetch.fetchImpl);
+    const response = await proxy({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(response.status).toBe(503);
+    expect(String(response.body)).toContain('platform_unavailable');
+  });
+
+  it('GET /models retries once on 401 invalid_api_key after reloading credentials', async () => {
+    let calls = 0;
+    let reloads = 0;
+    const auths: string[] = [];
+    const logs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+    const handler = createGatewayProxyHandler({
+      authToken: 'local-token',
+      log: (_level, msg, ctx) => logs.push({ msg, ...(ctx ? { ctx } : {}) }),
+      credential: async () => ({ baseUrl: 'https://platform.example/api/v1/llm/v1', bearer: 'sk-spk-old' }),
+      onInvalidApiKey: async () => {
+        reloads += 1;
+        return { baseUrl: 'https://platform.example/api/v1/llm/v1', bearer: 'sk-spk-new' };
+      },
+      onSessionInvalid: async () => {},
+      onModelNotConfigured: () => {},
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        calls += 1;
+        auths.push(String((init?.headers as Record<string, string>)?.authorization ?? ''));
+        if (calls === 1) return json({ error: { message: 'bad key', type: 'authentication_error', code: 'invalid_api_key' } }, 401);
+        return json({ object: 'list', data: [{ id: 'm-platform' }] }, 200);
+      }) as typeof fetch,
+    });
+    const res = await handler({
+      method: 'GET',
+      url: '/api/v1/llm/v1/models',
+      headers: { authorization: 'Bearer local-token' },
+      body: '',
+    });
+    expect(res.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(reloads).toBe(1);
+    expect(auths).toEqual(['Bearer sk-spk-old', 'Bearer sk-spk-new']);
+    const logged = logs.find((entry) => entry.msg === 'platform_gateway_request');
+    expect(logged?.ctx).toMatchObject({ status: 200, retried: true });
+  });
+
+  it('logs sanitized gateway requests and SSE stream end with status, never body/key/token', async () => {
+    const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
+    const sse = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'));
+        stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        stream.close();
+      },
+    });
+    const handler = createGatewayProxyHandler({
+      authToken: 'local-token',
+      credential: async () => ({ baseUrl: 'https://platform.example/api/v1/llm/v1', bearer: 'sk-spk-log-secret' }),
+      onInvalidApiKey: async () => null,
+      onSessionInvalid: async () => {},
+      onModelNotConfigured: () => {},
+      log: (level, msg, ctx) => logs.push({ level, msg, ...(ctx ? { ctx } : {}) }),
+      fetchImpl: (async () => new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream', 'x-request-id': 'gw-req-1' },
+      })) as typeof fetch,
+    });
+    const res = await handler({
+      method: 'POST',
+      url: '/api/v1/llm/v1/chat/completions',
+      headers: { authorization: 'Bearer local-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: 'sk-spk-body-secret' }] }),
+    });
+    expect(res.status).toBe(200);
+    await new Response(res.body as ReadableStream).text();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const events = logs.filter((entry) => entry.msg === 'platform_gateway_request');
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(events[0]?.ctx).toMatchObject({
+      method: 'POST',
+      path: '/api/v1/llm/v1/chat/completions',
+      status: 200,
+      requestId: 'gw-req-1',
+      retried: false,
+    });
+    expect(events.some((entry) => entry.ctx?.streamEnded === true && entry.ctx?.status === 200)).toBe(true);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('sk-spk');
+    expect(serialized).not.toContain('local-token');
+    expect(serialized).not.toContain('body-secret');
+  });
 
   it('omits model and injects Bearer sk-spk; streams SSE through', async () => {
     const sse = new ReadableStream<Uint8Array>({
@@ -814,13 +992,14 @@ describe('review BLOCK fixes', () => {
     await h2.controller.refreshFromPlatform('manual');
     expect(h2.controller.view().state).toBe('unavailable');
     expect(await h2.controller.proxyProvider()).not.toBeNull();
-    // unavailable 下本地本来可直接用；useLocalModel 不应置 localMode 打断自动恢复
+    // unavailable 下保留最后平台目标，不静默切本地；手动选本地才进入 localMode
+    expect(h2.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
     expect((await h2.controller.useLocalModel()).ok).toBe(true);
-    expect(h2.controller.view().localMode).toBe(false);
-    expect(await h2.controller.proxyProvider()).not.toBeNull();
+    expect(h2.controller.view().localMode).toBe(true);
+    expect(await h2.controller.proxyProvider()).toBeNull();
   });
 
-  it('B4: blocksLocalFallback only for B/D with local_fallback=off; unavailable/B(on) allow local', async () => {
+  it('B4: blocksLocalFallback for B/D/unavailable with local_fallback=off; unavailable(on) keeps platform target', async () => {
     const on = makeHarness();
     await activate(on);
     expect(on.controller.blocksLocalFallback()).toBe(false);
@@ -842,8 +1021,43 @@ describe('review BLOCK fixes', () => {
     const unavailable = makeHarness({ llm: () => json({ code: 500 }, 500) });
     await activate(unavailable);
     expect(unavailable.controller.view().state).toBe('unavailable');
-    expect(unavailable.controller.blocksLocalFallback()).toBe(false);
+    // BLOCK-1: 无 last config 的 unavailable 必须阻断自动本地
+    expect(unavailable.controller.blocksLocalFallback()).toBe(true);
     expect(unavailable.controller.activeModelTarget()).toBeNull();
+    const localSettings = { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' };
+    expect(resolveModelTarget(
+      localSettings, 'chat',
+      unavailable.controller.activeModelTarget(), unavailable.controller.blocksLocalFallback(),
+    )).toBeNull();
+    expect((await unavailable.controller.useLocalModel()).ok).toBe(true);
+    expect(unavailable.controller.view().localMode).toBe(true);
+    expect(unavailable.controller.blocksLocalFallback()).toBe(false);
+    expect(resolveModelTarget(
+      localSettings, 'chat',
+      unavailable.controller.activeModelTarget(), unavailable.controller.blocksLocalFallback(),
+    )).toEqual({ provider: 'deepseek', modelId: 'deepseek-flash' });
+
+    const fromB = makeHarness({ platformStatus: { gatewayBaseUrl: '' }, llm: () => json({ code: 500 }, 500) });
+    await activate(fromB);
+    expect(fromB.controller.view().state).toBe('B');
+    fromB.platform.setStatus({ gatewayBaseUrl: 'https://rag.corp.com/api/v1/llm/v1' });
+    await flush();
+    expect(fromB.controller.view().state).toBe('unavailable');
+    expect(fromB.controller.view().localMode).toBe(false);
+    expect(fromB.controller.blocksLocalFallback()).toBe(true);
+    expect(fromB.controller.activeModelTarget()).toBeNull();
+
+    const unavailableOff = makeHarness({ platformStatus: { localFallback: 'off' }, llm: () => json({ code: 500 }, 500) });
+    await activate(unavailableOff);
+    expect(unavailableOff.controller.view().state).toBe('unavailable');
+    expect(unavailableOff.controller.blocksLocalFallback()).toBe(true);
+    expect(unavailableOff.controller.activeModelTarget()).toBeNull();
+    expect(resolveModelTarget(
+      { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+      'chat',
+      unavailableOff.controller.activeModelTarget(),
+      unavailableOff.controller.blocksLocalFallback(),
+    )).toBeNull();
 
     const dOn = makeHarness({ ping: () => new Response(null, { status: 500 }) });
     await activate(dOn);
@@ -958,21 +1172,29 @@ describe('review BLOCK fixes', () => {
 
 describe('old server / local fallback compatibility', () => {
   it.each([
-    ['empty gateway_base_url', { platformStatus: { gatewayBaseUrl: '' }, llm: undefined }, 'B'],
-    ['llm 404', { llm: () => json({ code: 404, message: 'not found' }, 404) }, 'unavailable'],
-    ['llm 5xx', { llm: () => json({ code: 500, message: 'down' }, 500) }, 'unavailable'],
-  ] as const)('%s: local fallback is allowed and platform ticket/settings remain', async (_name, opts, expectedState) => {
+    ['empty gateway_base_url', { platformStatus: { gatewayBaseUrl: '' }, llm: undefined }, 'B', false],
+    ['llm 404', { llm: () => json({ code: 404, message: 'not found' }, 404) }, 'unavailable', true],
+    ['llm 5xx', { llm: () => json({ code: 500, message: 'down' }, 500) }, 'unavailable', true],
+  ] as const)('%s: platform ticket/settings remain; B(on) allows local, unavailable blocks local until manual', async (_name, opts, expectedState, blocked) => {
     const h = makeHarness({ ...(opts as any), platformStatus: { ...(opts as any).platformStatus, localFallback: undefined } });
     const view = await activate(h);
     expect(view.state).toBe(expectedState);
-    expect(h.controller.blocksLocalFallback()).toBe(false);
+    expect(h.controller.blocksLocalFallback()).toBe(blocked);
     expect(h.controller.activeModelTarget()).toBeNull();
     expect(h.getTicket()).toBe('spk_test_ticket');
     expect(h.calls.authFailures).toEqual([]);
     expect(h.controller.localFallback()).toBe('on');
+    if (expectedState === 'unavailable') {
+      expect(resolveModelTarget(
+        { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+        'chat',
+        h.controller.activeModelTarget(),
+        h.controller.blocksLocalFallback(),
+      )).toBeNull();
+    }
   });
 
-  it('token_source=session keeps local key/settings and uses session ticket; transient 5xx falls back to local', async () => {
+  it('token_source=session keeps local key/settings and uses session ticket; transient 5xx keeps last platform target instead of silently using local', async () => {
     const secrets = new MemorySecrets();
     await secrets.set('apiKey.ollama', 'sk-local');
     let fail = false;
@@ -995,9 +1217,67 @@ describe('old server / local fallback compatibility', () => {
     const after = await h.controller.refreshFromPlatform('manual');
     expect(after.state).toBe('unavailable');
     expect(h.controller.blocksLocalFallback()).toBe(false);
-    expect(h.controller.activeModelTarget()).toBeNull();
+    // 保留最后一次有效平台目标：请求仍走 gateway 并由 gateway 如实报错，不静默 set_model 本地
+    expect(h.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
+    expect(await h.controller.proxyProvider()).not.toBeNull();
+    expect(await h.controller.gatewayCredential()).toBeNull();
     expect(h.getTicket()).toBe('spk_test_ticket');
     expect(await secrets.get('apiKey.ollama')).toBe('sk-local');
+  });
+
+  it('A refresh 500 keeps platform target + global-unavailable state; manual local still works without cancelling recovery', async () => {
+    let fail = false;
+    const h = makeHarness({ llm: () => fail ? json({ code: 500, message: 'down' }, 500) : json({ code: 0, data: LLM_DATA }) });
+    await activate(h);
+    fail = true;
+    const next = await h.controller.refreshFromPlatform('manual');
+    expect(next.state).toBe('unavailable');
+    expect(next.error).toEqual({ code: 'config_unavailable', message: '配置暂不可用，重试' });
+    expect(h.controller.activeModelTarget()).toEqual({ provider: 'sparkii-gateway', modelId: LLM_DATA.model });
+    expect(await h.controller.proxyProvider()).not.toBeNull();
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+    expect((await h.controller.useLocalModel()).ok).toBe(true);
+    expect(h.controller.view().localMode).toBe(true);
+    expect(h.controller.activeModelTarget()).toBeNull();
+    expect(h.controller.blocksLocalFallback()).toBe(false);
+    expect(resolveModelTarget(
+      { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+      'chat',
+      h.controller.activeModelTarget(),
+      h.controller.blocksLocalFallback(),
+    )).toEqual({ provider: 'deepseek', modelId: 'deepseek-flash' });
+    expect(h.scheduler.delays()).toContain(5 * 60_000);
+  });
+
+  it('logs config_loaded and refresh_failed with sanitized fields and never key/proxyToken', async () => {
+    const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
+    let fail = false;
+    const h = makeHarness({
+      log: (level, msg, ctx) => logs.push({ level, msg, ...(ctx ? { ctx } : {}) }),
+      llm: () => fail
+        ? json({ code: 500, message: 'down' }, 500, { 'x-request-id': 'req-fail-1' })
+        : json({ code: 0, data: LLM_DATA }, 200, { 'x-request-id': 'req-ok-1' }),
+    });
+    await activate(h);
+    const loaded = logs.find((entry) => entry.msg === 'platform_llm_config_loaded');
+    expect(loaded?.ctx).toMatchObject({
+      model: LLM_DATA.model,
+      capabilities: ['chat', 'toolCall'],
+      capabilitiesDeclared: true,
+      http: false,
+      baseUrlOrigin: 'https://rag.corp.com',
+      mode: 'gateway',
+      wire: 'openai-completions',
+    });
+    fail = true;
+    await h.controller.refreshFromPlatform('manual');
+    const failed = logs.find((entry) => entry.msg === 'platform_llm_refresh_failed');
+    expect(failed?.ctx).toMatchObject({ status: 500, requestId: 'req-fail-1' });
+    expect(typeof failed?.ctx?.code).toBe('string');
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('sk-spk');
+    expect(serialized).not.toContain(LLM_DATA.key);
+    expect(serialized).not.toContain(h.controller.proxyToken());
   });
 });
 
@@ -1149,16 +1429,17 @@ describe('R2 BLOCK-8 and non-blocking fixes', () => {
   });
 });
 
-describe('R3 non-blocking local mode in unavailable', () => {
-  it('useLocalModel in unavailable does not set localMode or cancel 5-min refresh auto recovery', async () => {
+describe('R3 manual local mode in unavailable', () => {
+  it('useLocalModel in unavailable enters manual local mode while keeping 5-min refresh auto recovery', async () => {
     const h = makeHarness({ llm: () => json({ code: 500, message: 'down' }, 500) });
     await activate(h);
     expect(h.controller.view().state).toBe('unavailable');
     expect(h.scheduler.delays()).toContain(5 * 60_000);
     const result = await h.controller.useLocalModel();
     expect(result.ok).toBe(true);
-    expect(h.controller.view().localMode).toBe(false);
+    expect(h.controller.view().localMode).toBe(true);
     expect(h.controller.view().state).toBe('unavailable');
+    expect(h.controller.activeModelTarget()).toBeNull();
     expect(h.scheduler.delays()).toContain(5 * 60_000);
   });
 });

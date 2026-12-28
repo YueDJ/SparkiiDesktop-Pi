@@ -19,6 +19,27 @@ describe('pi-model-config', () => {
     expect(cfg.providers.deepseek).toBeUndefined();
   });
 
+  it('writes DeepSeek-compatible compat for the platform model', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-model-platform-'));
+    await writePiModelsConfig(dir, [], {
+      id: 'sparkii-gateway',
+      baseUrl: 'http://127.0.0.1:58874/api/v1/llm/v1',
+      model: 'd892cb07cebe4f248afcadfe58f394b7',
+      contextWindow: 131072,
+      capabilities: ['chat', 'toolCall', 'reasoning'],
+    });
+    const cfg = JSON.parse(readFileSync(join(dir, 'models.json'), 'utf8'));
+    const model = cfg.providers['sparkii-gateway'].models[0];
+    expect(model.compat).toEqual({
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: 'max_tokens',
+      requiresReasoningContentOnAssistantMessages: true,
+      thinkingFormat: 'deepseek',
+      supportsStrictMode: true,
+    });
+  });
+
   it('writes the Kimi Coding v1 endpoint', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pi-model-kimi-'));
     await writePiModelsConfig(dir, [{

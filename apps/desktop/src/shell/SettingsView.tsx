@@ -717,7 +717,7 @@ export function SettingsView(props: SettingsViewProps) {
                     {platformState !== 'B' && (
                       <Button size="sm" onClick={() => void retryPlatformLlm()} data-testid="platform-llm-retry">重试</Button>
                     )}
-                    {(platformState === 'B' || platformState === 'D') && (
+                    {(platformState === 'B' || platformState === 'D' || platformState === 'unavailable') && (
                       <Button size="sm" onClick={() => void configureLocalModel()} data-testid="platform-configure-local">配置本地模型</Button>
                     )}
                   </div>

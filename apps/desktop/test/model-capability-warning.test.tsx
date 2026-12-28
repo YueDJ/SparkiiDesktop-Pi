@@ -198,6 +198,26 @@ describe('模型能力警告', () => {
     expect(screen.queryByTestId('model-hint')).toBeNull();
   });
 
+  it('平台托管模型缺 toolCall 时提示联系管理员/平台配置，不误导去设置换模型', async () => {
+    const api = makeApi({
+      getModelOptions: vi.fn().mockResolvedValue({
+        provider: 'sparkii-gateway',
+        defaultModel: 'd892cb07cebe4f248afcadfe58f394b7',
+        models: ['d892cb07cebe4f248afcadfe58f394b7'],
+        compatibleModels: [],
+        incompatibleModels: ['d892cb07cebe4f248afcadfe58f394b7'],
+        modelCompatibility: [
+          { modelId: 'd892cb07cebe4f248afcadfe58f394b7', compatible: false, missing: ['toolCall'], registered: true },
+        ],
+      }),
+    });
+    await sendOne(api);
+    const warning = await screen.findByTestId('model-warning');
+    expect(warning.textContent).toContain('工具调用（toolCall）');
+    expect(warning.textContent).toMatch(/联系管理员|平台配置/);
+    expect(warning.textContent).not.toContain('去「设置 → 大模型连接」换一个');
+  });
+
   it('切到不支持所选项的模型时，警告同样点名缺哪一项', async () => {
     const api = makeApi({
       getModelOptions: vi.fn().mockResolvedValue({

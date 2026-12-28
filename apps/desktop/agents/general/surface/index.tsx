@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { StandardChatSurface, type StandardChatProps } from '../../../src/surface/standard-chat.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { decideTitle, firstAssistantText, firstUserText, placeholderOf } from './title.js';
+import { decideTitle, firstAssistantProvider, firstAssistantText, firstUserText, placeholderOf } from './title.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 import { useSessionApprovals } from '../../../src/trust/ApprovalInbox.js';
 import { ApprovalCard } from '../../../src/trust/ApprovalCard.js';
 
@@ -21,6 +22,7 @@ export default function GeneralAgentSurface(props: StandardChatProps) {
     if (session.loadedSessionId !== undefined && session.loadedSessionId !== sessionId) return;
     const user = firstUserText(session.entries);
     const assistant = firstAssistantText(session.entries);
+    const assistantProvider = firstAssistantProvider(session.entries);
     const decision = decideTitle({
       currentTitle: title,
       firstUserText: user,
@@ -39,7 +41,7 @@ export default function GeneralAgentSurface(props: StandardChatProps) {
 
     void (async () => {
       const result = await api.completeText?.(sessionId, decision.prompt);
-      const next = String(result?.text ?? '').trim().slice(0, 20);
+      const next = stripDoneSentinelsForProvider(String(result?.text ?? ''), result?.provider ?? assistantProvider).trim().slice(0, 20);
       if (!result?.ok || !next) return;
       await api.setChatTitle?.(sessionId, next, 'agent');
     })();

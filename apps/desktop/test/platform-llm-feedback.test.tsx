@@ -129,6 +129,42 @@ describe('PlatformLlmStatusStrip / recovery toast', () => {
     expect(onUseLocal).toHaveBeenCalledTimes(1);
   });
 
+  it('unavailable shows a persistent global status bar with retry and manual local entry (fallback on)', () => {
+    const onRetry = vi.fn();
+    const onUseLocal = vi.fn();
+    render(
+      <PlatformLlmStatusStrip
+        view={{ state: 'unavailable', localMode: false, error: { code: 'config_unavailable', message: '配置暂不可用，重试' } }}
+        localFallback="on"
+        onOpenSettings={vi.fn()}
+        onRetry={onRetry}
+        onUseLocal={onUseLocal}
+      />,
+    );
+    const bar = screen.getByTestId('platform-llm-unavailable-bar');
+    expect(bar.textContent).toContain('配置暂不可用');
+    expect(bar.textContent).toContain('联系管理员');
+    fireEvent.click(screen.getByTestId('platform-llm-unavailable-retry'));
+    fireEvent.click(screen.getByTestId('platform-llm-unavailable-local'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onUseLocal).toHaveBeenCalledTimes(1);
+  });
+
+  it('unavailable + local_fallback off hides local entry but keeps retry', () => {
+    render(
+      <PlatformLlmStatusStrip
+        view={{ state: 'unavailable', localMode: false, error: { code: 'config_unavailable', message: '配置暂不可用，重试' } }}
+        localFallback="off"
+        onOpenSettings={vi.fn()}
+        onRetry={vi.fn()}
+        onUseLocal={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('platform-llm-unavailable-bar')).toBeTruthy();
+    expect(screen.queryByTestId('platform-llm-unavailable-local')).toBeNull();
+    expect(screen.getByTestId('platform-llm-unavailable-retry')).toBeTruthy();
+  });
+
   it('recovery toast shows frozen copy', () => {
     render(<PlatformLlmRecoveryToast show onDismiss={vi.fn()} />);
     expect(screen.getByTestId('platform-recovered-toast').textContent).toContain(PLATFORM_RECOVERED_TOAST);
@@ -201,5 +237,22 @@ describe('App platform LLM D modal / local mode / recovery toast', () => {
     act(() => channels['platform-status'](status({ ...A_VIEW, recoverySeq: 1 })));
     expect(await screen.findByTestId('platform-recovered-toast')).toBeTruthy();
     expect(screen.getByTestId('platform-recovered-toast').textContent).toContain(PLATFORM_RECOVERED_TOAST);
+  });
+
+  it('shows the global unavailable bar in App and wires retry / manual local without silent local switch', async () => {
+    const { api, channels } = makeAppApi(status(A_VIEW));
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '账号' })).toBeTruthy());
+    act(() => channels['platform-status'](status({
+      state: 'unavailable', localMode: false,
+      error: { code: 'config_unavailable', message: '配置暂不可用，重试' },
+    }, { localFallback: 'on' })));
+    const bar = await screen.findByTestId('platform-llm-unavailable-bar');
+    expect(bar.textContent).toContain('配置暂不可用');
+    expect(bar.textContent).toContain('联系管理员');
+    fireEvent.click(screen.getByTestId('platform-llm-unavailable-retry'));
+    await waitFor(() => expect(api.platformLlmRetry).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('platform-llm-unavailable-local'));
+    await waitFor(() => expect(api.platformLlmUseLocal).toHaveBeenCalledTimes(1));
   });
 });

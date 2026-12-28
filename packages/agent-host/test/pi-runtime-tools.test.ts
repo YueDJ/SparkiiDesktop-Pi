@@ -34,6 +34,18 @@ describe('buildPiRuntimeTools unified requestAction', () => {
     expect(registrySrc).not.toContain('connectorRead');
   });
 
+  it('exposes a promptSnippet so runtime tools appear in Pi system prompt <tools> section', () => {
+    const tool = declareExternalTool({
+      name: 'knowledge.search',
+      description: '在知识库中检索与查询最相关的条款片段。',
+      params: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+      sideEffect: 'read',
+    } as any, vi.fn());
+    const [def] = buildPiRuntimeTools({ tools: [tool], requestAction: vi.fn() });
+    expect(def.name).toBe('knowledge_search');
+    expect(def.promptSnippet).toContain('知识库');
+  });
+
   it('maps denied/failed action results to tool error and never calls handler', async () => {
     const handler = vi.fn();
     const tool = declareExternalTool({ name: 'tender.status', description: 'x', params: { type: 'object', properties: {} }, sideEffect: 'write' } as any, handler);

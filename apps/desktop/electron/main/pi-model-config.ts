@@ -17,6 +17,19 @@ export interface PiPlatformProviderConfig {
  */
 export const UNKNOWN_CONTEXT_WINDOW = 1_000_000_000;
 const PLATFORM_DEFAULT_MAX_TOKENS = 16_384;
+/**
+ * 平台 provider 是 `sparkii-gateway` + loopback baseUrl，Pi 自动探测会误判为普通 OpenAI：
+ * 发 `max_completion_tokens` 而不是平台网关认的 `max_tokens`，thinkingFormat 也退化为 openai。
+ * 显式写与内置 deepseek 一致的 compat（字段名以实装 @earendil-works/pi-ai 1.11.0 为准）。
+ */
+const PLATFORM_MODEL_COMPAT = {
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  maxTokensField: 'max_tokens' as const,
+  requiresReasoningContentOnAssistantMessages: true,
+  thinkingFormat: 'deepseek' as const,
+  supportsStrictMode: true,
+};
 
 /**
  * 把自定义 provider（baseUrl + api 类型）写进 Pi agentDir 的 models.json。
@@ -55,6 +68,7 @@ export async function writePiModelsConfig(
           ? Math.min(PLATFORM_DEFAULT_MAX_TOKENS, knownContextWindow)
           : PLATFORM_DEFAULT_MAX_TOKENS,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        compat: PLATFORM_MODEL_COMPAT,
       }],
     };
   }

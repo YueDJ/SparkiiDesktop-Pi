@@ -39,6 +39,39 @@ describe('normalizeSessionEntries', () => {
 
 });
 
+describe('trailing [DONE] defense in timeline normalization', () => {
+  it('strips platform trailing sentinels from assistant messages but preserves local/body/code texts', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: '你好[DONE][DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: '请解释 [DONE] 标记' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: '结束标记是 [DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: 'data: [DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: '```ts\nconst x = "[DONE]";\n```' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'sparkii-gateway', content: [{ type: 'text', text: '```ts\ncode\n[DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', provider: 'deepseek', content: [{ type: 'text', text: '你好[DONE]' }] } },
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: '你好[DONE]' }] } },
+    ]);
+    expect(entries[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '你好', provider: 'sparkii-gateway' });
+    expect(entries[1]).toMatchObject({ kind: 'message', role: 'assistant', text: '请解释 [DONE] 标记' });
+    expect(entries[2]).toMatchObject({ kind: 'message', role: 'assistant', text: '结束标记是 [DONE]' });
+    expect(entries[3]).toMatchObject({ kind: 'message', role: 'assistant', text: 'data: [DONE]' });
+    expect(entries[4]).toMatchObject({ kind: 'message', role: 'assistant', text: '```ts\nconst x = "[DONE]";\n```' });
+    expect(entries[5]).toMatchObject({ kind: 'message', role: 'assistant', text: '```ts\ncode\n[DONE]' });
+    expect(entries[6]).toMatchObject({ kind: 'message', role: 'assistant', text: '你好[DONE]' });
+    expect(entries[7]).toMatchObject({ kind: 'message', role: 'assistant', text: '你好[DONE]' });
+  });
+
+  it('strips trailing sentinels from platform live assistant events but not local events', () => {
+    let entries = applyChatEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    entries = applyChatEvent(entries, { type: 'message_update', message: { ...assistant('你好[DONE]'), provider: 'sparkii-gateway' } });
+    expect(entries.at(-1)).toMatchObject({ kind: 'message', role: 'assistant', text: '你好' });
+    entries = applyChatEvent(entries, { type: 'message_update', message: { ...assistant('你好[DONE]'), provider: 'deepseek' } });
+    expect(entries.at(-1)).toMatchObject({ kind: 'message', role: 'assistant', text: '你好[DONE]' });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { ...assistant('你好[DONE][DONE]'), provider: 'sparkii-gateway' } });
+    expect(entries.at(-1)).toMatchObject({ kind: 'message', role: 'assistant', text: '你好', streaming: false });
+  });
+});
+
 describe('normalizeHistoricalSessionEntries', () => {
   it('adds Pi start, end, and settled lifecycle cards around persisted entries', () => {
     const entries = normalizeHistoricalSessionEntries([

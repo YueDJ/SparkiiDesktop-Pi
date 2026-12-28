@@ -14,7 +14,8 @@ import { buildAgentSaddle } from './saddle.js';
 import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
-import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
+import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -203,6 +204,18 @@ export function createBroker(rt: Runtime, getWindow: () => BrowserWindow | null)
   };
 }
 
+function localFallbackBlockMessage(platformLlm?: Runtime['platformLlm']): string {
+  if (platformLlm?.view?.()?.state === 'unavailable' && platformLlm.localFallback?.() === 'on') {
+    return PLATFORM_CONFIG_UNAVAILABLE_MESSAGE;
+  }
+  return LOCAL_FALLBACK_DISABLED_MESSAGE;
+}
+
+function localProviderOf(settings: AppSettings): string {
+  const configured = settings.activeProviderId ?? 'deepseek';
+  return configured === PLATFORM_PROVIDER_ID ? 'deepseek' : configured;
+}
+
 export function resolveModelTarget(
   settings: AppSettings,
   task: ModelTask,
@@ -211,7 +224,7 @@ export function resolveModelTarget(
 ): { provider: string; modelId: string } | null {
   if (platformTarget) return platformTarget;
   if (platformBlocksLocal) return null;
-  const provider = settings.activeProviderId ?? 'deepseek';
+  const provider = localProviderOf(settings);
   const routes = settings.routes ?? {};
   const modelId = routes[task] || routes.default || settings.defaultModel || '';
   if (!modelId) return null;
@@ -226,12 +239,14 @@ export function resolveSessionModel(
 ): { provider: string; modelId: string } | null {
   if (platformTarget) return platformTarget;
   if (platformBlocksLocal) return null;
-  const provider = settings.activeProviderId ?? 'deepseek';
+  const provider = localProviderOf(settings);
   if (rec?.model) {
     const slash = rec.model.indexOf('/');
-    return slash >= 0
-      ? { provider: rec.model.slice(0, slash), modelId: rec.model.slice(slash + 1) }
-      : { provider, modelId: rec.model };
+    const recProvider = slash >= 0 ? rec.model.slice(0, slash) : provider;
+    const modelId = slash >= 0 ? rec.model.slice(slash + 1) : rec.model;
+    // A-state 会话落盘的 sparkii-gateway/<id> 在离开 A 态后不再可用：视为未指定，回退本地默认。
+    if (recProvider === PLATFORM_PROVIDER_ID) return resolveModelTarget(settings, 'chat');
+    return { provider: recProvider, modelId };
   }
   return resolveModelTarget(settings, 'chat');
 }
@@ -279,7 +294,7 @@ export async function selectModel(
   assertBinding?.();
   const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
   if (!platformTarget && rt.platformLlm?.blocksLocalFallback?.()) {
-    throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
+    throw new Error(localFallbackBlockMessage(rt.platformLlm));
   }
   const chosen = override ?? rt.chatSessions?.get?.(sessionId)?.model ?? null;
   let provider: string;
@@ -293,8 +308,14 @@ export async function selectModel(
       provider = chosen.slice(0, slash);
       modelId = chosen.slice(slash + 1);
     } else {
-      provider = settings.activeProviderId ?? 'deepseek';
+      provider = localProviderOf(settings);
       modelId = chosen;
+    }
+    if (provider === PLATFORM_PROVIDER_ID) {
+      const fallback = resolveModelTarget(settings, task, null, false);
+      if (!fallback) return null;
+      provider = fallback.provider;
+      modelId = fallback.modelId;
     }
   } else {
     const target = resolveModelTarget(settings, task, null, rt.platformLlm?.blocksLocalFallback?.() ?? false);
@@ -321,19 +342,21 @@ export async function selectModel(
   return { provider, modelId };
 }
 
-function assistantTextFromMessage(message: unknown): string {
+function assistantTextFromMessage(message: unknown, fallbackProvider?: string): string {
   const rec = message && typeof message === 'object' ? message as Record<string, unknown> : {};
   const content = rec.content;
-  if (typeof content === 'string') return content;
+  const provider = typeof rec.provider === 'string' ? rec.provider : fallbackProvider;
+  if (typeof content === 'string') return stripDoneSentinelsForProvider(content, provider);
   if (Array.isArray(content)) {
-    return content
+    const text = content
       .map((block) => {
         const b = block && typeof block === 'object' ? block as Record<string, unknown> : {};
         return b.type === 'text' ? String(b.text ?? '') : '';
       })
       .join('');
+    return stripDoneSentinelsForProvider(text, provider);
   }
-  return typeof rec.text === 'string' ? rec.text : '';
+  return typeof rec.text === 'string' ? stripDoneSentinelsForProvider(rec.text, provider) : '';
 }
 
 export async function sendPromptForSession(
@@ -399,7 +422,7 @@ export async function sendPromptForSession(
       return;
     }
     if ((e.type === 'message_update' || e.type === 'message_end') && e.message) {
-      acc = assistantTextFromMessage(e.message);
+      acc = assistantTextFromMessage(e.message, target?.provider);
     }
     // Pi 在有界重试前也会派发 agent_end（带 willRetry:true），只有非重试的 agent_end 才是本轮终态。
     if (e.type === 'agent_settled' || (e.type === 'agent_end' && e.willRetry !== true)) finish();
@@ -617,7 +640,7 @@ export async function runWorkflow(
   const settings = await loadSettings(rt.dataDir);
   const platformTarget = rt.platformLlm?.activeModelTarget?.() ?? null;
   const target = resolveSessionModel(settings, sessionModel ? { model: sessionModel } : null, platformTarget, rt.platformLlm?.blocksLocalFallback?.() ?? false);
-  if (!target && rt.platformLlm?.blocksLocalFallback?.()) throw new Error(LOCAL_FALLBACK_DISABLED_MESSAGE);
+  if (!target && rt.platformLlm?.blocksLocalFallback?.()) throw new Error(localFallbackBlockMessage(rt.platformLlm));
   if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
   const thinkingLevel = sessionThinking ?? resolveThinkingLevel(settings, { thinkingLevel: sessionThinking }, target);
   const tempKey = `new:${randomUUID()}`;

@@ -1,3 +1,5 @@
+import { stripTrailingDoneSentinels, type DoneSentinelSource } from '@sparkii/ui/trailing-sentinel';
+
 export interface ExtractedOp {
   op: 'ADD' | 'UPDATE' | 'SUPERSEDE' | 'NOOP';
   scope?: string;
@@ -26,10 +28,10 @@ function optionalString(value: unknown): string {
 }
 
 /** fail closed：任何字段非法整批抛错，调用方丢弃整批并落 errors.db。 */
-export function parseExtraction(raw: string): ParsedExtraction {
+export function parseExtraction(raw: string, source: DoneSentinelSource = 'unknown'): ParsedExtraction {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(stripTrailingDoneSentinels(raw, source));
   } catch {
     throw new Error('提炼输出不是合法 JSON');
   }

@@ -29,6 +29,7 @@ export const PLATFORM_LLM_KEY = 'platform.llmKey';
 export const PLATFORM_LLM_KEY_OWNER = 'platform.llmKeyOwner';
 export const LOCAL_FALLBACK_DISABLED_MESSAGE = '管理员已关闭本地模型后备，请稍后重试或联系管理员';
 export const LOCAL_MODE_UNAVAILABLE_IN_A_MESSAGE = '平台模型正常时不能切换到本地模型';
+export const PLATFORM_CONFIG_UNAVAILABLE_MESSAGE = '平台模型配置暂不可用，请稍后重试或联系管理员';
 
 const CAPABILITY_SET = new Set<PlatformLlmCapability>([
   'chat', 'toolCall', 'reasoning', 'thinking', 'vision', 'longContext',
@@ -174,8 +175,12 @@ type HttpOutcome = {
   headers: Headers;
   json: unknown;
   text: string;
+  requestId: string;
 } | {
   kind: 'network' | 'server';
+  status: number | null;
+  requestId: string;
+  code?: string;
 };
 
 function normalizeOrigin(raw: string | undefined): string {
@@ -342,27 +347,31 @@ export class PlatformLlmController {
   }
 
   /**
-   * 模型调用目标：A 态走平台网关；D 且未显式选本地时仍指向平台代理
-   * （请求会如实失败，绝不自动切到本地）；unavailable 不阻断本地（老服务端兼容），
-   * 用户手动选本地（localMode）或 C 态才走本地。
+   * 模型调用目标：A/D/unavailable 且已有最后有效配置时都指向平台网关（proxy 如实回错，
+   * 绝不自动切本地）；只有用户显式 localMode 或 C 态才走本地。
    */
   activeModelTarget(): { provider: string; modelId: string } | null {
     if (this.localMode) return null;
-    // D + local_fallback=off：优先返回冻结阻断文案，不能走 proxy 503。
+    // B/D/unavailable + local_fallback=off：优先返回冻结阻断文案，不能走 proxy 503。
     if (this.blocksLocalFallback()) return null;
     const model = this.config?.model;
     if (!model) return null;
-    if (this.state !== 'A' && this.state !== 'D') return null;
+    if (this.state !== 'A' && this.state !== 'D' && this.state !== 'unavailable') return null;
     if (this.owner && this.currentOwnerKey() && this.owner !== this.currentOwnerKey()) return null;
     return { provider: PLATFORM_PROVIDER_ID, modelId: model };
   }
 
   /**
-   * 只有 B/D + `local_fallback=off` 阻断本地模型解析；A 态由平台目标覆盖，
-   * unavailable 不阻断本地（老服务端/`/client/llm` 短暂不可用时本地流程照常）。
+   * B/D/unavailable + `local_fallback=off` 阻断本地模型解析；A 态由平台目标覆盖。
+   * unavailable 是否自动回落本地由目标/策略决定，但 local_fallback=off 时绝不给本地。
    */
   blocksLocalFallback(): boolean {
     if (this.localMode) return false;
+    if (this.state === 'unavailable') {
+      // 平台配置不可用且没有最后有效配置（108/103、初始 5xx/404、B 后刷新失败）或管理员关闭本地后备：
+      // 阻断自动回落本地；用户手动 useLocalModel() 进入 localMode 后才解除。
+      return this.localFallback() === 'off' || !this.config;
+    }
     if (this.state === 'B' || this.state === 'D') return this.localFallback() === 'off';
     return false;
   }
@@ -401,9 +410,11 @@ export class PlatformLlmController {
 
   private setUnavailable(code: string, message: string): void {
     if (this.localMode) {
-      // D + 用户手动本地模式：刷新失败不得改变 D/localMode，也不停止恢复探活。
+      // D + 用户手动本地模式：刷新失败不得改变 D/localMode，也不停止恢复探活；
+      // unavailable + localMode 继续挂 5 分钟刷新，自动恢复后可切回平台。
       this.error = { code, message };
       if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
+      else this.armRefreshTimer();
       this.emit();
       return;
     }
@@ -416,11 +427,21 @@ export class PlatformLlmController {
     this.emit();
   }
 
-  private applyRefreshFailure(code: string, message: string): void {
+  private applyRefreshFailure(
+    code: string,
+    message: string,
+    meta?: { status?: number | null; code?: string; requestId?: string | null },
+  ): void {
+    this.options.log?.('warn', 'platform_llm_refresh_failed', {
+      status: meta?.status ?? null,
+      code: meta?.code ?? code,
+      requestId: meta?.requestId ?? null,
+    });
     if (this.state === 'D' || this.localMode) {
       // 断连/本地模式下刷新失败只保留状态，恢复探活继续跑。
       this.error = { code, message };
       if (this.state === 'D') this.armProbe(this.recoveryIntervalMs);
+      else this.armRefreshTimer();
       return;
     }
     this.setUnavailable(code, message);
@@ -558,7 +579,7 @@ export class PlatformLlmController {
       if (this.owner && owner && this.owner !== owner) {
         await this.clearForLogout();
       }
-      if (this.state === 'D' || this.localMode) return;
+      if (this.state === 'D' || (this.localMode && this.state !== 'unavailable')) return;
       this.armRefreshTimer();
       await this.refreshFromPlatform('session');
     }
@@ -569,7 +590,7 @@ export class PlatformLlmController {
   private armRefreshTimer(): void {
     if (this.disposed || this.refreshTimer) return;
     if (!this.options.platform.platformSessionExists()) return;
-    if (this.state === 'D' || this.localMode) return;
+    if (this.state === 'D' || (this.localMode && this.state !== 'unavailable')) return;
     this.refreshTimer = this.scheduler.setTimeout(() => {
       this.refreshTimer = null;
       void this.maintenanceTick();
@@ -588,8 +609,8 @@ export class PlatformLlmController {
       await this.clearForLogout();
       return;
     }
-    // D / 用户手动本地模式下暂停 5 分钟配置刷新，只做 30s 恢复探活。
-    if (this.state === 'D' || this.localMode) return;
+    // D / 用户手动本地模式下暂停 5 分钟配置刷新，只做 30s 恢复探活；unavailable+localMode 仍保持自动恢复。
+    if (this.state === 'D' || (this.localMode && this.state !== 'unavailable')) return;
     if (this.maintenancePromise) return this.maintenancePromise;
     this.maintenancePromise = (async () => {
       try {
@@ -598,7 +619,7 @@ export class PlatformLlmController {
           await this.clearForLogout();
           return;
         }
-        if (this.state === 'D' || this.localMode) return;
+        if (this.state === 'D' || (this.localMode && this.state !== 'unavailable')) return;
         await this.refreshFromPlatform('periodic');
       } catch (error) {
         this.options.log?.('warn', 'platform_llm_maintenance_failed', {
@@ -606,7 +627,8 @@ export class PlatformLlmController {
         });
       } finally {
         this.maintenancePromise = null;
-        if (this.options.platform.platformSessionExists() && this.state !== 'C' && this.state !== 'D' && !this.localMode) {
+        if (this.options.platform.platformSessionExists() && this.state !== 'C' && this.state !== 'D'
+          && (this.state === 'unavailable' || !this.localMode)) {
           this.armRefreshTimer();
         }
       }
@@ -622,11 +644,12 @@ export class PlatformLlmController {
   ): Promise<HttpOutcome> {
     const controller = new AbortController();
     const timer = this.scheduler.setTimeout(() => controller.abort(), opts.timeoutMs);
+    const requestId = randomUUID();
     try {
       const headers: Record<string, string> = {
         accept: 'application/json',
         'x-client-version': this.options.clientVersion ?? '0.0.0',
-        'x-request-id': randomUUID(),
+        'x-request-id': requestId,
         ...(opts.headers ?? {}),
       };
       if (opts.authToken) headers.authorization = `Bearer ${opts.authToken}`;
@@ -639,16 +662,28 @@ export class PlatformLlmController {
           redirect: 'manual',
         });
       } catch {
-        return { kind: 'network' };
+        return { kind: 'network', status: null, requestId, code: 'network_error' };
       }
-      if (response.status >= 500) return { kind: 'server' };
+      const responseRequestId = response.headers.get('x-request-id')?.trim() || requestId;
+      if (response.status >= 500) {
+        const text = await response.text().catch(() => '');
+        let code: string | undefined;
+        try {
+          const parsed = obj(JSON.parse(text));
+          if (parsed && parsed.code !== undefined && parsed.code !== null) code = String(parsed.code);
+        } catch { /* non-json error body */ }
+        return { kind: 'server', status: response.status, requestId: responseRequestId, code: code ?? 'server_error' };
+      }
       const type = response.headers.get('content-type') ?? '';
-      if (!type.includes('application/json')) return { kind: 'server' };
+      if (!type.includes('application/json')) {
+        try { await response.body?.cancel(); } catch { /* ignore */ }
+        return { kind: 'server', status: response.status, requestId: responseRequestId, code: 'non_json_response' };
+      }
       const text = await response.text().catch(() => '');
       let json: unknown = null;
       try { json = JSON.parse(text); } catch { json = null; }
-      if (json === null) return { kind: 'server' };
-      return { kind: 'ok', status: response.status, headers: response.headers, json, text };
+      if (json === null) return { kind: 'server', status: response.status, requestId: responseRequestId, code: 'invalid_json' };
+      return { kind: 'ok', status: response.status, headers: response.headers, json, text, requestId: responseRequestId };
     } finally {
       timer.cancel();
     }
@@ -663,8 +698,8 @@ export class PlatformLlmController {
       await this.clearForLogout();
       return this.view();
     }
-    // D/localMode 下只允许显式恢复流程重拉配置；例行刷新不得把 D/localMode 改掉。
-    if (!opts.allowWhileDisconnected && (this.localMode || this.state === 'D') && source !== 'reload') {
+    // D/localMode 下只允许显式恢复流程重拉配置；unavailable+localMode 仍允许例行刷新自动恢复。
+    if (!opts.allowWhileDisconnected && (this.state === 'D' || (this.localMode && this.state !== 'unavailable')) && source !== 'reload') {
       return this.view();
     }
     if (this.refreshPromise && source !== 'reload' && !opts.allowWhileDisconnected) return this.refreshPromise;
@@ -691,19 +726,33 @@ export class PlatformLlmController {
       });
       if (generation !== this.opGeneration) return this.view();
       if (outcome.kind !== 'ok') {
-        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试');
+        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试', {
+          status: outcome.status,
+          code: outcome.code ?? 'config_unavailable',
+          requestId: outcome.requestId,
+        });
         return this.view();
       }
       const envelope = obj(outcome.json);
       const code = Number(envelope?.code);
       const message = typeof envelope?.message === 'string' ? envelope.message : '';
       if (outcome.status === 401 || code === 112) {
+        this.options.log?.('warn', 'platform_llm_refresh_failed', {
+          status: outcome.status,
+          code: outcome.status === 401 ? '401' : '112',
+          requestId: outcome.requestId,
+        });
         const reason = obj(envelope?.data)?.reason === 'revoked' ? 'revoked' : 'expired';
         await platform.handleAuthFailure(reason);
         await this.clearForLogout();
         return this.view();
       }
       if (code === 108 || (outcome.status === 403 && message.includes('desktop_key_revoked'))) {
+        this.options.log?.('warn', 'platform_llm_refresh_failed', {
+          status: outcome.status,
+          code: code === 108 ? '108' : String(outcome.status),
+          requestId: outcome.requestId,
+        });
         await this.deleteStoredKey();
         this.key = null;
         this.config = null;
@@ -712,6 +761,11 @@ export class PlatformLlmController {
         return this.view();
       }
       if (code === 103 && message.includes('client_api_key_decrypt_failed')) {
+        this.options.log?.('warn', 'platform_llm_refresh_failed', {
+          status: outcome.status,
+          code: '103',
+          requestId: outcome.requestId,
+        });
         await this.deleteStoredKey();
         this.key = null;
         this.config = null;
@@ -727,6 +781,11 @@ export class PlatformLlmController {
         this.applyRefreshFailure(
           Number.isFinite(code) && code !== 0 ? `platform_code_${code}` : 'config_unavailable',
           '配置暂不可用，重试',
+          {
+            status: outcome.status,
+            code: Number.isFinite(code) && code !== 0 ? String(code) : 'config_unavailable',
+            requestId: outcome.requestId,
+          },
         );
         return this.view();
       }
@@ -737,20 +796,28 @@ export class PlatformLlmController {
       }
       // 契约 P1：mode 必须是 gateway；旧 direct/未知 mode 不得静默当 A。
       if (parsed.mode !== undefined && parsed.mode !== 'gateway') {
-        this.applyRefreshFailure('unsupported_mode', '配置暂不可用，重试');
+        this.applyRefreshFailure('unsupported_mode', '配置暂不可用，重试', {
+          status: outcome.status, code: 'unsupported_mode', requestId: outcome.requestId,
+        });
         return this.view();
       }
       if (parsed.wire !== 'openai-completions') {
-        this.applyRefreshFailure('unsupported_wire', '配置暂不可用，重试');
+        this.applyRefreshFailure('unsupported_wire', '配置暂不可用，重试', {
+          status: outcome.status, code: 'unsupported_wire', requestId: outcome.requestId,
+        });
         return this.view();
       }
       if (parsed.tokenSource === 'api_key' && !parsed.key) {
-        this.applyRefreshFailure('invalid_llm_config', '配置暂不可用，重试');
+        this.applyRefreshFailure('invalid_llm_config', '配置暂不可用，重试', {
+          status: outcome.status, code: 'invalid_llm_config', requestId: outcome.requestId,
+        });
         return this.view();
       }
       const owner = this.currentOwnerKey();
       if (!owner) {
-        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试');
+        this.applyRefreshFailure('config_unavailable', '配置暂不可用，重试', {
+          status: outcome.status, code: 'config_unavailable', requestId: outcome.requestId,
+        });
         return this.view();
       }
       if (parsed.tokenSource === 'api_key' && parsed.key) {
@@ -788,6 +855,12 @@ export class PlatformLlmController {
         hasModel: Boolean(parsed.model),
         http: isHttpBaseUrl(parsed.baseUrl),
         hadConfig,
+        model: parsed.model,
+        capabilities: [...parsed.capabilities],
+        capabilitiesDeclared: parsed.capabilitiesDeclared,
+        baseUrlOrigin: normalizeOrigin(parsed.baseUrl),
+        mode: parsed.mode ?? null,
+        wire: this.config.wire,
       });
       return this.view();
     })();
@@ -1064,8 +1137,13 @@ export class PlatformLlmController {
     if (this.state === 'A') return { ok: false, error: LOCAL_MODE_UNAVAILABLE_IN_A_MESSAGE };
     // B(on) 本来就允许直接使用本地配置，无需特别 localMode；D 需手动选本地以避免自动切本地。
     if (this.state === 'B') return { ok: true };
-    // unavailable 下本地本来已可直接使用；不置 localMode、不取消刷新，避免打断自动恢复。
-    if (this.state === 'unavailable') return { ok: true };
+    // unavailable 下手动选本地进入 localMode（不静默切本地）；保留 5 分钟刷新自动恢复。
+    if (this.state === 'unavailable') {
+      this.localMode = true;
+      this.armRefreshTimer();
+      this.emit();
+      return { ok: true };
+    }
     this.localMode = true;
     this.cancelRefreshTimer();
     this.emit();

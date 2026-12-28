@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentSession,
   createBashToolDefinition,
@@ -9,6 +9,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { resolveToolDefinitions } from "../src/tool-registry.js";
 
 /**
  * Pi 1.0 起，模型可见工具集由会话内部的「工具注册表 + loadout」推导：
@@ -55,6 +56,36 @@ describe("pi 1.0 tool loadout", () => {
       expect(active).not.toContain("edit");
       expect(active).not.toContain("codemode");
       expect(active).not.toContain("tool_search");
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("lists knowledge-qa runtime tools in the system prompt <tools> section instead of (none)", async () => {
+    const cwd = tempDir();
+    const defs = resolveToolDefinitions(["knowledge.search", "knowledge.fetch_document"], {
+      cwd, workspaceRoot: cwd, requestAction: vi.fn(async () => ({ requestId: "r", status: "executed" as const, decision: { decision: "allow" as const, ruleId: "x", reason: "ok" }, result: { ok: true } })),
+    });
+    expect(defs.map((def) => def.name)).toEqual(["knowledge_search", "knowledge_fetch_document"]);
+    expect(defs.every((def) => typeof (def as any).promptSnippet === "string" && (def as any).promptSnippet.length > 0)).toBe(true);
+    const { session } = await createAgentSession({
+      cwd,
+      agentDir: cwd,
+      sessionManager: SessionManager.inMemory(cwd),
+      settingsManager: inMemorySettings(),
+      customTools: defs,
+      tools: defs.map((def) => def.name),
+      noTools: "builtin",
+    });
+    try {
+      expect(session.systemPrompt).toContain("<tools>");
+      expect(session.systemPrompt).toContain("knowledge_search");
+      expect(session.systemPrompt).not.toContain("<tools>\n(none)");
+      // The persisted system-message patch (sections.tools) must list knowledge_search, not (none).
+      const update = (session as any)._preparePromptAndToolLoadout((session as any)._currentBaseSystemPromptOptions());
+      expect(update?.sections?.tools).toContain('knowledge_search');
+      expect(update?.sections?.tools).toContain('knowledge_fetch_document');
+      expect(update?.sections?.tools).not.toContain('(none)');
     } finally {
       session.dispose();
     }

@@ -11,6 +11,8 @@ export interface PiToolDefinition {
   name: string;
   label: string;
   description: string;
+  /** Short one-line summary listed under Pi's system prompt <tools> section. */
+  promptSnippet?: string;
   parameters: unknown;
   annotations?: ToolAnnotations;
   execute: (
@@ -95,8 +97,10 @@ export function actionResultToToolResult(actionResult: ActionExecutionResult, op
 export function buildPiRuntimeTools(opts: { tools: Array<ToolDef | ExternalToolDefinition>; requestAction: (request: RuntimeActionRequest) => Promise<ActionExecutionResult> }): PiToolDefinition[] {
   return opts.tools.map((def) => {
     const sdkName = def.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const promptSnippet = def.description.replace(/\s+/g, ' ').trim().slice(0, 160);
     const definition = {
       name: sdkName, label: sdkName, description: def.description,
+      ...(promptSnippet ? { promptSnippet } : {}),
       parameters: jsonSchemaToTypeBox(def.params),
       async execute(toolCallId: string, params: Record<string, unknown>, _signal?: AbortSignal, _onUpdate?: unknown, ctx?: any) {
         const model = ctx?.model;

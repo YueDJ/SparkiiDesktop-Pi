@@ -8,6 +8,7 @@ export const PLATFORM_DISCONNECT_BODY = '无法连接平台，暂时无法使用
 export const PLATFORM_LOCAL_FALLBACK_OFF_COPY = '管理员已关闭本地模型后备，请稍后重试或联系管理员';
 export const PLATFORM_LOCAL_MODE_BAR_TEXT = '本地模型 · 用量不计入平台';
 export const PLATFORM_RECOVERED_TOAST = '已恢复平台连接，切回平台模型';
+export const PLATFORM_CONFIG_UNAVAILABLE_BAR_TEXT = '配置暂不可用，请稍后重试或联系管理员';
 
 export interface PlatformDisconnectDialogProps {
   open: boolean;
@@ -144,6 +145,23 @@ export function PlatformLlmStatusStrip({
         <button type="button" className="bw-link-btn" data-testid="platform-llm-disconnected-retry" onClick={onRetry}>重试</button>
         {localFallback !== 'off' && (
           <button type="button" className="bw-link-btn" data-testid="platform-llm-disconnected-local" onClick={onUseLocal}>配置本地模型</button>
+        )}
+      </div>
+    );
+  }
+  if (view.state === 'unavailable') {
+    const copy = view.error?.code === 'config_unavailable' || !view.error?.message
+      ? PLATFORM_CONFIG_UNAVAILABLE_BAR_TEXT
+      : view.error.message;
+    return (
+      <div className="platform-llm-status-strip platform-llm-status-strip--risk" data-testid="platform-llm-unavailable-bar">
+        <span data-testid="platform-llm-unavailable-bar-text">{copy}</span>
+        {localFallback === 'off' && (
+          <span data-testid="platform-llm-unavailable-bar-off">{PLATFORM_LOCAL_FALLBACK_OFF_COPY}</span>
+        )}
+        <button type="button" className="bw-link-btn" data-testid="platform-llm-unavailable-retry" onClick={onRetry}>重试</button>
+        {localFallback !== 'off' && (
+          <button type="button" className="bw-link-btn" data-testid="platform-llm-unavailable-local" onClick={onUseLocal}>配置本地模型</button>
         )}
       </div>
     );

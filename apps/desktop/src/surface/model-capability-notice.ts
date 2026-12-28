@@ -91,6 +91,7 @@ export function compatibilityIndex(
  */
 export function modelRequirementNotice(
   info: ModelCompatibilityInfo | null | undefined,
+  options: { platformManaged?: boolean } = {},
 ): ModelNotice | null {
   if (!info) return null;
 
@@ -113,7 +114,9 @@ export function modelRequirementNotice(
     return {
       level: 'hard',
       missing,
-      message: `当前模型缺少${what}${impact}，这个智能体没法正常工作。去「设置 → 大模型连接」换一个支持${what}的模型。`,
+      message: options.platformManaged
+        ? `当前模型缺少${what}${impact}，这个智能体没法正常工作。请联系管理员在平台配置该模型的${what}能力。`
+        : `当前模型缺少${what}${impact}，这个智能体没法正常工作。去「设置 → 大模型连接」换一个支持${what}的模型。`,
     };
   }
 

@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { resolveSessionModel, resolveThinkingLevel } from '../electron/main/workflow.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it, expect, vi } from 'vitest';
+import { selectModel, resolveSessionModel, resolveThinkingLevel } from '../electron/main/workflow.js';
+import { PLATFORM_PROVIDER_ID } from '../electron/main/platform-llm.js';
 
 describe('resolveSessionModel', () => {
   it('prefers an explicit model and splits provider/modelId', () => {
@@ -21,6 +25,61 @@ describe('resolveSessionModel', () => {
       { activeProviderId: 'deepseek', defaultModel: 'kimi-for-coding', routes: { chat: '' } },
       { model: null },
     )).toEqual({ provider: 'deepseek', modelId: 'kimi-for-coding' });
+  });
+
+  it('treats a legacy sparkii-gateway session model as unspecified when platformTarget is empty', () => {
+    for (const platformTarget of [null, undefined] as const) {
+      expect(resolveSessionModel(
+        { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+        { model: `${PLATFORM_PROVIDER_ID}/d892cb07cebe4f248afcadfe58f394b7` },
+        platformTarget,
+        false,
+      )).toEqual({ provider: 'deepseek', modelId: 'deepseek-flash' });
+    }
+    expect(resolveSessionModel(
+      { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+      { model: `${PLATFORM_PROVIDER_ID}/d892cb07cebe4f248afcadfe58f394b7` },
+      null,
+      true,
+    )).toBeNull();
+  });
+
+  it('still prefers a live platform target over the legacy session model', () => {
+    expect(resolveSessionModel(
+      { activeProviderId: 'deepseek', defaultModel: 'deepseek-flash' },
+      { model: `${PLATFORM_PROVIDER_ID}/old-model` },
+      { provider: PLATFORM_PROVIDER_ID, modelId: 'new-model' },
+      false,
+    )).toEqual({ provider: PLATFORM_PROVIDER_ID, modelId: 'new-model' });
+  });
+});
+
+describe('selectModel legacy platform session fallback', () => {
+  it('sends a local set_model and never sparkii-gateway when platformTarget is empty', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'select-model-legacy-'));
+    try {
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        activeProviderId: 'deepseek',
+        defaultModel: 'deepseek-flash',
+      }));
+      const sent: any[] = [];
+      const client = { send: vi.fn(async (command: any) => { sent.push(command); return { success: true }; }) };
+      const syncPiModelConfig = vi.fn(async () => {});
+      const rt: any = {
+        dataDir,
+        platformLlm: { activeModelTarget: () => null, blocksLocalFallback: () => false },
+        pool: { get: () => client },
+        chatSessions: { get: () => ({ model: `${PLATFORM_PROVIDER_ID}/d892cb07cebe4f248afcadfe58f394b7` }) },
+        keyFor: async (provider: string) => provider === 'deepseek' ? 'sk-local' : null,
+        syncPiModelConfig,
+      };
+      await selectModel(rt, 'chat', 's1');
+      expect(sent).toContainEqual({ type: 'set_model', provider: 'deepseek', modelId: 'deepseek-flash' });
+      expect(sent.some((command) => command.provider === PLATFORM_PROVIDER_ID)).toBe(false);
+      expect(syncPiModelConfig).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
 

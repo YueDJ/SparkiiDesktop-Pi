@@ -1,37 +1,45 @@
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
+
 type TitleEntry = {
   kind: string;
   role?: string;
   text?: string;
   streaming?: boolean;
+  provider?: string;
 };
 
 export function placeholderOf(userText: string): string {
   return userText.trim().slice(0, 20) || '新对话';
 }
 
-function firstMessageText(entries: readonly TitleEntry[], role: 'user' | 'assistant'): string | undefined {
+function firstMessageEntry(entries: readonly TitleEntry[], role: 'user' | 'assistant'): { text: string; provider?: string } | undefined {
   for (const entry of entries) {
     if (entry.kind !== 'message' || entry.role !== role || entry.streaming) continue;
     const text = entry.text?.trim() ?? '';
-    if (text) return text;
+    if (text) return { text, ...(entry.provider ? { provider: entry.provider } : {}) };
   }
   return undefined;
 }
 
 export function firstUserText(entries: readonly TitleEntry[]): string | undefined {
-  return firstMessageText(entries, 'user');
+  return firstMessageEntry(entries, 'user')?.text;
 }
 
 export function firstAssistantText(entries: readonly TitleEntry[]): string | undefined {
-  return firstMessageText(entries, 'assistant');
+  const entry = firstMessageEntry(entries, 'assistant');
+  return entry === undefined ? undefined : stripDoneSentinelsForProvider(entry.text, entry.provider);
 }
 
-export function shortTitlePrompt(userText: string, assistantText: string): string {
+export function firstAssistantProvider(entries: readonly TitleEntry[]): string | undefined {
+  return firstMessageEntry(entries, 'assistant')?.provider;
+}
+
+export function shortTitlePrompt(userText: string, assistantText: string, assistantProvider?: string): string {
   return [
     '请根据下面的对话写一个不超过20字的会话标题。',
     '只输出标题，不要解释，不要引号。',
     `用户：${userText}`,
-    `助手：${assistantText}`,
+    `助手：${stripDoneSentinelsForProvider(assistantText, assistantProvider)}`,
   ].join('\n');
 }
 

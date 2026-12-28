@@ -1,4 +1,5 @@
 import { toolResultFailed } from './chat-detail-level.js';
+import { stripDoneSentinelsForProvider } from './trailing-sentinel.js';
 
 /**
  * Pi 的事件与条目类型是开放集合：管道整包透传，未知 `type` 也要留在列表里（详情级默认 debug）。
@@ -37,6 +38,8 @@ export type ChatEntry =
       role: 'user' | 'assistant';
       text: string;
       thinking?: string;
+      /** Provider identity (e.g. sparkii-gateway) used for source-aware [DONE] cleanup. */
+      provider?: string;
       streaming: boolean;
     }
   | {
@@ -68,6 +71,7 @@ const id = (prefix: string) => `${prefix}${Date.now()}-${Math.random().toString(
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
+
 
 function contentText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -221,9 +225,12 @@ function timelineEntry(type: TimelineEventType, raw: unknown): ChatEntry {
   };
 }
 
-function pushMessage(out: ChatEntry[], role: 'user' | 'assistant', text: string, thinking?: string) {
+function pushMessage(out: ChatEntry[], role: 'user' | 'assistant', text: string, thinking?: string, provider?: string) {
   if (!text && !thinking) return;
-  out.push({ kind: 'message', id: id('m'), role, text, thinking, streaming: false });
+  out.push({
+    kind: 'message', id: id('m'), role, text, thinking, streaming: false,
+    ...(role === 'assistant' && provider ? { provider } : {}),
+  });
 }
 
 function normalizeToolArguments(raw: unknown): Record<string, unknown> {
@@ -248,14 +255,16 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
     const message = asRecord(record.message);
     const role = String(message.role ?? '');
     const content = message.content;
-    const text = typeof message.text === 'string' ? message.text : contentText(content);
+    const provider = typeof message.provider === 'string' ? message.provider : undefined;
+    const rawText = typeof message.text === 'string' ? message.text : contentText(content);
+    const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
     const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(content);
     if (role === 'user') {
       pushMessage(out, 'user', text);
       return;
     }
     if (role === 'assistant') {
-      pushMessage(out, 'assistant', text, thinking);
+      pushMessage(out, 'assistant', text, thinking, provider);
       if (Array.isArray(content)) {
         for (const block of content) {
           const blockRec = asRecord(block);
@@ -358,10 +367,15 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
   for (const message of messages) {
     const record = asRecord(message);
     const role = record.role === 'user' ? 'user' : record.role === 'assistant' ? 'assistant' : null;
-    const text = typeof record.text === 'string' ? record.text : contentText(record.content);
+    const provider = typeof record.provider === 'string' ? record.provider : undefined;
+    const rawText = typeof record.text === 'string' ? record.text : contentText(record.content);
+    const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
     const thinking = typeof record.thinking === 'string' ? record.thinking : contentThinking(record.content);
     if (role && (text || thinking)) {
-      out.push({ kind: 'message', id: `m${n++}`, role, text, thinking, streaming: false });
+      out.push({
+        kind: 'message', id: `m${n++}`, role, text, thinking, streaming: false,
+        ...(role === 'assistant' && provider ? { provider } : {}),
+      });
     }
   }
   return out;
@@ -379,23 +393,29 @@ function streamingSlotIndex(entries: ChatEntry[]): number {
   return -1;
 }
 
-function messageText(message: Record<string, unknown>): { text: string; thinking?: string } {
+function messageText(message: Record<string, unknown>): { text: string; thinking?: string; provider?: string } {
   return {
     text: typeof message.text === 'string' ? message.text : contentText(message.content),
     thinking: typeof message.thinking === 'string' ? message.thinking : contentThinking(message.content),
+    ...(typeof message.provider === 'string' ? { provider: message.provider } : {}),
   };
 }
 
 /** 末条已是相同文本的同角色气泡则跳过，其余追加（`appendMessage` 不发 `entry_appended`，两条路都要能画）。 */
-function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', text: string, thinking?: string): ChatEntry[] {
+function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', rawText: string, thinking?: string, provider?: string): ChatEntry[] {
+  const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
   if (!text && !thinking) return entries;
   const last = entries[entries.length - 1];
   if (last?.kind === 'message' && last.role === role && last.text === text) return entries;
-  return [...entries, { kind: 'message', id: id('m'), role, text, thinking, streaming: false }];
+  return [...entries, {
+    kind: 'message', id: id('m'), role, text, thinking, streaming: false,
+    ...(role === 'assistant' && provider ? { provider } : {}),
+  }];
 }
 
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
-  const { text, thinking } = messageText(message);
+  const { text: rawText, thinking, provider } = messageText(message);
+  const text = stripDoneSentinelsForProvider(rawText, provider);
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
     if (!streaming && !text && !thinking) return entries;
@@ -432,8 +452,12 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
     if (role !== 'assistant') return entries;
     // 全文换槽。`delta` 是 Pi 内部「这一 tick 新字」，不当合成规则用。
     if (type === 'message_start' && streamingSlotIndex(entries) < 0) {
-      const { text, thinking } = messageText(message);
-      return [...entries, { kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming: true }];
+      const { text: rawText, thinking, provider } = messageText(message);
+      const text = stripDoneSentinelsForProvider(rawText, provider);
+      return [...entries, {
+        kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming: true,
+        ...(provider ? { provider } : {}),
+      }];
     }
     return replaceStreamingSlot(entries, message, type !== 'message_end');
   }
@@ -448,8 +472,8 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
         normalizeSessionEntry(entry, out);
         return out.length ? [...entries, ...out] : entries;
       }
-      const { text, thinking } = messageText(message);
-      return appendUniqueMessage(entries, role, text, thinking);
+      const { text, thinking, provider } = messageText(message);
+      return appendUniqueMessage(entries, role, text, thinking, provider);
     }
     const out: ChatEntry[] = [];
     normalizeSessionEntry(entry, out);
