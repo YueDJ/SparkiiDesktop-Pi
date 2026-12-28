@@ -8,6 +8,7 @@
     "./pi-timeline": "./src/patterns/pi-timeline.ts",
     "./thinking-levels": "./src/patterns/thinking-levels.ts",
     "./chat-detail-level": "./src/patterns/chat-detail-level.ts",
+    "./trailing-sentinel": "./src/patterns/trailing-sentinel.ts",
     "./styles.css": "./src/styles.css"
   },
   "scripts": { "typecheck": "tsc --noEmit -p tsconfig.json" },

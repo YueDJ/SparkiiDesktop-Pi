@@ -4,6 +4,7 @@ import type { MemoryService, AddMemoryRequest } from './service.js';
 import { recordMemoryError } from './fts.js';
 import { readSessionMaterial, type SessionMaterial } from './material.js';
 import { parseExtraction, trigramSimilarity, type ExtractedOp } from './ops.js';
+import { doneSentinelSourceForProvider } from '../../../shared/trailing-sentinel.js';
 import { normalizeTextHash } from './types.js';
 
 export interface ExtractionContext {
@@ -150,7 +151,7 @@ export class ExtractionScheduler {
       }
       let parsed;
       try {
-        parsed = parseExtraction(raw);
+        parsed = parseExtraction(raw, doneSentinelSourceForProvider(target.provider));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         recordMemoryError(this.deps.errors, 'extract-parse', message);

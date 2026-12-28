@@ -99,7 +99,7 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
   ): Promise<Response> {
     const base = credential.baseUrl.replace(/\/+$/, '');
     const accept = headerValue(headers, 'accept') ?? 'application/json';
-    if (pathname.endsWith('/models')) {
+    if (pathname === '/api/v1/llm/v1/models') {
       return fetchImpl(`${base}/models`, {
         method: 'GET',
         headers: {
@@ -194,7 +194,7 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
     };
 
     const isCompletions = pathname.endsWith('/chat/completions');
-    const isModels = pathname.endsWith('/models');
+    const isModels = pathname === '/api/v1/llm/v1/models';
     if (!isCompletions && !isModels) {
       return finish(jsonError(404, 'not_found', 'not found', 'invalid_request_error'));
     }

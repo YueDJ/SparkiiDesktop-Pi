@@ -940,7 +940,7 @@ export interface SparkiiApi {
   getChatState(sessionId: string): Promise<ChatQueueState>;
   queueMutate(sessionId: string, mutation: ChatQueueMutation): Promise<{ ok: boolean; steering: string[]; followUp: string[] }>;
   setChatTitle(sessionId: string, title: string, source?: 'user' | 'agent'): Promise<{ ok: boolean; reason?: 'locked' }>;
-  completeText(sessionId: string, text: string): Promise<{ ok: boolean; text?: string }>;
+  completeText(sessionId: string, text: string): Promise<{ ok: boolean; text?: string; provider?: string }>;
   listMemories(): Promise<MemoryListResultApi>;
   addMemory(req: MemoryAddRequestApi): Promise<MemoryEntryViewApi>;
   updateMemory(id: string, patch: { text?: string; pinned?: boolean; status?: 'active' | 'superseded' }): Promise<MemoryEntryViewApi>;

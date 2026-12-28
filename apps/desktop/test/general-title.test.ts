@@ -14,6 +14,7 @@ type MessageEntry = {
   text: string;
   streaming: boolean;
   thinking?: string;
+  provider?: string;
 };
 
 const user = (text: string, over: Partial<MessageEntry> = {}): MessageEntry => ({
@@ -63,9 +64,18 @@ describe('first message extractors', () => {
     expect(firstAssistantText([assistant('半句', { streaming: true })])).toBeUndefined();
   });
 
-  it('strips trailing [DONE] sentinels but keeps body mentions', () => {
-    expect(firstAssistantText([assistant('你好[DONE][DONE]')])).toBe('你好');
-    expect(firstAssistantText([assistant('请解释 [DONE] 标记')])).toBe('请解释 [DONE] 标记');
+  it('strips trailing [DONE] sentinels only for platform provider and keeps body/code endings', () => {
+    expect(firstAssistantText([assistant('你好[DONE][DONE]', { provider: 'sparkii-gateway' })])).toBe('你好');
+    expect(firstAssistantText([assistant('你好[DONE]', { provider: 'deepseek' })])).toBe('你好[DONE]');
+    expect(firstAssistantText([assistant('你好[DONE]')])).toBe('你好[DONE]');
+    expect(firstAssistantText([assistant('请解释 [DONE] 标记', { provider: 'sparkii-gateway' })]))
+      .toBe('请解释 [DONE] 标记');
+    expect(firstAssistantText([assistant('结束标记是 [DONE]', { provider: 'sparkii-gateway' })]))
+      .toBe('结束标记是 [DONE]');
+    expect(firstAssistantText([assistant('data: [DONE]', { provider: 'sparkii-gateway' })]))
+      .toBe('data: [DONE]');
+    expect(firstAssistantText([assistant('```ts\ncode\n[DONE]', { provider: 'sparkii-gateway' })]))
+      .toBe('```ts\ncode\n[DONE]');
   });
 });
 
@@ -132,11 +142,15 @@ describe('shortTitlePrompt', () => {
     expect(prompt).toContain('只输出标题');
   });
 
-  it('strips trailing [DONE] from the assistant side without deleting normal mentions', () => {
-    const prompt = shortTitlePrompt('用户句', '助手回答[DONE][DONE]');
+  it('strips trailing [DONE] from the assistant side only for platform provider without deleting normal mentions', () => {
+    const prompt = shortTitlePrompt('用户句', '助手回答[DONE][DONE]', 'sparkii-gateway');
     expect(prompt).toContain('助手回答');
     expect(prompt).not.toContain('[DONE]');
-    const mention = shortTitlePrompt('用户句', '请解释 [DONE] 标记');
+    expect(shortTitlePrompt('用户句', '助手回答[DONE]', 'deepseek')).toContain('助手回答[DONE]');
+    expect(shortTitlePrompt('用户句', '助手回答[DONE]')).toContain('助手回答[DONE]');
+    const mention = shortTitlePrompt('用户句', '请解释 [DONE] 标记', 'sparkii-gateway');
     expect(mention).toContain('请解释 [DONE] 标记');
+    expect(shortTitlePrompt('用户句', '结束标记是 [DONE]', 'sparkii-gateway'))
+      .toContain('结束标记是 [DONE]');
   });
 });

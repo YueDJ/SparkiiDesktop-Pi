@@ -590,7 +590,7 @@ describe('knowledge-qa surface', () => {
 
   it('strips trailing [DONE] from the knowledge-qa title prompt and completed title', async () => {
     const api = makeApi({
-      completeText: vi.fn().mockResolvedValue({ ok: true, text: '知识标题[DONE]' }),
+      completeText: vi.fn().mockResolvedValue({ ok: true, text: '知识标题[DONE]', provider: 'sparkii-gateway' }),
     });
     const userText = '帮我查一下高温津贴发放标准怎么规定';
     const placeholder = userText.slice(0, 20);
@@ -602,7 +602,7 @@ describe('knowledge-qa surface', () => {
         session={{
           entries: [
             { kind: 'message', id: 'u1', role: 'user', text: userText, streaming: false },
-            { kind: 'message', id: 'a1', role: 'assistant', text: '按日计发[DONE][DONE]', streaming: false },
+            { kind: 'message', id: 'a1', role: 'assistant', text: '按日计发[DONE][DONE]', streaming: false, provider: 'sparkii-gateway' },
           ],
           streaming: false,
           meta: {},

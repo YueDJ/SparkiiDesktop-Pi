@@ -8,7 +8,8 @@
 import { useEffect, useRef } from 'react';
 import { StandardChatSurface, type StandardChatProps } from './standard-chat-bid.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
-import { decideTitle, firstAssistantText, firstUserText, placeholderOf } from './title.js';
+import { decideTitle, firstAssistantProvider, firstAssistantText, firstUserText, placeholderOf } from './title.js';
+import { stripDoneSentinelsForProvider } from '../../../shared/trailing-sentinel.js';
 
 function sparkiiApi(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;
@@ -35,6 +36,7 @@ export default function BidChatSurface(props: StandardChatProps) {
     }
     // entries 还是切换那一帧的那批（等价于没读到本会话的内容）→ 不拿它起标题。
     if (seen.entries === session.entries) return;
+    const assistantProvider = firstAssistantProvider(session.entries);
     const decision = decideTitle({
       currentTitle: title,
       firstUserText: firstUserText(session.entries),
@@ -52,7 +54,7 @@ export default function BidChatSurface(props: StandardChatProps) {
     }
     void (async () => {
       const result = await api.completeText?.(sessionId, decision.prompt);
-      const next = String(result?.text ?? '').trim().slice(0, 20);
+      const next = stripDoneSentinelsForProvider(String(result?.text ?? ''), result?.provider ?? assistantProvider).trim().slice(0, 20);
       if (!result?.ok || !next) return;
       await api.setChatTitle?.(sessionId, next, 'agent');
     })();

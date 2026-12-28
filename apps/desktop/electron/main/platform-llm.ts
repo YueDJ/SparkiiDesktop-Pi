@@ -367,9 +367,12 @@ export class PlatformLlmController {
    */
   blocksLocalFallback(): boolean {
     if (this.localMode) return false;
-    if (this.state === 'B' || this.state === 'D' || this.state === 'unavailable') {
-      return this.localFallback() === 'off';
+    if (this.state === 'unavailable') {
+      // 平台配置不可用且没有最后有效配置（108/103、初始 5xx/404、B 后刷新失败）或管理员关闭本地后备：
+      // 阻断自动回落本地；用户手动 useLocalModel() 进入 localMode 后才解除。
+      return this.localFallback() === 'off' || !this.config;
     }
+    if (this.state === 'B' || this.state === 'D') return this.localFallback() === 'off';
     return false;
   }
 

@@ -86,7 +86,7 @@ import {
 } from './rag-grounding.js';
 import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId, type ProviderApi } from './provider-catalog.js';
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
-import { stripTrailingDoneSentinels } from '../../shared/trailing-sentinel.js';
+import { doneSentinelSourceForProvider, stripDoneSentinelsForProvider, stripTrailingDoneSentinels } from '../../shared/trailing-sentinel.js';
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';
@@ -291,16 +291,18 @@ function parseSessionInputs(raw: string | null | undefined): { path: string; nam
 function assistantText(message: unknown): string {
   const rec = (message ?? {}) as Record<string, unknown>;
   const content = rec.content;
-  if (typeof content === 'string') return stripTrailingDoneSentinels(content);
+  const provider = typeof rec.provider === 'string' ? rec.provider : undefined;
+  if (typeof content === 'string') return stripDoneSentinelsForProvider(content, provider);
   if (Array.isArray(content)) {
-    return stripTrailingDoneSentinels(content
+    const text = content
       .map((block) => {
         const b = (block ?? {}) as Record<string, unknown>;
         return b.type === 'text' ? String(b.text ?? '') : '';
       })
-      .join(''));
+      .join('');
+    return stripDoneSentinelsForProvider(text, provider);
   }
-  return typeof rec.text === 'string' ? stripTrailingDoneSentinels(rec.text) : '';
+  return typeof rec.text === 'string' ? stripDoneSentinelsForProvider(rec.text, provider) : '';
 }
 
 function lastAssistantOfBranch(entries: unknown[]): unknown | null {
@@ -422,7 +424,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const platformBlocksLocal = () => rt.platformLlm?.blocksLocalFallback?.() ?? false;
   const platformRoutingBlocked = (): boolean => !platformModelTarget() && platformBlocksLocal();
   const platformRoutingBlockedMessage = (): string => (
-    rt.platformLlm?.view?.()?.state === 'unavailable' && rt.platformLlm?.localFallback?.() !== 'off'
+    rt.platformLlm?.view?.()?.state === 'unavailable' && rt.platformLlm?.localFallback?.() === 'on'
       ? PLATFORM_CONFIG_UNAVAILABLE_MESSAGE
       : LOCAL_FALLBACK_DISABLED_MESSAGE
   );
@@ -633,7 +635,9 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
   const memoryTarget = async () => {
     const settings = await loadSettings(rt.dataDir);
     const platformTarget = platformModelTarget();
-    return resolveModelTarget(settings, 'memory', platformTarget, platformBlocksLocal()) ?? resolveModelTarget(settings, 'default', platformTarget, platformBlocksLocal());
+    const target = resolveModelTarget(settings, 'memory', platformTarget, platformBlocksLocal()) ?? resolveModelTarget(settings, 'default', platformTarget, platformBlocksLocal());
+    if (target?.provider === PLATFORM_PROVIDER_ID) await rt.syncPiModelConfig?.();
+    return target;
   };
   const acquireMemorySlot = async (
     target: { provider: string; modelId: string },
@@ -655,7 +659,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
           text,
         });
         if (!resp.success) throw new Error(resp.error ?? 'memory complete failed');
-        return String(resp.data ?? '').trim();
+        return stripDoneSentinelsForProvider(String(resp.data ?? ''), modelTarget.provider).trim();
       },
     };
   };
@@ -4949,8 +4953,8 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     });
     assertBinding();
     if (!resp.success) return { ok: false };
-    const out = stripTrailingDoneSentinels(String(resp.data ?? '')).trim();
-    return out ? { ok: true, text: out } : { ok: false };
+    const out = stripTrailingDoneSentinels(String(resp.data ?? ''), doneSentinelSourceForProvider(target.provider)).trim();
+    return out ? { ok: true, text: out, provider: target.provider } : { ok: false };
   });
 
   ipcMain.handle('sparkii:setChatModel', async (_e, sessionId: string, model: string | null) => {

@@ -79,9 +79,11 @@ describe('memory extraction', () => {
 
   it('JSON 协议 fail closed：畸形/越界/非法 op 整批抛错', () => {
     expect(() => parseExtraction(VALID)).not.toThrow();
-    expect(() => parseExtraction(`${VALID}[DONE]`)).not.toThrow();
-    expect(() => parseExtraction(`${VALID}[DONE][DONE]\n`)).not.toThrow();
-    expect(parseExtraction(`${VALID}[DONE]`).sessionSummary).toBe('用户明确了汇报格式偏好');
+    expect(() => parseExtraction(`${VALID}[DONE]`, 'platform')).not.toThrow();
+    expect(() => parseExtraction(`${VALID}[DONE][DONE]\n`, 'platform')).not.toThrow();
+    expect(parseExtraction(`${VALID}[DONE]`, 'platform').sessionSummary).toBe('用户明确了汇报格式偏好');
+    expect(() => parseExtraction(`${VALID}[DONE]`, 'local')).toThrow('提炼输出不是合法 JSON');
+    expect(() => parseExtraction(`${VALID}[DONE]`)).toThrow('提炼输出不是合法 JSON');
     expect(() => parseExtraction('{not json')).toThrow();
     expect(() => parseExtraction(JSON.stringify({ sessionSummary: 'x', topics: [], ops: [{ op: 'ADD', text: '' }] }))).toThrow();
     expect(() => parseExtraction(JSON.stringify({ sessionSummary: 'x', topics: [], ops: Array(6).fill({ op: 'NOOP' }) }))).toThrow();
@@ -101,8 +103,10 @@ describe('memory extraction', () => {
     expect(() => parseExtraction(JSON.stringify(payload))).toThrow();
   });
 
-  it('端到端：尾部 [DONE] 哨兵后的 JSON 仍可提炼且摘要不含哨兵', async () => {
-    const s = scheduler(async () => `${VALID}[DONE][DONE]`);
+  it('端到端：平台 provider 尾部 [DONE] 哨兵后的 JSON 仍可提炼且摘要不含哨兵', async () => {
+    const s = scheduler(async () => `${VALID}[DONE][DONE]`, {
+      target: () => ({ provider: 'sparkii-gateway', modelId: 'm' }),
+    });
     const result = await s.flush('sess-done-sentinel');
     expect(result.opsApplied).toBe(1);
     expect(result.summary).toBe('用户明确了汇报格式偏好');
@@ -110,6 +114,15 @@ describe('memory extraction', () => {
     const pending = service.list().pending;
     expect(pending).toHaveLength(1);
     expect(pending[0].text).not.toContain('[DONE]');
+  });
+
+  it('端到端：本地 provider 尾部 [DONE] 不剥，按非法 JSON 整批丢弃', async () => {
+    const s = scheduler(async () => `${VALID}[DONE]`, {
+      target: () => ({ provider: 'deepseek', modelId: 'deepseek-flash' }),
+    });
+    const result = await s.flush('sess-local-done');
+    expect(result).toMatchObject({ skipped: 'parse-failed', opsApplied: 0 });
+    expect(service.store.listEpisodes()).toHaveLength(0);
   });
 
   it('端到端：对话增量 → pending（含来源 excerpt）→ 批准 → 下一条会话注入', async () => {

@@ -15,7 +15,7 @@ import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
-import { stripTrailingDoneSentinels } from '../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '../../shared/trailing-sentinel.js';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -342,19 +342,21 @@ export async function selectModel(
   return { provider, modelId };
 }
 
-function assistantTextFromMessage(message: unknown): string {
+function assistantTextFromMessage(message: unknown, fallbackProvider?: string): string {
   const rec = message && typeof message === 'object' ? message as Record<string, unknown> : {};
   const content = rec.content;
-  if (typeof content === 'string') return stripTrailingDoneSentinels(content);
+  const provider = typeof rec.provider === 'string' ? rec.provider : fallbackProvider;
+  if (typeof content === 'string') return stripDoneSentinelsForProvider(content, provider);
   if (Array.isArray(content)) {
-    return stripTrailingDoneSentinels(content
+    const text = content
       .map((block) => {
         const b = block && typeof block === 'object' ? block as Record<string, unknown> : {};
         return b.type === 'text' ? String(b.text ?? '') : '';
       })
-      .join(''));
+      .join('');
+    return stripDoneSentinelsForProvider(text, provider);
   }
-  return typeof rec.text === 'string' ? stripTrailingDoneSentinels(rec.text) : '';
+  return typeof rec.text === 'string' ? stripDoneSentinelsForProvider(rec.text, provider) : '';
 }
 
 export async function sendPromptForSession(
@@ -420,7 +422,7 @@ export async function sendPromptForSession(
       return;
     }
     if ((e.type === 'message_update' || e.type === 'message_end') && e.message) {
-      acc = assistantTextFromMessage(e.message);
+      acc = assistantTextFromMessage(e.message, target?.provider);
     }
     // Pi 在有界重试前也会派发 agent_end（带 willRetry:true），只有非重试的 agent_end 才是本轮终态。
     if (e.type === 'agent_settled' || (e.type === 'agent_end' && e.willRetry !== true)) finish();

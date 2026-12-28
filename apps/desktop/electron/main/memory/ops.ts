@@ -1,4 +1,4 @@
-import { stripTrailingDoneSentinels } from '../../../shared/trailing-sentinel.js';
+import { stripTrailingDoneSentinels, type DoneSentinelSource } from '../../../shared/trailing-sentinel.js';
 
 export interface ExtractedOp {
   op: 'ADD' | 'UPDATE' | 'SUPERSEDE' | 'NOOP';
@@ -28,10 +28,10 @@ function optionalString(value: unknown): string {
 }
 
 /** fail closed：任何字段非法整批抛错，调用方丢弃整批并落 errors.db。 */
-export function parseExtraction(raw: string): ParsedExtraction {
+export function parseExtraction(raw: string, source: DoneSentinelSource = 'unknown'): ParsedExtraction {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripTrailingDoneSentinels(raw));
+    parsed = JSON.parse(stripTrailingDoneSentinels(raw, source));
   } catch {
     throw new Error('提炼输出不是合法 JSON');
   }
