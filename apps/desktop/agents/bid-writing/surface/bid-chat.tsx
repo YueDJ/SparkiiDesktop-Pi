@@ -9,7 +9,7 @@ import { useEffect, useRef } from 'react';
 import { StandardChatSurface, type StandardChatProps } from './standard-chat-bid.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 import { decideTitle, firstAssistantProvider, firstAssistantText, firstUserText, placeholderOf } from './title.js';
-import { stripDoneSentinelsForProvider } from '../../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 function sparkiiApi(): SparkiiApi {
   return ((window as unknown as { sparkii?: SparkiiApi }).sparkii ?? {}) as SparkiiApi;

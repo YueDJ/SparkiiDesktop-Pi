@@ -15,7 +15,7 @@ import { allocateAutoWorkspace } from './workspace.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
-import { stripDoneSentinelsForProvider } from '../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 export interface BrokerMeta {
   sessionId: string;

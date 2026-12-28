@@ -4,7 +4,7 @@ import type { MemoryService, AddMemoryRequest } from './service.js';
 import { recordMemoryError } from './fts.js';
 import { readSessionMaterial, type SessionMaterial } from './material.js';
 import { parseExtraction, trigramSimilarity, type ExtractedOp } from './ops.js';
-import { doneSentinelSourceForProvider } from '../../../shared/trailing-sentinel.js';
+import { doneSentinelSourceForProvider } from '@sparkii/ui/trailing-sentinel';
 import { normalizeTextHash } from './types.js';
 
 export interface ExtractionContext {

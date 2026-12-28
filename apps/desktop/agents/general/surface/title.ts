@@ -1,4 +1,4 @@
-import { stripDoneSentinelsForProvider } from '../../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 type TitleEntry = {
   kind: string;

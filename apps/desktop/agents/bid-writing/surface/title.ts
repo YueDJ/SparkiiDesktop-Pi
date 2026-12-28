@@ -2,7 +2,7 @@
  * FORKED 2026-11-23 from agents/general/surface/title.ts.
  * Bid-writing owns this copy; two-phase titles must not touch general chat.
  */
-import { stripDoneSentinelsForProvider } from '../../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 type TitleEntry = {
   kind: string;

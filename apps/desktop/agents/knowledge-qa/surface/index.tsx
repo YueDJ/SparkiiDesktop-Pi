@@ -8,7 +8,7 @@ import {
   RAG_REFUSE_TEXT,
 } from '../../../src/surface/knowledge-citations.js';
 import { decideTitle, firstAssistantProvider, firstAssistantText, firstUserText, placeholderOf } from '../../general/surface/title.js';
-import { stripDoneSentinelsForProvider } from '../../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 import type { KnowledgeSelection } from '../../../electron/preload/api-types.js';
 import type { SparkiiApi } from '../../../src/types/sparkii-api.js';
 

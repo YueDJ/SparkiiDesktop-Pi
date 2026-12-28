@@ -86,7 +86,7 @@ import {
 } from './rag-grounding.js';
 import { buildProviderList, findReservedProviderConflict, isReservedKnowledgeProviderId, type ProviderApi } from './provider-catalog.js';
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
-import { doneSentinelSourceForProvider, stripDoneSentinelsForProvider, stripTrailingDoneSentinels } from '../../shared/trailing-sentinel.js';
+import { doneSentinelSourceForProvider, stripDoneSentinelsForProvider, stripTrailingDoneSentinels } from '@sparkii/ui/trailing-sentinel';
 import { allocateAutoWorkspace, assertAgentId, ensureWorkspaceDir } from './workspace.js';
 import { relocateWorkspace, type RelocateResult } from './workspace-relocation.js';
 import { buildAgentSaddle } from './saddle.js';

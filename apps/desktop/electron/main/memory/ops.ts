@@ -1,4 +1,4 @@
-import { stripTrailingDoneSentinels, type DoneSentinelSource } from '../../../shared/trailing-sentinel.js';
+import { stripTrailingDoneSentinels, type DoneSentinelSource } from '@sparkii/ui/trailing-sentinel';
 
 export interface ExtractedOp {
   op: 'ADD' | 'UPDATE' | 'SUPERSEDE' | 'NOOP';

@@ -25,7 +25,7 @@ import {
 } from '@sparkii/ui';
 import type { CustomSessionEntry } from './contract.js';
 import { parseUserContextMessage } from './context-message.js';
-import { stripDoneSentinelsForProvider } from '../../shared/trailing-sentinel.js';
+import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
 
 export type AssistantChatEntry = {
   kind: 'message';

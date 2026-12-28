@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripTrailingDoneSentinels } from '../shared/trailing-sentinel.js';
+import { stripTrailingDoneSentinels } from '@sparkii/ui/trailing-sentinel';
 
 describe('stripTrailingDoneSentinels', () => {
   it('platform source removes platform-appended trailing [DONE] sentinels', () => {
