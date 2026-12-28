@@ -6,6 +6,17 @@ import { containsContactData, redactContactData } from '@sparkii/connectors/src/
 export { containsContactData, redactContactData };
 
 export const AGENT_ID = 'tender-radar';
+export const UNCONFIGURED_RADAR_ERROR = '招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。';
+export const UNCONFIGURED_RADAR_ERROR_MANAGED = '招标雷达尚未配置。请联系管理员在平台侧完成招标雷达配置后重试。';
+export const UNCONFIGURED_CHAT_REASON = '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。';
+export const UNCONFIGURED_CHAT_REASON_MANAGED = '招标雷达尚未配置，暂不能对话。请联系管理员在平台侧完成招标雷达配置后重试。';
+/** 平台托管态隐藏了「设置 → 知识与数据」，未配置时只能指向平台侧管理员；本机非托管保留设置入口。 */
+export function unconfiguredRadarCopy(platformManaged: boolean): string {
+  return platformManaged ? UNCONFIGURED_RADAR_ERROR_MANAGED : UNCONFIGURED_RADAR_ERROR;
+}
+export function unconfiguredChatReason(platformManaged: boolean): string {
+  return platformManaged ? UNCONFIGURED_CHAT_REASON_MANAGED : UNCONFIGURED_CHAT_REASON;
+}
 export type Scope = 'all' | 'team' | 'private';
 export type DetailTab = 'team' | 'personal' | 'original' | 'attachments' | 'timeline' | 'cases';
 export interface LocalAttachment { id: string; name: string; size: number; type?: string; storagePath?: string }

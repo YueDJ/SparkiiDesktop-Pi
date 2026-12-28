@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TenderRadarClient, TenderRadarMockTransport, type Tender } from '../../../packages/connectors/src/tender-radar/index.js';
-import { attachmentName, buildViewSnapshot, containsContactData, formatWhen, openableInPlace, safeFilename, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
+import { attachmentName, buildViewSnapshot, containsContactData, formatWhen, openableInPlace, safeFilename, unconfiguredChatReason, unconfiguredRadarCopy, DEFAULT_FILTERS, filterOpportunities, localExport, parseAnnouncementLocally, privateTabs, redactContactData, scoreLocally, type PersonalNote, type PrivateOpportunity } from '../agents/tender-radar/surface/model.js';
 import { money } from '../agents/tender-radar/surface/components/radar-list.js';
 import { privacyTransition } from '../agents/tender-radar/surface/privacy-session.js';
 import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js';
@@ -309,5 +309,17 @@ describe('main-process gate denials never read as a network failure', () => {
       .toBe('提交的内容不符合要求，请检查后重试。');
     expect((await catchWrite({ code: 'HTTP_ERROR', message: 'external service returned an error', status: 404 })).code).toBe('NOT_FOUND');
     expect((await catchWrite({ code: 'HTTP_ERROR', message: 'external service returned an error', status: 503 })).code).toBe('SERVICE_UNAVAILABLE');
+  });
+});
+
+describe('Tender Radar unconfigured copy', () => {
+  it('points platform-managed installs to the administrator and keeps the settings entry only for local installs', () => {
+    expect(unconfiguredRadarCopy(true)).toContain('管理员');
+    expect(unconfiguredRadarCopy(true)).not.toContain('知识与数据');
+    expect(unconfiguredRadarCopy(true)).not.toContain('设置');
+    expect(unconfiguredChatReason(true)).toContain('管理员');
+    expect(unconfiguredChatReason(true)).not.toContain('知识与数据');
+    expect(unconfiguredRadarCopy(false)).toContain('设置 → 知识与数据');
+    expect(unconfiguredChatReason(false)).toContain('设置 → 知识与数据');
   });
 });

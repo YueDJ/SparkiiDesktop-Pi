@@ -41,7 +41,7 @@ import {
 } from './attachment-cache.js';
 import { sessionDisplayName, relativeTimeLabel } from '../../../src/session-display-name.js';
 import {
-  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, attachmentName, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities,
+  DEFAULT_FILTERS, GENERATE_CONFIRM_NOTE, LOCAL_STATUS_NAMES, analysisQuota, attachmentName, buildViewSnapshot, containsContactData, contextOptions, contextSwitchNote, dailyQuota, daysLeft, filterOpportunities, unconfiguredChatReason, unconfiguredRadarCopy,
   isPrivate, localExport, NEWS_PAGE_LIMIT, newsTickerState, parseAnnouncementLocally, partialNotice, quotaFailureCopy, quotaScopeNote, quotaWarning, redactContactData, safeFilename, scoreLocally, summarizeFilters, teamAttachments, unreadCount, usageForbidden,
   writeConfirmCopy,
   type AnnotationDraft, type ContextMode, type DailyQuotaAccess, type Filters, type LocalAttachment, type LocalFollowUpStatus, type Opportunity, type PersonalNote, type PrivacyFlags,
@@ -114,6 +114,9 @@ function syncFailureCopy(code: string | undefined, status: string, message?: str
 }
 /** 卡片两行头部的断点：按卡片自己的宽度算，不按窗口（见 radar.css 顶部注释）。 */
 const CHAT_TWO_ROW_MIN_WIDTH = 520;
+/** 未配置错误在 state 里只存占位符，展示时按当前 platformManaged 算文案（避免 platformStatus 晚到后残留旧入口）。 */
+const UNCONFIGURED_ERROR_KEY = '__tender-radar-unconfigured__';
+type RadarPlatformStatus = { state?: string; blocked?: unknown; displayName?: string; email?: string; managed?: boolean; source?: string };
 export interface TenderRadarSurfaceProps extends AgentSurfaceProps { radarApi?: RadarApi; personalStore?: PersonalStore; /** Test/ops overrides for the task subscription supervisor timers. */ analysisOptions?: AnalysisSupervisorTiming }
 type ModalState =
   | { kind: 'generate'; item: Tender; cost?: number; expectedRevision?: number; idempotencyKey: string }
@@ -1433,7 +1436,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         setError(`无法连接招标雷达：${describeError(reason)}`);
         setOffline(true);
       } else {
-        setError('招标雷达尚未配置。请先在 设置 → 知识与数据 登录平台。');
+        setError(UNCONFIGURED_ERROR_KEY);
         setModeLabel(null);
       }
       // Sync/5xx failures must never wipe the currently displayed team rows back to manual-only
@@ -2806,10 +2809,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
    * 平台状态：F1 的 `[重新连接]` 只在票真的不能用时出现。
    * 这里只读主进程已有的 `platform:status`（不新开 IPC，也不跳设置页）。
    */
-  const [platformStatus, setPlatformStatus] = useState<{ state?: string; blocked?: unknown; displayName?: string; email?: string } | null>(null);
+  const [platformStatus, setPlatformStatus] = useState<RadarPlatformStatus | null>(null);
   useEffect(() => {
     const api = sparkii() as {
-      platformStatus?: () => Promise<{ state?: string; blocked?: unknown; displayName?: string; email?: string } | null>;
+      platformStatus?: () => Promise<RadarPlatformStatus | null>;
       on?: (channel: string, cb: (payload: unknown) => void) => () => void;
     };
     let alive = true;
@@ -2821,7 +2824,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }
     const off = api.on?.('platform-status', (payload) => {
       if (!alive) return;
-      setPlatformStatus((payload ?? null) as { state?: string; blocked?: unknown; displayName?: string; email?: string } | null);
+      setPlatformStatus((payload ?? null) as RadarPlatformStatus | null);
       setPlatformStatusResolved(true);
     });
     return () => { alive = false; off?.(); };
@@ -3230,8 +3233,10 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     }}
     conflictRefreshNonce={conflictRefreshNonce}
   /> : undefined;
+  const platformManaged = platformStatus?.managed === true || apiRef.current.config?.managed === true;
+  const listError = error === UNCONFIGURED_ERROR_KEY ? unconfiguredRadarCopy(platformManaged) : error;
   const chatDisabledReason = !loading && modeLabel === null
-    ? '招标雷达尚未配置，暂不能对话。请先在 设置 → 知识与数据 登录平台。'
+    ? unconfiguredChatReason(platformManaged)
     : (!effectiveSessionId ? (privacyBlocked ? '隐私设置未完成，对话已暂停；请重试后再发送。' : '正在准备对话…') : undefined);
   /** 隐私明细的完整说明：只写一份，界面上要么完整显示（浮层里换行），要么进 title / aria-describedby。 */
   const PRIVACY_DETAIL_NOTE = '「商机」让模型读到我的私有商机；「补充」让本地批注与联系线索作为上下文。两个都关时模型只读团队数据，且不会把私有内容写进快照。';
@@ -3429,7 +3434,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         advancedSearchEnabled={advancedSearchEnabled}
         capabilityUnknown={capabilityUnknown}
         onClearSearch={() => { setSearchError(null); setFilters({ ...DEFAULT_FILTERS, scope: filters.scope, sort: filters.sort, archiveState: filters.archiveState }); }}
-        error={searchActive ? searchError : error}
+        error={searchActive ? searchError : listError}
         onDismissError={() => { if (searchActive) setSearchError(null); else setError(null); }}
         forbidden={listForbidden}
         onRecheck={() => void load()}

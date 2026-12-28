@@ -332,6 +332,7 @@ async function classifyPath(
   rawTarget: string,
   grant: TaskGrant,
   options: ActionNormalizerOptions,
+  allowWorkspaceRoot = false,
 ): Promise<ResourceRef> {
   // 路径形态可能跟宿主平台不一致（win32 工作区 + POSIX 上的单测/CI）；
   // 用平台中立原语，不要直接用 `node:path` 的 isAbsolute/resolve。
@@ -359,9 +360,16 @@ async function classifyPath(
   ) {
     hardDenyReason = 'alias';
     alias = true;
-  } else if (isRootPath(canonical) || isSameOrParent(canonical, grant.workspaceRoot)) {
+  } else if (isRootPath(canonical)) {
     hardDenyReason = 'root';
-  } else {
+  } else if (isSameOrParent(canonical, grant.workspaceRoot)) {
+    // 工作区是默认信任域：只读工具（ls/grep/find/read）可以列/读工作区根本身；
+    // 工作区根的父目录、以及任何针对工作区根的 mutation，仍保持硬拒。
+    const isWorkspaceRootItself = allowWorkspaceRoot
+      && pathKeyOf(canonical) === pathKeyOf(grant.workspaceRoot);
+    if (!isWorkspaceRootItself) hardDenyReason = 'root';
+  }
+  if (!hardDenyReason) {
     for (const root of options.protectedRoots) {
       if (
         resolveProtectedRootRiskClass(root) === 'deny'
@@ -476,7 +484,7 @@ export function createActionNormalizer(
   }
   return {
     authorizeRead(target, grant) {
-      return classifyPath(target, grant, options);
+      return classifyPath(target, grant, options, true);
     },
     authorizeTarget(target, grant) {
       return classifyPath(target, grant, options);
@@ -513,12 +521,13 @@ export function createActionNormalizer(
         args = rest;
         payload = args;
       } else {
+        const readOnlyPaths = descriptor.capability === 'fs.read';
         for (const name of descriptor.pathArgs ?? []) {
           const value = args[name];
           if (typeof value !== 'string' || !value.trim()) {
             throw new ActionNormalizationError('INVALID_TARGET', `missing path argument: ${name}`);
           }
-          resources.push(Object.freeze(await classifyPath(value, grant, options)));
+          resources.push(Object.freeze(await classifyPath(value, grant, options, readOnlyPaths)));
         }
         for (const name of descriptor.pathListArgs ?? []) {
           const value = args[name];
@@ -530,7 +539,7 @@ export function createActionNormalizer(
             throw new ActionNormalizationError('INVALID_TARGET', `too many path list items: ${name}`);
           }
           for (const item of value) {
-            resources.push(Object.freeze(await classifyPath(item as string, grant, options)));
+            resources.push(Object.freeze(await classifyPath(item as string, grant, options, readOnlyPaths)));
           }
         }
         for (const name of descriptor.resourceArgs ?? []) {
