@@ -40,6 +40,7 @@ function makeHub(options: {
   dataDir: string;
   fetchImpl: typeof fetch;
   platformTicket?: () => string | null;
+  platformBaseUrl?: () => string | null;
   legacyBlocked?: () => boolean;
   onPlatformAuthFailure?: () => void;
 }) {
@@ -50,6 +51,7 @@ function makeHub(options: {
     safeStorage: secrets() as never,
     fetchImpl: options.fetchImpl,
     ...(options.platformTicket ? { platformTicket: options.platformTicket } : {}),
+    ...(options.platformBaseUrl ? { platformBaseUrl: options.platformBaseUrl } : {}),
     ...(options.legacyBlocked ? { legacyBlocked: options.legacyBlocked } : {}),
     ...(options.onPlatformAuthFailure ? { onPlatformAuthFailure: options.onPlatformAuthFailure } : {}),
   });
@@ -69,7 +71,11 @@ describe('legacy connection source gate', () => {
     const dataDir = join(mkdtempSync(join(tmpdir(), 'legacy-gate-')), 'data');
     bases.push(dataDir);
     const fetchImpl = vi.fn(async () => json({ ok: true })) as unknown as typeof fetch;
-    const hub = makeHub({ dataDir, fetchImpl, platformTicket: () => 'spk_platform' });
+    const hub = makeHub({
+      dataDir, fetchImpl,
+      platformTicket: () => 'spk_platform',
+      platformBaseUrl: () => 'https://radar.example',
+    });
     await configure(hub);
     const result = await hub.request('session:a', 'radar', { method: 'GET', path: '/v1/tenders' });
     expect(result.ok).toBe(true);
