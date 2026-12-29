@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -9,18 +9,27 @@ const LANG_HINTS: Record<string, string> = {
   rust: 'Rust', rs: 'Rust', java: 'Java', c: 'C', cpp: 'C++', diff: 'Diff',
 };
 
-/** GFM 分隔行的一格：`---` / `:---` / `---:` / `:---:`（至少 3 个短横）。 */
-const DELIMITER_CELL = /^:?-{3,}:?$/;
-/** 一行的“像表格”判据：行首是管道符。不是的话（正文里的 `a | b`）一律不碰。 */
-const TABLE_LINE = /^\s*\|/;
+/** GFM 分隔行的一格：`-` / `:---` / `---:` / `:---:`（1 个及以上短横，与导出共用口径）。 */
+const DELIMITER_CELL = /^:?-+:?$/;
+/** 一行的“像表格”判据：行首是管道符（允许引用块 `> |`）。不是的话（正文里的 `a | b`）一律不碰。 */
+const TABLE_LINE = /^\s*(?:>\s?)*\|/;
 
-/** 按未转义的 `|` 切格；`\|` 属于单元格内容，不切。 */
+/** Strip blockquote prefix so quoted tables can be repaired too. */
+function splitQuotePrefix(line: string): { prefix: string; body: string } {
+  const match = /^(\s*(?:>\s?)+)(.*)$/.exec(line);
+  return match ? { prefix: match[1], body: match[2] } : { prefix: '', body: line };
+}
+
+/**
+ * 按未转义的 `|` 切格；`\|` 属于单元格内容，不切且**保留反斜杠**
+ * （旧实现把 `\|` 还原成裸 `|`，再拼回时会把一个单元格拆成两列）。
+ */
 function splitCells(line: string): string[] {
   const cells: string[] = [];
   let current = '';
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
-    if (char === '\\' && line[index + 1] === '|') { current += '|'; index += 1; continue; }
+    if (char === '\\' && line[index + 1] === '|') { current += '\\|'; index += 1; continue; }
     if (char === '|') { cells.push(current); current = ''; continue; }
     current += char;
   }
@@ -32,6 +41,7 @@ function splitCells(line: string): string[] {
 }
 
 const row = (cells: string[]): string => `| ${cells.join(' | ')} |`;
+const prefixed = (prefix: string, line: string): string => (prefix ? `${prefix}${line}` : line);
 
 /**
  * 平台回包里的表格有时被压成一行（`| 项 | 要求 |---|---|`），有时分隔行的格数与表头不一致。
@@ -70,21 +80,23 @@ export function normalizeMarkdownTables(text: string): string {
     }
     if (fence || !TABLE_LINE.test(line)) { out.push(line); continue; }
 
-    const cells = splitCells(line);
+    const { prefix, body } = splitQuotePrefix(line);
+    const cells = splitCells(body);
     const hasDelimiter = cells.some((cell) => DELIMITER_CELL.test(cell));
     if (hasDelimiter) {
       // 表头与分隔行被压在同一行：拆成两行（可能还有一行正文）。
       const repaired = repairSingleLineTable(cells);
-      if (repaired) { out.push(...repaired); continue; }
+      if (repaired) { out.push(...repaired.map((entry) => prefixed(prefix, entry))); continue; }
     }
     // 正常的两行形状：表头下面就是分隔行，只是格数可能对不上。
     const next = lines[index + 1];
     if (next !== undefined && TABLE_LINE.test(next) && !fence) {
-      const delimiterCells = splitCells(next);
+      const nextParts = splitQuotePrefix(next);
+      const delimiterCells = splitCells(nextParts.body);
       if (delimiterCells.length && delimiterCells.every((cell) => DELIMITER_CELL.test(cell))) {
         const columns = Math.max(cells.length, delimiterCells.length);
-        out.push(row([...cells, ...Array.from({ length: columns - cells.length }, () => '')]));
-        out.push(row([...delimiterCells, ...Array.from({ length: columns - delimiterCells.length }, () => '---')]));
+        out.push(prefixed(prefix, row([...cells, ...Array.from({ length: columns - cells.length }, () => '')])));
+        out.push(prefixed(nextParts.prefix, row([...delimiterCells, ...Array.from({ length: columns - delimiterCells.length }, () => '---')])));
         index += 1;
         continue;
       }
@@ -92,6 +104,21 @@ export function normalizeMarkdownTables(text: string): string {
     out.push(line);
   }
   return out.join('\n');
+}
+
+/** Render literal `<br>` inside table cells as real line breaks (no rehype-raw needed). */
+function withBreaks(children: ReactNode): ReactNode {
+  if (typeof children === 'string') {
+    const parts = children.split(/<br\s*\/?>/i);
+    if (parts.length === 1) return children;
+    return parts.map((part, index) => (
+      <Fragment key={index}>{index > 0 ? <br /> : null}{part}</Fragment>
+    ));
+  }
+  if (Array.isArray(children)) {
+    return children.map((child, index) => <Fragment key={index}>{withBreaks(child)}</Fragment>);
+  }
+  return children;
 }
 
 function CodeBlock(props: { className?: string; children?: ReactNode }) {
@@ -151,6 +178,8 @@ export function Markdown({ text }: { text: string }) {
           },
           // 表格外面套一层横向滚动容器：列多时在表格内部滚，不把整页/整个报告区撑宽。
           table: ({ children }) => <div className="md-table-wrap" data-testid="md-table-wrap" tabIndex={0}><table>{children}</table></div>,
+          td: ({ children }) => <td>{withBreaks(children)}</td>,
+          th: ({ children }) => <th>{withBreaks(children)}</th>,
         }}
       >
         {normalizeMarkdownTables(text)}

@@ -8,6 +8,7 @@ import {
   buildTextStructure,
   parseDocument,
   parseDocxWithStructure,
+  PDF_TABLE_UNSUPPORTED_WARNING,
   pdfPagesToMarkdown,
   probePdf as probePdfDefault,
   shouldUseStructure,
@@ -302,7 +303,11 @@ async function nativeDocument(
       text,
       kind: 'pdf',
       engine: 'native',
-      meta: { fileName, pageCount: probed?.pageCount || pages.length },
+      meta: {
+        fileName,
+        pageCount: probed?.pageCount || pages.length,
+        warnings: [PDF_TABLE_UNSUPPORTED_WARNING],
+      },
     };
     if (!includeStructure) return doc;
     const built = buildPdfStructure({ text, pages, pageItems: probed?.pageItems });

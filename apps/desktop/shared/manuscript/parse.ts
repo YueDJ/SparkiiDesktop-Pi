@@ -16,10 +16,45 @@
  */
 import {
   IMAGE_BLOCK_LINE,
-  TABLE_CAPTION_LINE,
   TABLE_NOTE_LINE,
 } from './refs.js';
 import { normalizeTypography } from './typography.js';
+import {
+  parseTableBlock,
+  parseTableCaption,
+  scanMarkdownTables,
+  type TableDiagnostic,
+} from './table.js';
+
+export {
+  inferAlign,
+  mergeCells,
+  mergeSplitTableBlocks,
+  normalizeTableContainer,
+  normalizeManuscriptTables,
+  normalizeTableMarkdown,
+  parseTableBlock,
+  parseTableFromLines,
+  parseTableCaption,
+  scanMarkdownTables,
+  splitTableRow,
+  splitTableSegments,
+  stripPipeSyntax,
+} from './table.js';
+export type {
+  CellAlign,
+  DegradedPipeBlock,
+  MarkdownTableScan,
+  MergeCell,
+  MergedTable,
+  RenderSegment,
+  ScannedTable,
+  TableBlock,
+  TableDiagnostic,
+  TableDiagnosticCode,
+  TableMerge,
+  TableModel,
+} from './table.js';
 
 // ── 块边界 ──────────────────────────────────────────────────────────────────
 
@@ -137,13 +172,54 @@ export function serializeBlocks(blocks: Block[]): string {
  * `block-ownership` 的契约。
  */
 export function addBlockAnchors(text: string, idFor: (index: number) => string): string {
-  const paragraphs = normalizeNewlines(text).split(/\n\s*\n/);
-  return serializeBlocks(paragraphs.map((content, index) => ({ id: idFor(index), content })));
+  const source = normalizeNewlines(text);
+  const scan = scanMarkdownTables(source);
+  const protectedLines = new Set<number>();
+  for (const entry of scan.tables) {
+    const start = entry.captionLine ?? entry.startLine;
+    for (let line = start; line < entry.endLine; line++) protectedLines.add(line);
+  }
+  for (const entry of scan.degraded) {
+    for (let line = entry.startLine; line < entry.endLine; line++) protectedLines.add(line);
+  }
+  const lines = source.split('\n');
+  const blocks: Array<{ id: string; content: string }> = [];
+  let buffer: string[] = [];
+  const flush = () => {
+    if (!buffer.length) return;
+    const content = buffer.join('\n');
+    if (content.trim() !== '') blocks.push({ id: idFor(blocks.length), content });
+    buffer = [];
+  };
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = /^\s{0,3}(```+|~~~+)/.exec(line);
+    if (fenceMatch) {
+      if (!fence) fence = fenceMatch[1][0].repeat(3);
+      else if (line.trimStart().startsWith(fence)) fence = null;
+      buffer.push(line);
+      continue;
+    }
+    if (fence) {
+      buffer.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      if (protectedLines.has(i)) {
+        buffer.push(line);
+        continue;
+      }
+      flush();
+      continue;
+    }
+    buffer.push(line);
+  }
+  flush();
+  return serializeBlocks(blocks);
 }
 
 // ── 语义块（Markdown 子集） ────────────────────────────────────────────────
-
-export type CellAlign = 'left' | 'center' | 'right';
 
 /**
  * 一篇正文（导出链叫「章节」）。`number` 是**一级章号**（`8.3` 那一节 → 8）：
@@ -164,7 +240,18 @@ export type ManuscriptBlock =
   | { kind: 'ordered'; text: string; chapter: number }
   | { kind: 'quote'; text: string; chapter: number }
   | { kind: 'image'; alt: string; ref: string; chapter: number }
-  | { kind: 'table'; header: string[]; align: CellAlign[]; rows: string[][]; caption: string; chapter: number }
+  | {
+    kind: 'table';
+    header: string[];
+    align: import('./table.js').CellAlign[];
+    rows: string[][];
+    caption: string;
+    chapter: number;
+    /** Shared Table IR diagnostics (auto-repair/degrade/caption) — optional for old callers. */
+    diagnostics?: TableDiagnostic[];
+    merges?: import('./table.js').TableMerge[];
+    sourceLine?: number;
+  }
   /**
    * 表下注（规范 C7）：紧跟在表格块下方的那行 `[^表 8-1] 数据来源：…`。
    * `text` 已经是去掉了 `[^…]` 锚与行首「注：」的正文（只印「数据来源：…」）。
@@ -174,120 +261,6 @@ export type ManuscriptBlock =
 export interface TocEntry {
   level: 1 | 2 | 3 | 4;
   text: string;
-}
-
-/**
- * Split one Markdown table row into cells. `\|` is a literal pipe; the outer
- * pipes are optional. Returns null when the line is not a table row at all.
- */
-export function splitTableRow(line: string): string[] | null {
-  const text = line.trim();
-  if (!text.includes('|')) return null;
-  const cells: string[] = [];
-  let cell = '';
-  let started = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '\\' && text[i + 1] === '|') {
-      cell += '|';
-      i++;
-      continue;
-    }
-    if (ch === '|') {
-      if (!started && cell.trim() === '') {
-        // leading pipe — does not open a cell
-        started = true;
-        cell = '';
-        continue;
-      }
-      cells.push(cell.trim());
-      cell = '';
-      started = true;
-      continue;
-    }
-    cell += ch;
-  }
-  // Trailing pipe leaves nothing behind; a real cell keeps its text.
-  if (cell.trim() !== '' || !text.trimEnd().endsWith('|')) cells.push(cell.trim());
-  if (!started) return null;
-  return cells;
-}
-
-/** `|---|:---:|---:|` → 逐列对齐；`null` = 该列没写 `:`（留给 `inferAlign()` 兜底）。 */
-function parseSeparator(line: string, columns: number): Array<CellAlign | null> | null {
-  const cells = splitTableRow(line);
-  if (!cells || cells.length !== columns) return null;
-  const align: Array<CellAlign | null> = [];
-  for (const cell of cells) {
-    if (!/^:?-{1,}:?$/.test(cell)) return null;
-    const left = cell.startsWith(':');
-    const right = cell.endsWith(':');
-    // 没写冒号的列不能当场定成 left：数字列要靠内容推断（《视觉规范》C4）。
-    if (!left && !right) {
-      align.push(null);
-      continue;
-    }
-    align.push(left && right ? 'center' : right ? 'right' : 'left');
-  }
-  return align;
-}
-
-/**
- * 数字形态：`419` / `5.76` / `±0.5` / `≤20%` / `1,200` / `2026-04-01` 都算。
- * 至少含一个数字才算（`-`、`（）` 这种纯符号不算数字列）。
- */
-const NUMERIC_CELL = /^[\d.,%±<>≤≥~／/（）()-]+$/;
-
-/**
- * C4 对齐兜底：一列里 ≥80% 的非空单元格是数字形态 → 右对齐，否则左对齐。
- * markdown 显式写了 `:---:` / `---:` 的列以显式为准（现状行为不变）。
- */
-export function inferAlign(
-  header: string[],
-  rows: string[][],
-  explicit: Array<CellAlign | null>,
-): CellAlign[] {
-  const columns = Math.max(header.length, ...rows.map((row) => row.length));
-  return Array.from({ length: columns }, (_, col) => {
-    const given = explicit[col];
-    if (given) return given;
-    // 合并标记 `<` / `^` 不是数据（它们是网格结构），不参与 80% 分母。
-    const values = rows
-      .map((row) => (row[col] ?? '').trim())
-      .filter((value) => value !== '' && value !== '^' && value !== '<');
-    if (values.length === 0) return 'left';
-    const numeric = values.filter((value) => /\d/.test(value) && NUMERIC_CELL.test(value)).length;
-    return numeric / values.length >= 0.8 ? 'right' : 'left';
-  });
-}
-
-export interface TableBlock {
-  header: string[];
-  align: CellAlign[];
-  rows: string[][];
-  /** index of the first line after the table */
-  next: number;
-}
-
-/**
- * Parse a complete table starting at `start`. Half-formed tables (no separator,
- * ragged column counts) return null so the caller keeps the raw lines as
- * paragraphs — losing a cell is worse than losing the table formatting.
- */
-export function parseTableBlock(lines: string[], start: number): TableBlock | null {
-  const header = splitTableRow(lines[start] ?? '');
-  if (!header || header.length < 2) return null;
-  const separator = parseSeparator(lines[start + 1] ?? '', header.length);
-  if (!separator) return null;
-  const rows: string[][] = [];
-  let i = start + 2;
-  for (; i < lines.length; i++) {
-    const cells = splitTableRow(lines[i]);
-    if (!cells) break;
-    if (cells.length !== header.length) return null;
-    rows.push(cells);
-  }
-  return { header, align: inferAlign(header, rows, separator), rows, next: i };
 }
 
 /** 表题缺省时的兜底标题：取最近的节标题（去掉前面的 1.1 编号），没有就用章标题。 */
@@ -310,6 +283,9 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
     if (title) blocks.push({ kind: 'heading', level: 1, text: title, chapter });
     let leadBlock = true;
     const lines = normalizeNewlines(String(section.markdown ?? '')).split('\n');
+    const tableScan = scanMarkdownTables(String(section.markdown ?? ''));
+    const scannedByStart = new Map(tableScan.tables.map((entry) => [entry.startLine, entry]));
+    const degradedByStart = new Map(tableScan.degraded.map((entry) => [entry.startLine, entry]));
     /**
      * P1-1：正文里只有 `###` 没有 `##` 时（本项目 10 章 50 节全是 `###`），
      * Markdown 的层级是断的——按「最小可用层级」上提一档：3→2、4→3。
@@ -346,27 +322,79 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
       return level >= 3 ? ((level - 1) as 1 | 2 | 3 | 4) : level;
     };
     let lastHeading = title;
+    let codeFence: string | null = null;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
       // 块锚点是结构，不是正文。
       if (line.startsWith('<!--')) continue;
+      const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0].repeat(3);
+        codeFence = codeFence ? null : marker;
+        blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
+        leadBlock = false;
+        continue;
+      }
+      if (codeFence) {
+        blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
+        continue;
+      }
       const first = leadBlock;
       leadBlock = false;
 
-      const table = parseTableBlock(lines, i);
+      const degraded = degradedByStart.get(i);
+      if (degraded) {
+        const text = degraded.text
+          .split('\n')
+          .map((part) => normalizeTypography(part))
+          .join('\n')
+          .trim();
+        if (text) {
+          blocks.push({
+            kind: 'paragraph',
+            text,
+            chapter,
+            diagnostics: degraded.diagnostics,
+          } as ManuscriptBlock);
+        }
+        i = degraded.endLine - 1;
+        continue;
+      }
+      const scanned = scannedByStart.get(i);
+      const table = scanned?.table ?? parseTableBlock(lines, i);
       if (table) {
         const previous = blocks[blocks.length - 1];
         let caption = '';
-        if (previous && previous.kind === 'paragraph' && TABLE_CAPTION_LINE.test(previous.text)) {
-          caption = previous.text.replace(TABLE_CAPTION_LINE, '$1').trim();
-          blocks.pop();
+        if (
+          previous
+          && (previous.kind === 'paragraph' || previous.kind === 'quote' || previous.kind === 'heading')
+        ) {
+          const parsedCaption = parseTableCaption(previous.text);
+          if (parsedCaption) {
+            caption = parsedCaption;
+            blocks.pop();
+          }
         }
         // P1-2：表题必填——源稿漏写 `表：` 时用所在小节标题兜底，绝不让「表 X-Y」空着。
         if (!caption) caption = fallbackTableCaption(lastHeading, title);
         const header = table.header.map((cell) => normalizeTypography(cell));
         const rows = table.rows.map((row) => row.map((cell) => normalizeTypography(cell)));
-        blocks.push({ kind: 'table', header, align: table.align, rows, caption, chapter });
+        const diagnostics: TableDiagnostic[] = [...(scanned?.diagnostics ?? table.diagnostics)];
+        const finalDiagnostics = caption && !scanned?.captionLine
+          ? diagnostics.filter((item) => item.code !== 'CAPTION_MISSING')
+          : diagnostics;
+        blocks.push({
+          kind: 'table',
+          header,
+          align: table.align,
+          rows,
+          caption,
+          chapter,
+          diagnostics: finalDiagnostics,
+          merges: table.merges,
+          sourceLine: table.sourceLine ?? i + 1,
+        });
         // 表下注：表格块下方紧跟的 `[^表 x-x] 数据来源：…`（中间允许空行）。
         let cursor = table.next;
         while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;

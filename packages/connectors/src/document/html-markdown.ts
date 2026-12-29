@@ -192,7 +192,11 @@ function renderTable(table: HtmlElement, inCell: boolean): string {
         grid[rr] ??= [];
         for (let cc = col; cc < col + colspan; cc++) {
           occupied[rr][cc] = true;
-          if (rr !== r || cc !== col) grid[rr][cc] ??= '';
+          if (rr === r && cc === col) continue;
+          // Preserve merge semantics in canonical GFM: `<` joins the cell on the
+          // left (horizontal span), `^` joins the cell above (vertical span).
+          if (rr === r) grid[rr][cc] = '<';
+          else grid[rr][cc] = '^';
         }
       }
       col += colspan;
@@ -203,7 +207,10 @@ function renderTable(table: HtmlElement, inCell: boolean): string {
   const captionNode = table.children.find(
     (child): child is HtmlElement => !isText(child) && child.tag === 'caption',
   );
-  const caption = captionNode ? renderInline(captionNode.children, inCell).trim() : '';
+  const rawCaption = captionNode ? renderInline(captionNode.children, inCell).trim() : '';
+  const caption = rawCaption
+    ? (/^表\s*[：:]/.test(rawCaption) ? rawCaption : `表：${rawCaption}`)
+    : '';
   if (inCell) {
     // 嵌套表格：GFM 不支持表里套表，降级为逐行文本（单元格用 / 分隔），文字不丢。
     const lines = grid

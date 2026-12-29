@@ -1,0 +1,303 @@
+/**
+ * Shared Table IR / parser contract (item 371 workstream B).
+ *
+ * These tests pin the tolerant parsing rules that replaced the old strict
+ * `parseTableBlock` (which dropped whole tables into raw Markdown paragraphs).
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  addBlockAnchors,
+  parseBlocks,
+  parseManuscript,
+  parseTableBlock,
+  parseTableCaption,
+  scanMarkdownTables,
+  splitTableRow,
+  type TableBlock,
+} from '../shared/manuscript/parse.js';
+import {
+  mergeCells,
+  normalizeTableMarkdown,
+  splitTableSegments,
+} from '../shared/manuscript/table.js';
+
+const lines = (text: string) => text.replace(/\r/g, '').split('\n');
+
+function tableOf(markdown: string, at = 0): TableBlock {
+  const table = parseTableBlock(lines(markdown), at);
+  expect(table, `expected a table at line ${at}`).toBeTruthy();
+  return table!;
+}
+
+describe('Table IR parser: standard + repaired shapes', () => {
+  it('parses standard GFM tables with explicit and inferred alignment', () => {
+    const table = tableOf([
+      '| 设备名称 | 数量 | 说明 |',
+      '| --- | ---: | :---: |',
+      '| 智能电表 | 419 | 含税 |',
+    ].join('\n'));
+    expect(table.header).toEqual(['设备名称', '数量', '说明']);
+    expect(table.rows).toEqual([['智能电表', '419', '含税']]);
+    expect(table.align).toEqual(['left', 'right', 'center']);
+    expect(table.diagnostics).toEqual([]);
+    expect(table.sourceLine).toBe(1);
+    expect(table.next).toBe(3);
+  });
+
+  it('supports single-column tables (>=1 column) instead of rejecting them', () => {
+    const table = tableOf('表：序号\n| 序号 |\n| --- |\n| 1 |\n| 2 |', 1);
+    expect(table.header).toEqual(['序号']);
+    expect(table.rows).toEqual([['1'], ['2']]);
+    expect(table.diagnostics.map((d) => d.code)).toContain('SINGLE_COLUMN');
+  });
+
+  it('Fixture A: separator row with fewer columns is padded and recorded, table survives', () => {
+    const md = [
+      '表：成果文件格式与份数要求（摘录）',
+      '| 成果名称 | 成果格式 | 成果份数 |',
+      '| --- | --- |',
+      '| 施工图设计BIM模型 | .rvt、.nwd电子版 | 1套 |',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toHaveLength(1);
+    const entry = scan.tables[0];
+    expect(entry.caption).toBe('成果文件格式与份数要求（摘录）');
+    expect(entry.table.header).toEqual(['成果名称', '成果格式', '成果份数']);
+    expect(entry.table.rows).toEqual([['施工图设计BIM模型', '.rvt、.nwd电子版', '1套']]);
+    expect(entry.diagnostics.map((d) => d.code)).toEqual(
+      expect.arrayContaining(['RAGGED_ROW', 'SEPARATOR_REPAIRED']),
+    );
+  });
+
+  it('Fixture B: extra body cell (unescaped pipe) is folded into the last column, not dropped', () => {
+    const table = tableOf([
+      '| 成果名称 | 成果格式 | 成果份数 |',
+      '| --- | --- | --- |',
+      '| 施工图设计BIM模型 | .rvt、.nwd电子版 | 1套 | 备注 |',
+    ].join('\n'));
+    expect(table.rows[0]).toEqual(['施工图设计BIM模型', '.rvt、.nwd电子版', '1套 / 备注']);
+    expect(table.diagnostics.map((d) => d.code)).toEqual(
+      expect.arrayContaining(['RAGGED_ROW', 'UNESCAPED_PIPE']),
+    );
+    // Short row is padded to header width.
+    const short = tableOf('| a | b | c |\n| --- | --- | --- |\n| 1 |');
+    expect(short.rows[0]).toEqual(['1', '', '']);
+    expect(short.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+  });
+
+  it('Fixture C: blockquote tables (`> |...|`) parse as real tables', () => {
+    const md = [
+      '表：技术评分因素与本方案章节响应索引',
+      '> | 评分因素 | 分值 | 响应章节 |',
+      '> | --- | --- | --- |',
+      '> | 技术方案 | 40 | 第 5 章 |',
+      '> | 商务报价 | 30 | 第 1 章 |',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toHaveLength(1);
+    expect(scan.tables[0].caption).toBe('技术评分因素与本方案章节响应索引');
+    expect(scan.tables[0].table.header).toEqual(['评分因素', '分值', '响应章节']);
+    expect(scan.tables[0].table.rows).toHaveLength(2);
+    expect(scan.tables[0].diagnostics.map((d) => d.code)).toContain('QUOTED_TABLE');
+    expect(scan.tables[0].diagnostics.map((d) => d.code)).not.toContain('CAPTION_MISSING');
+  });
+
+  it('Fixture D: block anchors / blank lines inside a table do not split it', () => {
+    const md = [
+      '表：技术评分因素与本方案章节响应索引',
+      '| 评分因素 | 分值 | 响应章节 |',
+      '| --- | --- | --- |',
+      '<!-- block:blk-5-2 -->',
+      '| 技术方案 | 40 | 第 5 章 |',
+      '',
+      '| 商务报价 | 30 | 第 1 章 |',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toHaveLength(1);
+    expect(scan.tables[0].table.rows).toEqual([
+      ['技术方案', '40', '第 5 章'],
+      ['商务报价', '30', '第 1 章'],
+    ]);
+    expect(scan.tables[0].diagnostics.map((d) => d.code)).toEqual(
+      expect.arrayContaining(['ANCHOR_SPLIT', 'BLANK_LINE_SPLIT']),
+    );
+  });
+
+  it('Fixture E: `<br>` in a cell becomes a real newline token', () => {
+    const table = tableOf([
+      '| 项目 | 说明 |',
+      '| --- | --- |',
+      '| 报价 | 第一段<br>第二段<br/>第三段 |',
+    ].join('\n'));
+    expect(table.rows[0][1]).toBe('第一段\n第二段\n第三段');
+    expect(table.diagnostics.map((d) => d.code)).toContain('HTML_BR');
+  });
+
+  it('keeps escaped `\\|` as a literal pipe inside one cell', () => {
+    expect(splitTableRow('| a \\| b | c |')).toEqual(['a | b', 'c']);
+    const table = tableOf('| 列一 | 列二 |\n| --- | --- |\n| 技术方案 | 第5章\\|第6章 |');
+    expect(table.rows[0]).toEqual(['技术方案', '第5章|第6章']);
+  });
+
+  it('supports single-line compressed, no outer pipes, short delimiter, list-indented tables', () => {
+    const compressed = tableOf('| 项 | 要求 |---|---|');
+    expect(compressed.header).toEqual(['项', '要求']);
+    expect(compressed.align).toHaveLength(2);
+    expect(compressed.diagnostics.map((d) => d.code)).toContain('SINGLE_LINE');
+
+    const noOuter = tableOf('a | b\n--- | ---\n1 | 2');
+    expect(noOuter.header).toEqual(['a', 'b']);
+    expect(noOuter.rows).toEqual([['1', '2']]);
+
+    const shortDash = tableOf('| a | b |\n| - | - |\n| 1 | 2 |');
+    expect(shortDash.rows).toEqual([['1', '2']]);
+
+    const listed = tableOf('- 清单\n  | 设备 | 数量 |\n  | --- | --- |\n  | 交换机 | 2 |', 1);
+    expect(listed.header).toEqual(['设备', '数量']);
+    expect(listed.diagnostics.map((d) => d.code)).toContain('LIST_TABLE');
+  });
+
+  it('recognizes caption variants: `**表：**`, heading, half-width colon', () => {
+    expect(parseTableCaption('表：设备清单')).toBe('设备清单');
+    expect(parseTableCaption('表: 设备清单')).toBe('设备清单');
+    expect(parseTableCaption('**表：设备清单**')).toBe('设备清单');
+    expect(parseTableCaption('**表：** 设备清单')).toBe('设备清单');
+    expect(parseTableCaption('### 表：设备清单')).toBe('设备清单');
+    expect(parseTableCaption('> 表：设备清单')).toBe('设备清单');
+    expect(parseTableCaption('普通正文')).toBeNull();
+  });
+
+  it('derives merges (`<` horizontal, `^` vertical) shared with docx', () => {
+    const table = tableOf([
+      '| 分组 | 设备 | 数量 |',
+      '| --- | --- | --- |',
+      '| 网络 | 交换机 | 2 |',
+      '| ^ | 路由器 | 4 |',
+      '| 合计 | < | 6 |',
+    ].join('\n'));
+    expect(table.merges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ row: 1, col: 0, rowSpan: 2, colSpan: 1 }),
+        expect.objectContaining({ row: 3, col: 0, rowSpan: 1, colSpan: 2 }),
+      ]),
+    );
+    const grid = mergeCells(table.header, table.rows);
+    expect(grid.rows[1][0].vMerge).toBe('restart');
+    expect(grid.rows[1][0].rowSpan).toBe(2);
+    expect(grid.rows[2][0].vMerge).toBe('continue');
+  });
+});
+
+describe('Table IR parser: negatives and degradation', () => {
+  it('does not treat `a | b` prose or fenced pipe text as a table', () => {
+    const md = [
+      'a | b',
+      '',
+      '```',
+      '| 层次 | 组件 |',
+      '| --- | --- |',
+      '| 应用层 | 门户 |',
+      '```',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toEqual([]);
+    expect(scan.degraded).toEqual([]);
+    expect(parseTableBlock(lines(md), 0)).toBeNull();
+    expect(parseManuscript([{ title: 't', markdown: md }]).some((b) => b.kind === 'table')).toBe(false);
+    // A prose line containing `a | b` immediately after a table is not a row.
+    const table = tableOf('| a | b |\n| --- | --- |\n| 1 | 2 |\n普通段落 a | b');
+    expect(table.rows).toEqual([['1', '2']]);
+    expect(table.next).toBe(3);
+  });
+
+  it('degrades pipe blocks without a separator into readable text (no raw pipe syntax)', () => {
+    const md = '| 层次 | 组件 |\n| 应用层 | 门户 |\n\n后续正文。';
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toEqual([]);
+    expect(scan.degraded).toHaveLength(1);
+    expect(scan.degraded[0].text).toBe('层次  组件\n应用层  门户');
+    expect(scan.degraded[0].text).not.toContain('|');
+    const blocks = parseManuscript([{ title: 't', markdown: md }]);
+    const paragraphs = blocks.filter((b) => b.kind === 'paragraph').map((b) => b.text);
+    expect(paragraphs.join('\n')).toContain('层次  组件');
+    expect(paragraphs.join('\n')).toContain('后续正文。');
+    expect(paragraphs.join('\n')).not.toContain('|');
+  });
+
+  it('addBlockAnchors is table-aware: blank lines inside a table do not create orphan anchors', () => {
+    const md = [
+      '前言。',
+      '',
+      '表：设备清单',
+      '| 设备 | 数量 |',
+      '| --- | --- |',
+      '',
+      '| 交换机 | 2 |',
+      '| 路由器 | 4 |',
+      '',
+      '结尾。',
+    ].join('\n');
+    const anchored = addBlockAnchors(md, (index) => `blk-${index + 1}`);
+    const blocks = parseBlocks(anchored);
+    expect(blocks).toHaveLength(3);
+    const tableBlock = blocks.find((block) => block.content.includes('交换机'))!;
+    expect(tableBlock.content).toContain('| 设备 | 数量 |');
+    expect(tableBlock.content).toContain('| 路由器 | 4 |');
+    // The table is still one parseable table inside its block.
+    expect(parseTableBlock(lines(tableBlock.content), 2)?.rows).toHaveLength(2);
+  });
+
+  it('splitTableSegments keeps captions with tables and removes degraded pipes from prose', () => {
+    const md = [
+      '正文。',
+      '',
+      '**表：设备清单**',
+      '| 设备 | 数量 |',
+      '| --- | --- |',
+      '| 交换机 | 2 |',
+      '',
+      '中间正文。',
+      '',
+      '| 坏表 | 行 |',
+      '| 无分隔行 | 行 |',
+    ].join('\n');
+    const segments = splitTableSegments(md);
+    expect(segments.filter((s) => s.kind === 'table')).toHaveLength(1);
+    const tableSegment = segments.find((s) => s.kind === 'table');
+    expect(tableSegment?.kind).toBe('table');
+    if (tableSegment?.kind === 'table') {
+      expect(tableSegment.table.caption).toBe('设备清单');
+      expect(tableSegment.table.rows).toEqual([['交换机', '2']]);
+    }
+    const degraded = segments.filter((s) => s.kind === 'degraded');
+    expect(degraded).toHaveLength(1);
+    if (degraded[0]?.kind === 'degraded') expect(degraded[0].text).not.toContain('|');
+  });
+
+  it('normalizeTableMarkdown is opt-in and does not mutate the source string', () => {
+    const source = '表：设备\n| 设备 | 数量 |\n| --- |\n| 交换机 | 2 |\n';
+    const before = source;
+    const fixed = normalizeTableMarkdown(source);
+    expect(source).toBe(before);
+    expect(fixed).toContain('| 设备 | 数量 |');
+    expect(fixed).toMatch(/\| --- \| (?:---|:?---):? \|/);
+    expect(fixed).toContain('| 交换机 | 2 |');
+  });
+
+  it('reading a legacy fixture leaves its bytes untouched (tolerant parse only)', () => {
+    const file = join(__dirname, 'fixtures/table-regression/legacy-quote.md');
+    const before = readFileSync(file);
+    const text = before.toString('utf8');
+    const blocks = parseManuscript([{ title: '资质证明', markdown: text }]);
+    const table = blocks.find((b) => b.kind === 'table');
+    expect(table?.kind).toBe('table');
+    if (table?.kind === 'table') {
+      expect(table.header).toEqual(['序号', '应提交材料', '对应条件', '状态']);
+      expect(table.rows.length).toBeGreaterThanOrEqual(2);
+    }
+    // Reading is pure: the file on disk is unchanged and original bytes still equal.
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+});
