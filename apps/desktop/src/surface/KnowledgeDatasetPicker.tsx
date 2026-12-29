@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { SelectMenu } from '@sparkii/ui';
+import { Button, SelectMenu } from '@sparkii/ui';
 import type { SparkiiApi } from '../types/sparkii-api.js';
 import type { KnowledgeSelection } from '../../electron/preload/api-types.js';
 
@@ -81,13 +81,14 @@ export function KnowledgeDatasetPicker(props: {
         <span role="alert" data-testid="knowledge-dataset-error">
           知识库列表读取失败：{resolved.error}
         </span>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           data-testid="knowledge-dataset-retry"
           onClick={retry}
         >
           重试
-        </button>
+        </Button>
       </span>
     );
   }

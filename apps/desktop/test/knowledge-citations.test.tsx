@@ -670,6 +670,20 @@ describe('knowledge-qa 选库加载三态（B-06）', () => {
     await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
   });
 
+  it('listRagDatasets reject（网络异常）也显示错误原因与重试，不伪装空库', async () => {
+    const listRagDatasets = vi.fn()
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValueOnce({ ok: true, datasets: [{ id: 'law', name: '法规库' }] });
+    const api = makeApi({ listRagDatasets });
+    render(<KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />);
+
+    const error = await screen.findByTestId('knowledge-dataset-error');
+    expect(error.textContent).toContain('知识库列表读取失败：ECONNRESET');
+    expect(screen.queryByTestId('knowledge-dataset-empty')).toBeNull();
+    fireEvent.click(screen.getByTestId('knowledge-dataset-retry'));
+    await waitFor(() => expect(datasetPicker().textContent).toContain('法规库'));
+  });
+
   it('成功但为空：显示没有可用知识库文案，与平台不可用失败态区分', async () => {
     const api = makeApi({ listRagDatasets: vi.fn().mockResolvedValue({ ok: true, datasets: [] }) });
     render(<KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />);

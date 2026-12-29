@@ -173,6 +173,12 @@ describe('恢复这一版', () => {
     await waitFor(() => expect(screen.queryByTestId('version-restore-confirm')).toBeNull());
     // Esc 只关确认框，不关版本历史面板。
     expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('version-restore'));
+    await screen.findByTestId('version-restore-confirm');
+    fireEvent.mouseDown(screen.getByTestId('version-restore-confirm-backdrop'));
+    await waitFor(() => expect(screen.queryByTestId('version-restore-confirm')).toBeNull());
+    expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
     expect(onRestore).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
   });
@@ -504,6 +510,24 @@ describe('B-12 版本历史弹窗可访问性与恢复守卫', () => {
     expect(document.activeElement).toBe(close);
   });
 
+  it('确认框打开时 Tab 焦点圈在确认框内（首尾互跳）', async () => {
+    makeStore(history());
+    renderPanel();
+    fireEvent.click(await screen.findByTestId('version-row-1'));
+    await screen.findByTestId('version-preview');
+    fireEvent.click(screen.getByTestId('version-restore'));
+    const modal = await screen.findByTestId('version-restore-confirm');
+    expect(modal.contains(document.activeElement)).toBe(true);
+    const firstBtn = screen.getByTestId('version-restore-confirm-close');
+    const lastBtn = screen.getByTestId('version-restore-confirm-confirm');
+    lastBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(firstBtn);
+    firstBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+  });
+
   it('恢复中禁止 Esc/遮罩/关闭按钮，并显示「正在恢复…」；失败错误留在面板内', async () => {
     makeStore(history());
     let finish!: (value: boolean) => void;
@@ -516,6 +540,12 @@ describe('B-12 版本历史弹窗可访问性与恢复守卫', () => {
     await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
 
     expect(screen.getByTestId('version-restoring').textContent).toContain('正在恢复…');
+    const dialog = screen.getByRole('dialog', { name: '版本历史' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    // 即使焦点掉到 body，Tab 也会被拉回面板内（不跑到背景）。
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
     expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId('version-restore') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId('version-backdrop'));

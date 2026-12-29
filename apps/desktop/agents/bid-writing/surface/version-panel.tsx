@@ -110,7 +110,11 @@ export default function VersionPanel({
       const first = nodes[0]!;
       const last = nodes[nodes.length - 1]!;
       const active = document.activeElement;
-      if (event.shiftKey && (active === first || !root?.contains(active))) {
+      if (!root?.contains(active)) {
+        // 焦点已经掉出面板（例如确认框卸载时焦点被还给禁用按钮）：Tab 必须拉回面板内。
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {
@@ -165,6 +169,11 @@ export default function VersionPanel({
   useEffect(() => {
     setChapterFile((prev) => (prev && files.includes(prev) ? prev : files[0] ?? null));
   }, [files]);
+
+  // 进入恢复中时把焦点留在面板本体（确认框卸载后其焦点归还可能落到禁用按钮/body）。
+  useEffect(() => {
+    if (restoring) dialogRef.current?.focus();
+  }, [restoring]);
 
   useEffect(() => {
     if (!current || !chapterFile) {
@@ -237,6 +246,7 @@ export default function VersionPanel({
         aria-label="版本历史"
         aria-busy={restoring || undefined}
         ref={dialogRef}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bw-version-head">

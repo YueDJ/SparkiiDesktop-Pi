@@ -101,8 +101,41 @@ describe('B-07 合同审核「最近审核」失败态', () => {
     expect(screen.queryByTestId('recent-empty')).toBeNull();
   });
 
+  it('主进程 resolve {ok:false,error} 时显示错误卡与原因，不出现空态；重试成功恢复列表', async () => {
+    const contractListReviews = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: '合同审核服务尚未就绪' } })
+      .mockResolvedValueOnce({ ok: true, ...completedList() });
+    const { api } = renderSurface({ contractListReviews });
+
+    const error = await screen.findByTestId('recent-error');
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain('最近审核读取失败：合同审核服务尚未就绪');
+    expect(screen.queryByTestId('recent-empty')).toBeNull();
+    expect(screen.getByTestId('contract-workbench').textContent).not.toContain('暂无最近审核');
+
+    fireEvent.click(screen.getByTestId('recent-error-retry'));
+    await screen.findByTestId('recent-row');
+    expect(screen.queryByTestId('recent-error')).toBeNull();
+    expect(api.contractListReviews).toHaveBeenCalledTimes(2);
+  });
+
+  it('二次读取返回 {ok:false,error} 时保留旧列表并顶部提示错误', async () => {
+    const contractListReviews = vi.fn()
+      .mockResolvedValueOnce({ ok: true, ...completedList() })
+      .mockResolvedValueOnce({ ok: false, error: { code: 'LIST_FAILED', message: '读取最近审核列表失败，请稍后重试' } });
+    renderSurface({ contractListReviews });
+    await screen.findByTestId('recent-row');
+
+    fireEvent.click(screen.getByTestId('open-settings'));
+    fireEvent.click(await screen.findByLabelText('返回工作台'));
+    const error = await screen.findByTestId('recent-error');
+    expect(error.textContent).toContain('最近审核读取失败：读取最近审核列表失败，请稍后重试');
+    expect(screen.getByTestId('recent-row').textContent).toContain('采购框架协议.docx');
+    expect(screen.queryByTestId('recent-empty')).toBeNull();
+  });
+
   it('成功且确实为空时才显示首次空态', async () => {
-    renderSurface({ contractListReviews: vi.fn().mockResolvedValue({ reviews: [] }) });
+    renderSurface({ contractListReviews: vi.fn().mockResolvedValue({ ok: true, reviews: [] }) });
     expect(await screen.findByTestId('recent-empty')).toBeTruthy();
     expect(screen.queryByTestId('recent-error')).toBeNull();
   });
@@ -252,10 +285,13 @@ describe('C-01 合同发现筛选 Tablist 键盘交互', () => {
     expect(onFilterChange).toHaveBeenLastCalledWith('needsLegal');
     expect(document.activeElement).toBe(tabs[4]);
 
-    tabs[4].focus();
-    fireEvent.keyDown(tabs[4], { key: 'End' });
+    // 从中间项按 End/Home 才真正钉住语义（已在末项按 End 无法区分实现/无操作）。
+    tabs[2].focus();
+    fireEvent.keyDown(tabs[2], { key: 'End' });
     expect(onFilterChange).toHaveBeenLastCalledWith('needsLegal');
-    fireEvent.keyDown(tabs[4], { key: 'Home' });
+    expect(document.activeElement).toBe(tabs[4]);
+    tabs[2].focus();
+    fireEvent.keyDown(tabs[2], { key: 'Home' });
     expect(onFilterChange).toHaveBeenLastCalledWith('all');
     expect(document.activeElement).toBe(tabs[0]);
   });

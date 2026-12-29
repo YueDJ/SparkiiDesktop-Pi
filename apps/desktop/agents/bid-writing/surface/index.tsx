@@ -3967,9 +3967,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               </div>
             </div>
             <div className="bw-setup-col bw-setup-wide">
-              <label className="bw-col-title" htmlFor="bw-setup-req">补充需求 / 写作要求（选填）</label>
+              <div className="bw-col-title">补充需求 / 写作要求（选填）</div>
               <textarea
-                id="bw-setup-req"
+                aria-label="补充需求 / 写作要求（选填）"
                 className="bw-setup-req"
                 value={setupReq}
                 onChange={(e) => setSetupReq(e.target.value)}

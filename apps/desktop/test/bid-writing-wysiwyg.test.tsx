@@ -116,26 +116,22 @@ describe('WYSIWYG editor (B1 / architect review round 2)', () => {
     expect(screen.queryByPlaceholderText('正文')).toBeNull();
   });
 
-  it('renders a keyboard-focusable 编辑正文 button that enters edit on Enter and Space', async () => {
+  it('renders a keyboard-focusable native 编辑正文 button that enters edit', async () => {
     (window as any).sparkii = {};
     const md = '# 标题\n\n正文内容';
-    const first = render(
-      <WysiwygEditor value={md} sessionId="s1" onChange={() => {}} onEditFigure={() => {}} placeholder="正文" />,
-    );
-    const button = screen.getByRole('button', { name: '编辑正文' });
-    expect(button.getAttribute('tabindex')).not.toBe('-1');
-    button.focus();
-    expect(document.activeElement).toBe(button);
-    fireEvent.keyDown(button, { key: 'Enter' });
-    const ta = screen.getByPlaceholderText('正文') as HTMLTextAreaElement;
-    expect(ta.value).toBe(md);
-    first.unmount();
-
     render(
       <WysiwygEditor value={md} sessionId="s1" onChange={() => {}} onEditFigure={() => {}} placeholder="正文" />,
     );
-    const spaceButton = screen.getByRole('button', { name: '编辑正文' });
-    fireEvent.keyDown(spaceButton, { key: ' ' });
-    expect((screen.getByPlaceholderText('正文') as HTMLTextAreaElement).value).toBe(md);
+    const button = screen.getByRole('button', { name: '编辑正文' });
+    // 原生 button：Enter/Space 激活由浏览器转成 click，不再手动 keydown 重复触发。
+    expect(button.tagName).toBe('BUTTON');
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    expect(document.body.textContent).toContain('点击正文或点「编辑正文」进入源码编辑');
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    const ta = screen.getByPlaceholderText('正文') as HTMLTextAreaElement;
+    expect(ta.value).toBe(md);
   });
 });
