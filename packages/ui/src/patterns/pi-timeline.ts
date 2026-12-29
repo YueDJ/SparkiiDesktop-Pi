@@ -586,11 +586,13 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
     if (!hasContent) return entries;
-    return [...entries, {
+    const appended: ChatEntry[] = [...entries, {
       kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming,
       ...(provider ? { provider } : {}),
       ...extras,
     }];
+    // 极端流式：没有 streaming 槽（无 message_start/update）直接成功 message_end，也要清掉当前轮失败条。
+    return !failure && (hasText || hasToolCall) ? clearTurnFailures(appended) : appended;
   }
   const next = [...entries];
   if (!hasContent) {

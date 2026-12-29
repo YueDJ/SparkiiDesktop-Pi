@@ -120,6 +120,14 @@ describe('recovered failed attempts do not leave permanent error bars after reop
     expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
     expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '压缩后成功')).toBe(true);
   });
+
+  it('direct success message_end without a streaming slot clears the current-turn failure', () => {
+    let entries = applyChatEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '直接成功正文' }], stopReason: 'stop' } });
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '直接成功正文')).toBe(true);
+  });
 });
 
 describe('normalizeHistoricalSessionEntries', () => {

@@ -27,6 +27,8 @@ export interface ErrorPage {
   totalGroups: number;
   unreadGroups: number;
   hasMore: boolean;
+  /** 服务端已消费到的下一页 offset（缺省时由 items 长度推导）。 */
+  nextOffset?: number;
 }
 
 export interface ErrorStoreAdapter {
@@ -176,12 +178,17 @@ export function createMemoryErrorStore(): ErrorStoreAdapter {
   };
   return {
     load: async () => records,
-    loadPage: async ({ limit = 500, offset = 0 } = {}) => ({
-      items: records.slice(offset, offset + limit),
-      totalGroups: records.length,
-      unreadGroups: records.filter((r) => !r.read).length,
-      hasMore: offset + limit < records.length,
-    }),
+    loadPage: async ({ limit = 500, offset = 0 } = {}) => {
+      const items = records.slice(offset, offset + limit);
+      const nextOffset = offset + items.length;
+      return {
+        items,
+        totalGroups: records.length,
+        unreadGroups: records.filter((r) => !r.read).length,
+        hasMore: nextOffset < records.length,
+        nextOffset,
+      };
+    },
     append: async (rec) => {
       seq += 1;
       return upsert({ ...rec, id: rec.id || `mem-${seq}` });
@@ -257,6 +264,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const recordsRef = useRef<ErrorRecord[]>([]);
   const hiddenUnreadRef = useRef(0);
   const hiddenTotalRef = useRef(0);
+  const nextOffsetRef = useRef(0);
 
   /** 统一发布：未读/总数 = 分页页外隐藏部分 + 当前已加载去重列表重算，避免增量 ±1 漂移。 */
   const publish = useCallback((
@@ -274,29 +282,18 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     setTotalGroups(total);
   }, []);
 
-  const reconcileHiddenCounts = useCallback(() => {
-    if (hiddenTotalRef.current <= 0 && hiddenUnreadRef.current <= 0) return;
-    store.loadPage({ limit: 1, offset: 0 }).then((page) => {
-      const loaded = recordsRef.current;
-      const hiddenUnread = Math.max(0, Number(page.unreadGroups ?? 0) - countUnread(loaded));
-      const hiddenTotal = Math.max(0, Number(page.totalGroups ?? 0) - loaded.length);
-      publish(loaded, { unread: hiddenUnread, total: hiddenTotal });
-    }).catch(() => {});
-  }, [store, publish]);
-
   const applyServerRecord = useCallback((incoming: ErrorRecord, opts: { announce?: boolean } = {}) => {
     const loadedBefore = recordsRef.current;
     const wasLoaded = loadedBefore.some((r) => groupKey(r) === groupKey(incoming)
       || (incoming.clientRequestId !== undefined && r.clientRequestId === incoming.clientRequestId));
     const outcome = mergeIncoming(loadedBefore, incoming);
-    // 页外旧组的重现更新（occurrences>1 且此前不在已加载页）：已计入 hidden*，插入已加载列表时先扣掉；
-    // 全新组（occurrences=1）不扣。随后按 listPage 全量计数对账校正。
+    // 页外旧组的重现更新（occurrences>1 且此前不在已加载页）：已计入 hidden*，插入已加载列表时先扣一，
+    // 避免 hidden + loaded 双算。全新组（occurrences=1）不扣。分页 offset 独立维护，不受这次并入影响。
     if (!wasLoaded && (incoming.occurrences ?? 1) > 1 && hiddenTotalRef.current > 0) {
       hiddenTotalRef.current = Math.max(0, hiddenTotalRef.current - 1);
       if (hiddenUnreadRef.current > 0) hiddenUnreadRef.current = Math.max(0, hiddenUnreadRef.current - 1);
     }
     publish(outcome.records);
-    reconcileHiddenCounts();
     setToast((cur) => {
       const matches = cur && (
         cur.id === incoming.id
@@ -315,22 +312,27 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
       if ((opts.announce ?? true) && !incoming.read && (outcome.added || wasRead)) return incoming;
       return cur;
     });
-  }, [publish, reconcileHiddenCounts]);
+  }, [publish]);
 
   useEffect(() => {
     let cancelled = false;
-    const applyLoaded = (list: ErrorRecord[], pageUnread?: number, pageTotal?: number, pageHasMore?: boolean) => {
+    const applyLoaded = (page: ErrorPage) => {
       if (cancelled) return;
+      const list = Array.isArray(page.items) ? page.items : [];
       let merged = [...recordsRef.current];
       for (const rec of list) {
         merged = mergeIncoming(merged, rec).records;
       }
-      const hiddenUnread = pageUnread === undefined ? 0 : Math.max(0, pageUnread - countUnread(merged));
-      const hiddenTotal = pageTotal === undefined ? 0 : Math.max(0, pageTotal - merged.length);
+      const hiddenUnread = page.unreadGroups === undefined ? 0 : Math.max(0, page.unreadGroups - countUnread(merged));
+      const hiddenTotal = page.totalGroups === undefined ? 0 : Math.max(0, page.totalGroups - merged.length);
+      nextOffsetRef.current = typeof page.nextOffset === 'number' && Number.isFinite(page.nextOffset)
+        ? page.nextOffset
+        : list.length;
       publish(merged, { unread: hiddenUnread, total: hiddenTotal });
-      setHasMore(pageHasMore === true);
+      const total = Number(page.totalGroups);
+      setHasMore(Number.isFinite(total) ? nextOffsetRef.current < total : page.hasMore === true);
     };
-    store.loadPage({ limit: 500 }).then((page) => applyLoaded(page.items, page.unreadGroups, page.totalGroups, page.hasMore)).catch(() => {});
+    store.loadPage({ limit: 500 }).then(applyLoaded).catch(() => {});
     const off = store.subscribe?.((record) => applyServerRecord(record, { announce: true }));
     return () => { cancelled = true; off?.(); };
   }, [store, applyServerRecord, publish]);
@@ -360,7 +362,6 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         tempIds: [optimistic.id, optimistic.clientRequestId!],
       });
       publish(outcome.records);
-      reconcileHiddenCounts();
       setToast((cur) => {
         const matches = cur && (cur.id === optimistic.id || cur.id === authoritative.id
           || cur.clientRequestId === optimistic.clientRequestId);
@@ -374,7 +375,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         return authoritative;
       });
     }).catch(() => {});
-  }, [store, publish, reconcileHiddenCounts]);
+  }, [store, publish]);
 
   const dismissToast = useCallback((id: string) => {
     setToast((cur) => (cur?.id === id ? null : cur));
@@ -388,6 +389,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   }, [store, publish]);
 
   const clearAll = useCallback(() => {
+    nextOffsetRef.current = 0;
     publish([], { unread: 0, total: 0 });
     setHasMore(false);
     setToast(null);
@@ -396,13 +398,21 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
 
   const loadMore = useCallback(() => {
     if (!hasMore) return;
-    store.loadPage({ limit: 500, offset: recordsRef.current.length }).then((page) => {
+    // offset 必须用服务端已消费前缀，而不是本地 records 长度（页外组 notifier 并入会让两者分叉）。
+    const offset = nextOffsetRef.current;
+    store.loadPage({ limit: 500, offset }).then((page) => {
+      const items = Array.isArray(page.items) ? page.items : [];
+      const nextOffset = typeof page.nextOffset === 'number' && Number.isFinite(page.nextOffset)
+        ? page.nextOffset
+        : offset + items.length;
+      nextOffsetRef.current = nextOffset;
       let merged = [...recordsRef.current];
-      for (const rec of page.items) merged = mergeIncoming(merged, rec).records;
-      const hiddenUnread = Math.max(0, page.unreadGroups - countUnread(merged));
-      const hiddenTotal = Math.max(0, page.totalGroups - merged.length);
+      for (const rec of items) merged = mergeIncoming(merged, rec).records;
+      const hiddenUnread = Math.max(0, Number(page.unreadGroups ?? 0) - countUnread(merged));
+      const hiddenTotal = Math.max(0, Number(page.totalGroups ?? merged.length) - merged.length);
       publish(merged, { unread: hiddenUnread, total: hiddenTotal });
-      setHasMore(page.hasMore);
+      const total = Number(page.totalGroups);
+      setHasMore(Number.isFinite(total) ? nextOffset < total : page.hasMore === true);
     }).catch(() => {});
   }, [hasMore, store, publish]);
 

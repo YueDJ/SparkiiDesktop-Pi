@@ -74,6 +74,46 @@
       "template": "file=<FILE> 解析失败"
     },
     {
+      "message": "写入失败：C:/Users/alice/secret 于 2026-12-01 10:00:00",
+      "template": "写入失败：<PATH> 于 <TIME>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "写入失败：<PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 /Users/alice/a 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 /Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 \\\\server\\share\\a 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 \\\\server\\share\\我的 方案 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "path=C:/Users/alice/foo 于 2026-12-01 10:00:00",
+      "template": "path=<PATH> 于 <TIME>"
+    },
+    {
+      "message": "path=C:/Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "path=<PATH> 于 <TIME>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案，请检查",
+      "template": "写入失败：<PATH>，请检查"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案：请检查",
+      "template": "写入失败：<PATH>：请检查"
+    },
+    {
       "message": "{\"file\":\"我的 方案.docx\",\"message\":\"失败\"}",
       "template": "{\"<QUOTED>\":\"<QUOTED>\",\"<QUOTED>\":\"<QUOTED>\"}"
     },

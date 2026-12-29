@@ -50,6 +50,14 @@ describe('problem-identity shared golden vectors', () => {
       ['读取 /Users/alice/a.txt 失败', '读取 /Users/alice/我的 方案.txt 失败'],
       ['file=secret.docx 解析失败', 'file=我的 方案.docx 解析失败'],
       ['{"file":"我的 方案.docx","message":"失败"}', '{"file":"别的 文档.docx","message":"失败"}'],
+      // 含空格/无扩展名路径 + 尾随叙述/标点：与无空格路径同模板/同指纹，绝不残留文件名片段。
+      ['写入失败：C:/Users/alice/secret 于 2026-12-01 10:00:00', '写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00'],
+      ['读取 /Users/alice/a 于 2026-12-01 10:00:00', '读取 /Users/alice/我的 方案 于 2026-12-01 10:00:00'],
+      ['读取 \\\\server\\share\\a 于 2026-12-01 10:00:00', '读取 \\\\server\\share\\我的 方案 于 2026-12-01 10:00:00'],
+      ['path=C:/Users/alice/foo 于 2026-12-01 10:00:00', 'path=C:/Users/alice/我的 方案 于 2026-12-01 10:00:00'],
+      ['写入失败：C:/Users/alice/secret，请检查', '写入失败：C:/Users/alice/我的 方案，请检查'],
+      ['写入失败：C:/Users/alice/secret：请检查', '写入失败：C:/Users/alice/我的 方案：请检查'],
+      ['写入失败：C:/Users/alice/secret 会话 01a26f35-3376-75a8-af31-38b8cd62ec4b', '写入失败：C:/Users/alice/我的 方案 会话 01a26f35-3376-75a8-af31-38b8cd62ec4b'],
     ];
     for (const [a, b] of pairs) {
       const ta = normalizeMessageTemplate(a);
@@ -64,6 +72,17 @@ describe('problem-identity shared golden vectors', () => {
     expect(normalizeMessageTemplate('机密标书 解析失败')).toContain('<FILE>');
     expect(normalizeMessageTemplate('打开 机密标书 出错')).toBe('打开 <FILE> 出错');
     expect(normalizeMessageTemplate('机密标书 未找到')).toBe('<FILE> 未找到');
+    expect(normalizeMessageTemplate('写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00')).toBe('写入失败：<PATH> 于 <TIME>');
+    expect(normalizeMessageTemplate('写入失败：C:/Users/alice/我的 方案，请检查')).toBe('写入失败：<PATH>，请检查');
+    // 幂等：tokenizer 对已折叠模板不再漂移。
+    for (const text of [
+      '写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00',
+      '路径 C:/Users/alice/我的 方案：请检查',
+      'path=C:/Users/alice/我的 方案 于 2026-12-01 10:00:00',
+    ]) {
+      const once = normalizeMessageTemplate(text);
+      expect(normalizeMessageTemplate(once), once).toBe(once);
+    }
     expect(normalizeMessageTemplate('file:///C:/Users/alice/机密 标书.docx')).toBe('<URL>');
     expect(normalizeMessageTemplate('{"file":"我的 方案.docx","message":"失败"}')).not.toContain('我的');
   });

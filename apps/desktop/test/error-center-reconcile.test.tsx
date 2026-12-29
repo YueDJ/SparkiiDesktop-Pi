@@ -58,15 +58,17 @@ function makeControlledStore(initial: ErrorRecord[]) {
 }
 
 function Harness() {
-  const { records, unreadCount, totalGroups, reportError, clearAll, markAllRead } = useErrors();
+  const { records, unreadCount, totalGroups, hasMore, loadMore, reportError, clearAll, markAllRead } = useErrors();
   return (
     <div>
       <span data-testid="rows">{records.length}</span>
       <span data-testid="unread">{unreadCount}</span>
       <span data-testid="total">{totalGroups}</span>
+      <span data-testid="hasMore">{hasMore ? '1' : '0'}</span>
       <span data-testid="ids">{records.map((r) => `${r.id}:${r.occurrences ?? 1}`).join(',')}</span>
       <button onClick={() => reportError('同一故障', { source: 'ui', id: 'X' })}>报错</button>
       <button onClick={markAllRead}>已读</button>
+      <button onClick={loadMore}>加载更多</button>
       <button onClick={clearAll}>清空</button>
     </div>
   );
@@ -221,23 +223,45 @@ describe('ErrorProvider optimistic ↔ authoritative reconciliation (BLOCK-2)', 
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
     expect(screen.getByTestId('unread').textContent).toBe('600');
     expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
 
-    fireEvent.click(screen.getByText('已读'));
-    expect(screen.getByTestId('unread').textContent).toBe('0');
-    expect(screen.getByTestId('total').textContent).toBe('600');
-    await waitFor(() => expect(store.markAllRead).toHaveBeenCalled());
-
-    // 页外隐藏旧组（index 550 不在首批 500 内）重现更新：read 保持已读，total 仍 600、unread 0。
-    const hiddenUpdated = { ...current[550]!, read: true, occurrences: 2, lastSeen: base + 9000 };
+    // 页外未读旧组（index 550 不在首批 500 内）重现更新：插入已加载后 rows=501，
+    // hidden* 同步扣减，total/unread 仍为 600/600，hasMore 仍为 true。
+    const hiddenUpdated = { ...current[550]!, read: false, occurrences: 2, lastSeen: base + 9000 };
     current = current.map((item, i) => (i === 550 ? hiddenUpdated : item));
     await act(async () => {
       listener?.(hiddenUpdated);
       await Promise.resolve();
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByTestId('total').textContent).toBe('600'));
-    expect(screen.getByTestId('unread').textContent).toBe('0');
-    // 插入已加载列表导致 rows 变为 501，但页外隐藏数同步减 1，总数不翻倍。
     expect(screen.getByTestId('rows').textContent).toBe('501');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    // loadMore 必须用服务端已消费前缀 offset=500（不是本地 501 条），否则会跳过 id-500 并提前 hasMore=false。
+    await act(async () => { fireEvent.click(screen.getByText('加载更多')); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('600'));
+    expect(store.loadPage).toHaveBeenLastCalledWith({ limit: 500, offset: 500 });
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+    const allIds = screen.getByTestId('ids').textContent!.split(',').map((part) => part.split(':')[0]);
+    expect(allIds).toHaveLength(600);
+    expect(new Set(allIds).size).toBe(600);
+    for (let i = 0; i < 600; i += 1) expect(allIds).toContain(`id-${i}`);
+    expect(allIds).toContain('id-500');
+
+    // markAllRead 仍不翻倍；已加载组更新不再改总数。
+    fireEvent.click(screen.getByText('已读'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    await waitFor(() => expect(store.markAllRead).toHaveBeenCalled());
+    const readUpdated = { ...current[550]!, read: true, occurrences: 3, lastSeen: base + 9500 };
+    current = current.map((item, i) => (i === 550 ? readUpdated : item));
+    await act(async () => { listener?.(readUpdated); await Promise.resolve(); });
+    expect(screen.getByTestId('rows').textContent).toBe('600');
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
   });
 });

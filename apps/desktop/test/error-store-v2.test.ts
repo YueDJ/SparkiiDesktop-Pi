@@ -177,6 +177,52 @@ describe('ErrorStore v2 aggregation', () => {
     expect(readFileSync(path).equals(before)).toBe(true);
   });
 
+  it('migrates space+no-extension legacy message/id/trace/template without leaking filename fragments; second start byte-identical', () => {
+    const path = dbPath();
+    const old = new Database(path);
+    old.exec(`CREATE TABLE error_events (id TEXT PRIMARY KEY, message TEXT NOT NULL, source TEXT NOT NULL, created_at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0, last_trace_id TEXT, message_template TEXT)`);
+    old.prepare('INSERT INTO error_events (id,message,source,created_at,read,last_trace_id,message_template) VALUES (?,?,?,?,?,?,?)').run(
+      'doc-parse-s1-my report',
+      '写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00',
+      '文档解析',
+      1000,
+      0,
+      'trace-my report',
+      '写入失败：<PATH> 方案 于 <TIME>',
+    );
+    old.close();
+
+    const s = new ErrorStore(path);
+    const item = s.listPage().items[0]!;
+    expect(item.message).toBe('写入失败：<PATH> 于 <TIME>');
+    expect(item.messageTemplate).toBe('写入失败：<PATH> 于 <TIME>');
+    expect(item.id).toMatch(/^legacy-[0-9a-f]{16}$/);
+    expect(item.lastTraceId).toMatch(/^legacy-[0-9a-f]{16}$/);
+    const serialized = JSON.stringify(item);
+    for (const leak of ['方案', 'alice', 'C:/Users', 'my report', 'doc-parse-s1', 'trace-my']) {
+      expect(serialized).not.toContain(leak);
+    }
+    expect(serialized).not.toContain('docx');
+    s.close();
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const rows = db.prepare('SELECT id,message,message_template,last_trace_id FROM error_events').all();
+      const dumped = JSON.stringify(rows);
+      for (const leak of ['方案', 'alice', 'C:/Users', 'my report', 'doc-parse-s1', 'trace-my']) {
+        expect(dumped).not.toContain(leak);
+      }
+    } finally {
+      db.close();
+    }
+    const before = readFileSync(path);
+    const again = new ErrorStore(path);
+    expect(again.listPage().items[0]!.message).toBe('写入失败：<PATH> 于 <TIME>');
+    expect(again.listPage().items[0]!.id).toBe(item.id);
+    again.close();
+    expect(readFileSync(path).equals(before)).toBe(true);
+  });
+
   it('expands colliding 12-prefix fingerprints to 16 hex consistently in append/listPage/list and shrinks after partner removal', () => {
     const s = new ErrorStore(dbPath());
     const now = Date.now();
@@ -254,6 +300,11 @@ describe('ErrorStore v2 aggregation', () => {
     expect(page.totalGroups).toBe(600);
     expect(page.unreadGroups).toBe(600);
     expect(page.hasMore).toBe(true);
+    expect(page.nextOffset).toBe(500);
+    const pageNext = s.listPage({ limit: 500, offset: 500 });
+    expect(pageNext.items).toHaveLength(100);
+    expect(pageNext.nextOffset).toBe(600);
+    expect(pageNext.hasMore).toBe(false);
     expect(s.list(500)).toHaveLength(500);
     expect(s.listFingerprintsReadOnly()).toHaveLength(600);
     s.close();

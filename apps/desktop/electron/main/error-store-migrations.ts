@@ -160,7 +160,7 @@ function identityFor(row: RawRow, redact: RedactFn): {
     const rawErrorCode = typeof row.error_code === 'string' && row.error_code.trim()
       ? row.error_code
       : mapped.errorCode;
-    const template = normalizeMessageTemplate(
+    const legacyTemplate = normalizeMessageTemplate(
       redact(typeof row.message_template === 'string' && row.message_template.trim() ? row.message_template : rawMessage),
     );
     // 旧 component/error_code 也走与 upsert 相同的枚举规范化，避免自由字符串进入身份面。
@@ -168,11 +168,13 @@ function identityFor(row: RawRow, redact: RedactFn): {
     const fp = typeof row.fingerprint === 'string' && /^[0-9a-f]{64}$/i.test(row.fingerprint)
       ? row.fingerprint.toLowerCase()
       : canonical.fingerprint;
+    // template 必须与 message/fingerprint 同源；旧 v2 中间版本的缺陷 template 不得覆盖当前净化结果。
+    const template = message ? canonical.messageTemplate : (legacyTemplate || canonical.messageTemplate || '<TEXT>');
     return {
       fingerprint: fp,
       component: canonical.component,
       errorCode: canonical.errorCode,
-      messageTemplate: template || canonical.messageTemplate || '<TEXT>',
+      messageTemplate: template || '<TEXT>',
       messageSafe: message || '<TEXT>',
       sourceSafe: source,
     };
@@ -189,13 +191,18 @@ function identityFor(row: RawRow, redact: RedactFn): {
   }
 }
 
-const RISKY_LEGACY_ID_RE = /[\\/]|[^\x20-\x7e]|\.(?:docx?|xlsx?|pptx?|pdf|txt|md|jsonl?|csv|zip|png|jpe?g|log|xml|html?)\b/i;
+const SAFE_LEGACY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
+const LEGACY_ID_EXT_RE = /\.(?:docx?|xlsx?|pptx?|pdf|txt|md|jsonl?|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak)\b/i;
+const KNOWN_FILENAME_ID_PREFIX_RE = /^(?:doc-parse-|bid-import-cleanup:)/i;
 
-/** 旧 id/trace 可能含文件名/路径/秘密：高风险旧值做确定性哈希，安全旧 id 保留兼容。 */
+/**
+ * 旧 id/trace 可能含文件名/路径/秘密：只保留“安全纯 id”（无空白/路径/非 ASCII/已知扩展名/文件名前缀）兼容旧值，
+ * 其余一律确定性哈希为 legacy-<sha256前16>，同一旧值稳定映射、不同旧值不丢去重能力。
+ */
 function sanitizeLegacyId(raw: unknown, redact: RedactFn): string {
   const value = redact(String(raw ?? ''));
   if (!value) return `legacy-${createHash('sha256').update('', 'utf8').digest('hex').slice(0, 16)}`;
-  if (RISKY_LEGACY_ID_RE.test(value) || value.length > 96) {
+  if (!SAFE_LEGACY_ID_RE.test(value) || LEGACY_ID_EXT_RE.test(value) || KNOWN_FILENAME_ID_PREFIX_RE.test(value)) {
     return `legacy-${createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16)}`;
   }
   return value;

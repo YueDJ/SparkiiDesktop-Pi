@@ -39,6 +39,8 @@ export interface ErrorPage {
   totalGroups: number;
   unreadGroups: number;
   hasMore: boolean;
+  /** 下一页应从该服务端 offset 继续（消费前缀，独立于 UI 本地去重列表长度）。 */
+  nextOffset: number;
 }
 
 export interface AppendErrorInput {
@@ -331,7 +333,8 @@ export class ErrorStore {
     const unreadGroups = Number(counts.unreadGroups ?? 0);
     const codes = this.allResolvedCodes();
     const items = this.mapRows(rows, codes);
-    return { items, totalGroups, unreadGroups, hasMore: offset + items.length < totalGroups };
+    const nextOffset = offset + items.length;
+    return { items, totalGroups, unreadGroups, hasMore: nextOffset < totalGroups, nextOffset };
   }
 
   /** 只读查询（纯 SELECT，不 prune/DELETE/DDL）：导出/诊断包复用。 */
