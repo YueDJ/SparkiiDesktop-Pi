@@ -605,7 +605,11 @@ export function SettingsView(props: SettingsViewProps) {
   // 平台托管时本机没有可配置的知识库/数据项：导航与渲染都隐藏该页，
   // 任何入口（initialPane / paneRequest / 状态切换）落到 knowledge 都落「账号与平台」并解释原因。
   const platformManaged = platformGateway?.managed === true;
-  const activePane: Pane = platformManaged && pane === 'knowledge' ? 'account' : pane;
+  const divertedFromKnowledge = platformManaged && pane === 'knowledge';
+  const activePane: Pane = divertedFromKnowledge ? 'account' : pane;
+  // 跳转与解释提示必须同一次 render 出现：pane 归一化到 account 由 effect 完成，
+  // 若只等 effect 里的 state 置位，中间会闪出一帧「已是账号页却无解释」。
+  const showManagedKnowledgeNotice = platformManaged && (managedKnowledgeNotice || divertedFromKnowledge);
 
   useEffect(() => {
     if (platformManaged && pane === 'knowledge') {
@@ -918,7 +922,7 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'account' && (
         <>
           <SettingsPageHeader title="账号与平台" />
-          {platformManaged && managedKnowledgeNotice && (
+          {showManagedKnowledgeNotice && (
             <p className="ui-muted" role="status" data-testid="managed-knowledge-notice">
               当前由平台管理员统一管理知识与数据，本机无需配置；如需调整请联系平台管理员。
             </p>
