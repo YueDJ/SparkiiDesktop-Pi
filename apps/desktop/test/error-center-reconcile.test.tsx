@@ -401,6 +401,139 @@ describe('ErrorProvider optimistic ↔ authoritative reconciliation (BLOCK-2)', 
     expect(ids).not.toContain('id-550');
   });
 
+  it('markAllRead invalidates an in-flight reconcile so stale unread snapshot cannot overwrite unread=0', async () => {
+    const base = Date.now() - 5000;
+    let current = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    const pendingReconciles: Array<{ snapshot: ErrorRecord[]; resolve: () => void }> = [];
+    let listener: ((rec: ErrorRecord) => void) | undefined;
+    const store: ErrorStoreAdapter = {
+      loadPage: vi.fn(async ({ limit = 500, offset = 0 } = {}): Promise<ErrorPage> => {
+        if (limit === 1 && offset === 0) {
+          // 模拟 IPC 在途：调用当下先取主进程旧快照，响应由测试手动释放。
+          const snapshot = current.slice();
+          await new Promise<void>((resolve) => { pendingReconciles.push({ snapshot, resolve }); });
+          const items = snapshot.slice(0, 1);
+          const nextOffset = 1;
+          return {
+            items,
+            totalGroups: snapshot.length,
+            unreadGroups: snapshot.filter((r) => !r.read).length,
+            hasMore: nextOffset < snapshot.length,
+            nextOffset,
+          };
+        }
+        const items = current.slice(offset, offset + limit);
+        const nextOffset = offset + items.length;
+        return {
+          items,
+          totalGroups: current.length,
+          unreadGroups: current.filter((r) => !r.read).length,
+          hasMore: nextOffset < current.length,
+          nextOffset,
+        };
+      }),
+      append: vi.fn(async (rec) => ({ ...rec, read: false, id: rec.id || 'appended' })),
+      clearOne: vi.fn(async (id) => { current = current.filter((r) => r.id !== id); }),
+      clearAll: vi.fn(async () => { current = []; }),
+      markAllRead: vi.fn(async () => { current = current.map((r) => ({ ...r, read: true })); }),
+      subscribe: (handler) => {
+        listener = handler;
+        return () => { listener = undefined; };
+      },
+    };
+    render(<ErrorProvider store={store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+
+    // 页外组通知触发一次 reconcile，此刻主进程快照仍是 unread=600（响应被挂起）。
+    const updated = { ...current[550]!, occurrences: 2, read: false, lastSeen: base + 9000 };
+    current[550] = updated;
+    await act(async () => { listener?.(updated); await Promise.resolve(); });
+    expect(pendingReconciles).toHaveLength(1);
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    // 用户点全部已读：立即归零，并让在途旧 reconcile 失效。
+    fireEvent.click(screen.getByText('已读'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    const stale = pendingReconciles[0]!;
+    await act(async () => {
+      stale.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(pendingReconciles.length).toBeGreaterThanOrEqual(2));
+    // 旧快照到达不得覆盖 unread=0。
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    // 释放 markAllRead 成功后触发的权威 reconcile（快照已全已读），计数保持 0。
+    const fresh = pendingReconciles[pendingReconciles.length - 1]!;
+    expect(fresh.snapshot.filter((r) => !r.read)).toHaveLength(0);
+    await act(async () => {
+      fresh.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    // 后续 loadMore 也不能把旧 hidden unread 加回来；600 组全部可见/已读。
+    await act(async () => { fireEvent.click(screen.getByText('加载更多')); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('600'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+  });
+
+  it('markAllRead failure rolls unread back to the authoritative server count via reconcile', async () => {
+    const base = Date.now() - 5000;
+    let current = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    const store: ErrorStoreAdapter = {
+      loadPage: vi.fn(async ({ limit = 500, offset = 0 } = {}): Promise<ErrorPage> => {
+        const items = current.slice(offset, offset + limit);
+        const nextOffset = offset + items.length;
+        return {
+          items,
+          totalGroups: current.length,
+          unreadGroups: current.filter((r) => !r.read).length,
+          hasMore: nextOffset < current.length,
+          nextOffset,
+        };
+      }),
+      append: vi.fn(async (rec) => ({ ...rec, read: false, id: rec.id || 'appended' })),
+      clearOne: vi.fn(async (id) => { current = current.filter((r) => r.id !== id); }),
+      clearAll: vi.fn(async () => { current = []; }),
+      markAllRead: vi.fn(async () => { throw new Error('mark all read failed'); }),
+    };
+    render(<ErrorProvider store={store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    fireEvent.click(screen.getByText('已读'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    await waitFor(() => expect(screen.getByTestId('unread').textContent).toBe('600'));
+    expect(screen.getByTestId('total').textContent).toBe('600');
+  });
+
   it('markAllRead does not double totalGroups; 600 groups paged keeps total 600 and off-page notifier does not double count', async () => {
     const base = Date.now() - 5000;
     let current: ErrorRecord[] = Array.from({ length: 600 }, (_, i) => record({

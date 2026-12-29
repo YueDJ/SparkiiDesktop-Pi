@@ -383,6 +383,8 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     const existing = recordsRef.current.find((r) => r.id === optimistic.id
       || (r.clientRequestId !== undefined && r.clientRequestId === optimistic.clientRequestId));
     if (!existing) {
+      // 本地乐观行改变了 loaded 列表：使基于旧 loaded 的在途 reconcile 失效，避免旧 hidden 计数覆盖。
+      reconcileSeqRef.current += 1;
       publish([optimistic, ...recordsRef.current]);
       setToast(optimistic);
     }
@@ -419,6 +421,8 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     // 服务端删除一行会让已消费前缀后的行整体前移 1：同步回退 offset；若删的是页外并入组，
     // 最多多取 1 条重复由 mergeIncoming 去重吸收。
     if (nextOffsetRef.current > 0) nextOffsetRef.current -= 1;
+    // 本地删除后 loaded 已变化：丢弃旧 reconcile 响应，等服务端删除完成后再权威对账。
+    reconcileSeqRef.current += 1;
     publish(recordsRef.current.filter((r) => r.id !== id));
     store.clearOne(id).then(() => {
       if (hiddenTotalRef.current > 0) reconcileHiddenCounts();
@@ -458,11 +462,18 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   }, [hasMore, store, publish]);
 
   const markAllRead = useCallback(() => {
+    // 先使在途 reconcile 失效：旧快照 unreadGroups>0 绝不能把刚清 0 的未读数覆盖回来。
+    reconcileSeqRef.current += 1;
     const next = recordsRef.current.map((r) => (r.read ? r : { ...r, read: true }));
     // 只清未读；保留页外 hiddenTotal，绝不把完整 totalGroups 当隐藏数量再相加。
     publish(next, { unread: 0 });
-    store.markAllRead().catch(() => {});
-  }, [store, publish]);
+    // 无论是成功还是失败，都以服务端权威计数校正页外 hidden 未读数（失败时回滚显示真实未读）。
+    store.markAllRead().then(() => {
+      reconcileHiddenCounts();
+    }).catch(() => {
+      reconcileHiddenCounts();
+    });
+  }, [store, publish, reconcileHiddenCounts]);
 
   const value = useMemo<ErrorsValue>(() => ({
     records,
