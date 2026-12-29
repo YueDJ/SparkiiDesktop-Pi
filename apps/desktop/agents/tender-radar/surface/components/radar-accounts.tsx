@@ -50,6 +50,8 @@ function withPrefix(prefix: string, message: string): string {
   return message.startsWith(prefix) ? message : `${prefix}${message}`;
 }
 
+const SEARCH_DEBOUNCE_MS = 300;
+
 function newKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `ct-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -141,6 +143,7 @@ export function RadarAccounts({
 }: RadarAccountsProps) {
   /* ------------------------------ list view ------------------------------ */
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [items, setItems] = useState<AccountListItem[]>([]);
   const [page, setPage] = useState<{ hasMore: boolean; cursor?: string }>({ hasMore: false });
   const [loading, setLoading] = useState(true);
@@ -155,29 +158,31 @@ export function RadarAccounts({
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
 
-  const buildListQuery = useCallback((cursor?: string): { q?: string; limit: number; cursor?: string } => {
-    const trimmed = query.trim();
-    return {
-      limit: 20,
-      ...(trimmed ? { q: query } : {}),
-      ...(cursor ? { cursor } : {}),
-    };
+  // Debounce only the q input: typing keeps current rows visible and sends one trailing trimmed query.
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
   }, [query]);
-  const queryKey = query;
+  const appliedQuery = debouncedQuery.trim();
+
+  const buildListQuery = useCallback((cursor?: string): { q?: string; limit: number; cursor?: string } => ({
+    limit: 20,
+    ...(appliedQuery ? { q: appliedQuery } : {}),
+    ...(cursor ? { cursor } : {}),
+  }), [appliedQuery]);
+  const queryKey = appliedQuery;
 
   useEffect(() => {
     if (selectedAccountId !== null) return;
     const epoch = ++listEpochRef.current;
     const queryChanged = lastQueryKeyRef.current !== queryKey;
     lastQueryKeyRef.current = queryKey;
-    const hadData = listLoadedOkRef.current && !queryChanged;
+    const hadData = listLoadedOkRef.current;
     listLoadingMoreRef.current = false;
     setLoadingMore(false);
     if (queryChanged) {
-      setItems([]);
+      // Debounced q change: reset cursor but keep visible rows until the new result arrives.
       setPage({ hasMore: false });
-      setLoadedOk(false);
-      listLoadedOkRef.current = false;
     }
     setLoading(true);
     setListError(null);

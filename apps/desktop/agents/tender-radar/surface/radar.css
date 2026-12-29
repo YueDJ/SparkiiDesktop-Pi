@@ -967,10 +967,10 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .radar-error-card,
 .tender-radar .removed-bar,
 .tender-radar .ui-fb.bw-decision-card { margin-bottom: 10px; }
-/* Fixed-height slots for NON-EMPTY list alert/removed slots (design §4.4/§9.2): the components
-   omit the slot entirely when empty (so the healthy list has no reserved 204px band) and set the
-   exact pixel height inline when non-empty. Longer cards scroll INSIDE the slot so their content
-   growth never pushes KPI/table/body down. Archive/detail slots remain unchanged. */
+/* Fixed-height slots for NON-EMPTY list/detail alert, removed and archive slots (design §4.4/§9.2):
+   the components omit the slot entirely when empty (so the healthy list/detail has no reserved
+   blank band) and set the exact pixel height inline when non-empty. Longer cards scroll INSIDE the
+   slot so their content growth never pushes KPI/table/body down. */
 .tender-radar .radar-alert-slot,
 .tender-radar .radar-removed-slot,
 .tender-radar .archive-slot {
@@ -1087,6 +1087,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .crm-accounts > .back-btn { align-self:flex-start; }
 .tender-radar .crm-opportunity-toolbar { flex-wrap:wrap; gap:8px; }
 .tender-radar .crm-opportunity-toolbar .search { margin-left:0; flex:1 1 220px; }
+.tender-radar .crm-account-search { flex:1 1 180px; min-width:160px; }
 .tender-radar .crm-opportunity-toolbar select {
   height:32px; padding:0 8px; border:1px solid var(--border); border-radius:var(--r-ctl);
   background:var(--surface-2); color:var(--text); font-size:var(--fs-sm); min-width:120px;

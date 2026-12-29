@@ -8,8 +8,9 @@ import { ConfirmModal, Layer } from './radar-forms.js';
 import { DocumentPreview, formatFileSize, kindLabel, previewKindOf, type PreviewKind } from './document-preview.js';
 import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 
-/** True fixed slot heights (px): empty and non-empty slots keep the exact same height;
- *  overflow scrolls inside the slot instead of pushing the fact strip/tabs/body down. */
+/** True fixed slot heights (px) for NON-EMPTY slots: once rendered they stay at this height and
+ *  overflow scrolls inside the slot instead of pushing the fact strip/tabs/body down.
+ *  Empty slots are not rendered at all (no reserved blank band). */
 export const ARCHIVE_SLOT_HEIGHT = 78;
 export const DETAIL_ALERT_SLOT_HEIGHT = 92;
 import {
@@ -853,14 +854,14 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
         <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
         {crmEnabled && !privateItem && (item as { accountMatch?: string | null }).accountMatch ? <div className="opportunity-match-hint" data-testid="detail-match-hint"><span>{accountMatchBaseCopy((item as { accountMatch?: string | null }).accountMatch)}</span>{(item as { creditCodeMissing?: boolean }).creditCodeMissing ? <span className="badge outline">{creditCodeMissingMarker(true)}</span> : null}</div> : null}
       </header>
-      <div className="archive-slot" data-testid="archive-slot" data-empty={archived ? 'false' : 'true'} style={{ height: ARCHIVE_SLOT_HEIGHT }}>
-        {archived ? <div className="archive-banner" data-testid="archive-banner" role="status">
+      {archived ? <div className="archive-slot" data-testid="archive-slot" data-empty="false" style={{ height: ARCHIVE_SLOT_HEIGHT }}>
+        <div className="archive-banner" data-testid="archive-banner" role="status">
           <b>{archiveBannerLine(item)}</b>
           <span>{ARCHIVED_BANNER_NOTE}</span>
-        </div> : null}
-      </div>
-      <StatusSlot testId="detail-offline-slot" tone="error" text={offline ? '离线 · 正在显示本地缓存内容；可查看但不能提交写操作。' : ''} />
-      <div className="radar-alert-slot detail-alert-slot" data-testid="detail-alert-slot" data-empty={!error && !attachmentWarning && !fileWarning && !attachmentError ? 'true' : 'false'} style={{ height: DETAIL_ALERT_SLOT_HEIGHT }}>
+        </div>
+      </div> : null}
+      {offline ? <StatusSlot testId="detail-offline-slot" tone="error" text="离线 · 正在显示本地缓存内容；可查看但不能提交写操作。" /> : null}
+      {error || attachmentWarning || fileWarning || attachmentError ? <div className="radar-alert-slot detail-alert-slot" data-testid="detail-alert-slot" data-empty="false" style={{ height: DETAIL_ALERT_SLOT_HEIGHT }}>
         {error ? <Failure error={error} retry={onRefreshDetail} onDismiss={onDismissError} /> : null}
         {attachmentWarning || fileWarning ? <DecisionCard
           title="附件缓存清理失败"
@@ -876,7 +877,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
           testId="attachment-error"
           actions={<button type="button" className="btn small ghost" data-testid="attachment-error-close" onClick={() => setAttachmentError(null)}>关闭</button>}
         /> : null}
-      </div>
+      </div> : null}
       <FactStrip cells={strip} item={item} score={item.score ? { total: item.score.total, band: item.score.band } : undefined} />
       <div className="decision-body">
         <div className="decision-main">
