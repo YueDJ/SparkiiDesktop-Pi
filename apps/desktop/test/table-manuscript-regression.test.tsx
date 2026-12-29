@@ -192,12 +192,21 @@ describe('预览（Wysiwyg）：共享 Table IR 渲染真表格', () => {
       '表：对齐\n| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| A<br>B | C | D |',
       '- 清单\n    | 设备 | 数量 |\n    | --- | --- |\n    | 交换机 | 2 |',
       '名称 | 说明\n--- | ---\n设备 | 第一句。\n数量 | 2',
+      '    - item\n        | a | b |\n        | --- | --- |\n        | 1 | 2 |',
+      '- item\n```\ncode\n```\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |',
+      '表：二维合并错位\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| 2 | ^ | 3 |\n| 4 | 5 | 6 |',
+      '表：二维合并溢出\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| ^ | 2 | 3 |\n| 4 | 5 | 6 |',
+      '表：二维合并溢出\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| ^ | 2 | 3 | 4 |\n| 4 | 5 | 6 |',
+      '表：双跨列合并\n| 合并甲 | < | 合并乙 | < |\n| --- | --- | --- | --- |\n| ^ | ^ |\n| 1 | 2 | 3 | 4 |',
     ];
-    const signature = (root: Element) => ({
+    const signature = (root: Element) => {
+      const clone = root.cloneNode(true) as Element;
+      for (const head of [...clone.querySelectorAll('.code-block-head')]) head.remove();
+      return {
       tables: root.querySelectorAll('table').length,
       th: root.querySelectorAll('th').length,
       td: root.querySelectorAll('td').length,
-      text: (root.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      text: (clone.textContent ?? '').replace(/\s+/g, ' ').trim(),
       cells: [...root.querySelectorAll('th,td')].map((cell) => ({
         tag: cell.tagName,
         text: (cell.textContent ?? '').trim(),
@@ -206,7 +215,8 @@ describe('预览（Wysiwyg）：共享 Table IR 渲染真表格', () => {
         align: (cell as HTMLElement).style.textAlign,
       })),
       breaks: root.querySelectorAll('br').length,
-    });
+      };
+    };
     for (const sample of samples) {
       const preview = renderPreview(sample);
       const wys = preview.querySelector('.bw-block-view')!;
@@ -635,6 +645,159 @@ describe('PR #246 review round 2 fixes: preview/export/health parity', () => {
     const bodyTables = tables(adjacent.xml).filter((table) => !table.includes('此处填写'));
     expect(bodyTables).toHaveLength(2);
     expect(tableWith(adjacent.xml, '3')).toContain('<w:tbl>');
+  });
+});
+
+describe('PR #246 final review fixes: preview/docx/health', () => {
+  const CODE_LIST_LIKE = '    - item\n        | a | b |\n        | --- | --- |\n        | 1 | 2 |';
+  const CODE_ORDERED_LIKE = '    1. item\n        | a | b |\n        | --- | --- |\n        | 1 | 2 |';
+  const LIST_FENCE_CODE = '- item\n```\ncode\n```\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |';
+  const SHIFTED = '表：二维合并错位\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| 2 | ^ | 3 |\n| 4 | 5 | 6 |';
+  const OVERFLOW = '表：二维合并溢出\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| ^ | 2 | 3 |\n| 4 | 5 | 6 |';
+  const OVERFLOW2 = '表：二维合并溢出\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| ^ | 2 | 3 | 4 |\n| 4 | 5 | 6 |';
+  const TWO_RESTART = '表：双跨列合并\n| 合并甲 | < | 合并乙 | < |\n| --- | --- | --- | --- |\n| ^ | ^ |\n| 1 | 2 | 3 | 4 |';
+  const FOUR_RESTART = '表：双跨列合并\n| 合并甲 | < | 合并乙 | < |\n| --- | --- | --- | --- |\n| ^ | ^ | ^ | ^ |\n| 1 | 2 | 3 | 4 |';
+
+  const xmlRows = (tableXml: string): string[] =>
+    [...tableXml.matchAll(/<w:tr>[\s\S]*?<\/w:tr>/g)].map((m) => m[0]);
+  const rowLogicalWidth = (tr: string): number => {
+    let width = 0;
+    for (const cell of [...tr.matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g)].map((m) => m[0])) {
+      const span = /<w:gridSpan w:val="(\d+)"\/>/.exec(cell)?.[1];
+      width += span ? Number(span) : 1;
+    }
+    return width;
+  };
+  const docxTable = (xml: string, needle: string, expectedColumns: number) => {
+    const table = tableWith(xml, needle);
+    expect(table, needle).toContain('<w:tbl>');
+    const grid = [...table.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    expect(grid).toHaveLength(expectedColumns);
+    expect(grid.every((value) => value > 0)).toBe(true);
+    const rows = xmlRows(table);
+    expect(rows.length).toBeGreaterThan(1);
+    for (const row of rows) expect(rowLogicalWidth(row)).toBe(expectedColumns);
+    const widths = [...table.matchAll(/<w:tcW w:type="dxa" w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    expect(widths.every((value) => value > 0)).toBe(true);
+    return table;
+  };
+  const continueCellsOf = (tableXml: string): string[] =>
+    [...tableXml.matchAll(/<w:tc>[\s\S]*?<w:vMerge w:val="continue"[\s\S]*?<\/w:tc>/g)].map((m) => m[0]);
+
+  it('BLOCK-7 residual: list-like standalone 4-space code never renders a table or writes w:tbl', async () => {
+    for (const md of [CODE_LIST_LIKE, CODE_ORDERED_LIKE]) {
+      const container = renderPreview(md);
+      expect(container.querySelectorAll('.bw-block-view table')).toHaveLength(0);
+      expect(container.querySelector('.bw-table-degraded')).toBeNull();
+      expect(container.querySelector('pre')?.textContent ?? '').toContain('| a | b |');
+      cleanup();
+      const blocks = parseManuscript([{ title: '技术方案', markdown: md }]);
+      expect(blocks.some((b) => b.kind === 'table')).toBe(false);
+      expect(blocks.some((b) => b.kind === 'bullet' || b.kind === 'ordered')).toBe(false);
+      const codes = manuscriptHealthFindings([{ title: '技术方案', markdown: md }]).map((f) => f.code);
+      expect(codes).not.toContain('TABLE_MALFORMED');
+      expect(codes).not.toContain('TABLE_DEGRADED');
+      expect(codes).not.toContain('TABLE_RAW_PIPE');
+      const { xml } = await compile(md);
+      expect(tables(xml).filter((t) => !t.includes('此处填写'))).toHaveLength(0);
+      const textNodes = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]);
+      expect(textNodes).toContain('| a | b |');
+      expect(textNodes.some((node) => node.includes('a  b'))).toBe(false);
+    }
+  });
+
+  it('BLOCK-6 regression: list + fence + 4-space piped code stays code, not degraded', async () => {
+    const container = renderPreview(LIST_FENCE_CODE);
+    expect(container.querySelectorAll('.bw-block-view table')).toHaveLength(0);
+    expect(container.querySelector('.bw-table-degraded')).toBeNull();
+    const text = container.textContent ?? '';
+    expect(text).toContain('code');
+    expect(text).toContain('| a | b |');
+    expect(text).not.toContain('a  b');
+    cleanup();
+    const blocks = parseManuscript([{ title: '技术方案', markdown: LIST_FENCE_CODE }]);
+    expect(blocks.some((b) => b.kind === 'table')).toBe(false);
+    const paragraphText = blocks.filter((b) => b.kind === 'paragraph').map((b) => b.text).join('\n');
+    expect(paragraphText).toContain('| a | b |');
+    expect(paragraphText).not.toContain('a  b');
+    const codes = manuscriptHealthFindings([{ title: '技术方案', markdown: LIST_FENCE_CODE }]).map((f) => f.code);
+    expect(codes).not.toContain('TABLE_DEGRADED');
+    expect(codes).not.toContain('TABLE_MALFORMED');
+    const { xml } = await compile(LIST_FENCE_CODE);
+    expect(tables(xml).filter((t) => !t.includes('此处填写'))).toHaveLength(0);
+    const textNodes = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]);
+    expect(textNodes).toContain('| a | b |');
+    expect(textNodes.some((node) => node.includes('a  b'))).toBe(false);
+  });
+
+  it('BLOCK-8 shifted ^: preview has no wrong column; docx continue has gridSpan=2 and diagnostics exist', async () => {
+    const container = renderPreview(SHIFTED);
+    const table = container.querySelector('.bw-block-view table')!;
+    expect(table).toBeTruthy();
+    const header = table.querySelector('th[colspan="2"]') as HTMLTableCellElement;
+    expect(header?.getAttribute('rowspan')).toBe('2');
+    expect(header.textContent).toContain('2');
+    const rows = [...table.querySelectorAll('tbody tr')];
+    expect(rows).toHaveLength(2);
+    expect([...rows[0].querySelectorAll('th,td')].map((cell) => (cell.textContent ?? '').trim())).toEqual(['3']);
+    expect([...rows[1].querySelectorAll('th,td')].map((cell) => (cell.textContent ?? '').trim())).toEqual(['4', '5', '6']);
+    expect(table.textContent).not.toMatch(/[<>^]/);
+    const { xml, r } = await compile(SHIFTED);
+    const tableXml = docxTable(xml, '合并表头', 3);
+    const continues = continueCellsOf(tableXml);
+    expect(continues.length).toBeGreaterThan(0);
+    for (const cell of continues) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+    expect(tableXml).toContain('<w:vMerge w:val="restart"/>');
+    expect(r.warnings.some((w) => w.includes('RAGGED_ROW'))).toBe(true);
+  });
+
+  it('BLOCK-8 overflow rows: preview has no ghost column; docx gridCols/row widths/cell widths agree', async () => {
+    for (const md of [OVERFLOW, OVERFLOW2]) {
+      const container = renderPreview(md);
+      const table = container.querySelector('.bw-block-view table')!;
+      expect(table).toBeTruthy();
+      const header = table.querySelector('th[colspan="2"]') as HTMLTableCellElement;
+      expect(header?.getAttribute('rowspan')).toBe('2');
+      expect(header.textContent).toContain('2');
+      const rows = [...table.querySelectorAll('tbody tr')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0].querySelectorAll('th,td').length).toBe(1);
+      expect(rows[1].querySelectorAll('th,td')).toHaveLength(3);
+      expect(table.textContent).not.toMatch(/[<>^]/);
+      cleanup();
+      const { xml, r } = await compile(md);
+      const tableXml = docxTable(xml, '合并表头', 3);
+      const continues = continueCellsOf(tableXml);
+      expect(continues.length).toBeGreaterThan(0);
+      for (const cell of continues) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+      expect(r.warnings.some((w) => w.includes('RAGGED_ROW'))).toBe(true);
+    }
+  });
+
+  it('BLOCK-8 double restart: ^ | ^ keeps both continuations and four ^ is clean', async () => {
+    const container = renderPreview(TWO_RESTART);
+    const table = container.querySelector('.bw-block-view table')!;
+    const headerCells = [...table.querySelectorAll('thead th')];
+    expect(headerCells.map((cell) => cell.getAttribute('colspan'))).toEqual(['2', '2']);
+    expect(headerCells.map((cell) => cell.getAttribute('rowspan'))).toEqual(['2', '2']);
+    const rows = [...table.querySelectorAll('tbody tr')];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelectorAll('th,td')).toHaveLength(0);
+    expect([...rows[1].querySelectorAll('th,td')].map((cell) => (cell.textContent ?? '').trim())).toEqual(['1', '2', '3', '4']);
+    cleanup();
+
+    const { xml, r } = await compile(TWO_RESTART);
+    const tableXml = docxTable(xml, '合并甲', 4);
+    expect((tableXml.match(/<w:vMerge w:val="restart"\/>/g) ?? []).length).toBe(2);
+    const continues = continueCellsOf(tableXml);
+    expect(continues).toHaveLength(2);
+    for (const cell of continues) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+    expect(r.warnings.some((w) => w.includes('RAGGED_ROW'))).toBe(true);
+
+    const four = await compile(FOUR_RESTART);
+    const fourTable = docxTable(four.xml, '合并甲', 4);
+    expect(continueCellsOf(fourTable)).toHaveLength(2);
+    expect(four.r.warnings.some((w) => w.includes('RAGGED_ROW'))).toBe(false);
   });
 });
 });

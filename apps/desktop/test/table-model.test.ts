@@ -487,3 +487,108 @@ describe('PR #246 review round 2 fixes', () => {
   });
 });
 });
+
+describe('PR #246 final review fixes', () => {
+  const assertGridInvariant = (header: string[], rows: string[][], diagnostics?: any[]) => {
+    const grid = mergeCells(header, rows, diagnostics);
+    for (const row of grid.rows) {
+      expect(row.reduce((sum, cell) => sum + cell.colSpan, 0)).toBe(grid.columns);
+    }
+    for (let ri = 1; ri < grid.rows.length; ri += 1) {
+      let col = 0;
+      for (const cell of grid.rows[ri]) {
+        const start = col;
+        col += cell.colSpan;
+        if (cell.vMerge !== 'continue') continue;
+        let aboveCol = 0;
+        let above: { start: number; cell: (typeof grid.rows)[number][number] } | undefined;
+        for (const candidate of grid.rows[ri - 1]) {
+          const s = aboveCol;
+          aboveCol += candidate.colSpan;
+          if (start >= s && start < aboveCol) { above = { start: s, cell: candidate }; break; }
+        }
+        expect(above, 'continue must have an above cell').toBeTruthy();
+        expect(start).toBe(above!.start);
+        expect(cell.colSpan).toBe(above!.cell.colSpan);
+        expect(['restart', 'continue']).toContain(above!.cell.vMerge);
+      }
+    }
+    return grid;
+  };
+
+  it('BLOCK-7 residual: standalone 4-space indented code whose first line looks like a list item is never a table', () => {
+    for (const first of ['    - item', '    1. item']) {
+      const md = [first, '        | a | b |', '        | --- | --- |', '        | 1 | 2 |'].join('\n');
+      const scan = scanMarkdownTables(md);
+      expect(scan.tables, first).toEqual([]);
+      expect(scan.degraded, first).toEqual([]);
+      expect(scan.codeLines.every(Boolean), first).toBe(true);
+      expect(splitTableSegments(md).map((segment) => segment.kind)).toEqual(['markdown']);
+      const blocks = parseManuscript([{ title: 't', markdown: md }]);
+      expect(blocks.some((b) => b.kind === 'table'), first).toBe(false);
+      expect(blocks.some((b) => b.kind === 'bullet' || b.kind === 'ordered'), first).toBe(false);
+    }
+  });
+
+  it('BLOCK-6 regression: active list context does not leak across a fence into 4-space code', () => {
+    const md = ['- item', '```', 'code', '```', '    | a | b |', '    | --- | --- |', '    | 1 | 2 |'].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toEqual([]);
+    expect(scan.degraded).toEqual([]);
+    expect(scan.codeLines.slice(1)).toEqual([true, true, true, true, true, true]);
+    expect(splitTableSegments(md).map((segment) => segment.kind)).toEqual(['markdown']);
+    const blocks = parseManuscript([{ title: 't', markdown: md }]);
+    expect(blocks.some((b) => b.kind === 'table')).toBe(false);
+    const paragraphs = blocks.filter((b) => b.kind === 'paragraph').map((b) => b.text).join('\n');
+    expect(paragraphs).toContain('| a | b |');
+    expect(paragraphs).not.toContain('a  b');
+  });
+
+  it('BLOCK-8 residual: shifted ^ folds into the restart range with full-width continue and diagnostic', () => {
+    const table = tableOf('| A | < | 1 |\n| --- | --- | --- |\n| 2 | ^ | 3 |\n| 4 | 5 | 6 |');
+    const grid = assertGridInvariant(table.header, table.rows, table.diagnostics);
+    expect(grid.columns).toBe(3);
+    expect(grid.rows[0][0]).toMatchObject({ text: 'A / 2', colSpan: 2, vMerge: 'restart', rowSpan: 2 });
+    expect(grid.rows[1].map((cell) => ({ text: cell.text, colSpan: cell.colSpan, vMerge: cell.vMerge }))).toEqual([
+      { text: '', colSpan: 2, vMerge: 'continue' },
+      { text: '3', colSpan: 1, vMerge: 'none' },
+    ]);
+    expect(table.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+  });
+
+  it('BLOCK-8 residual: overflow after continuation expansion stays within grid columns with diagnostics', () => {
+    for (const third of ['3', '3 | 4']) {
+      const md = `| A | < | 1 |\n| --- | --- | --- |\n| ^ | 2 | ${third} |\n| 4 | 5 | 6 |`;
+      const table = tableOf(md);
+      const grid = assertGridInvariant(table.header, table.rows, table.diagnostics);
+      expect(grid.columns).toBe(3);
+      expect(grid.rows.flatMap((row) => row).every((cell) => cell.colSpan > 0)).toBe(true);
+      expect(grid.rows[0][0].text).toContain('2');
+      expect(table.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+    }
+  });
+
+  it('BLOCK-8 residual: two restarts with ^ | ^ keeps both continuations; four ^ is clean', () => {
+    const headerMd = '| A | < | B | < |\n| --- | --- | --- | --- |';
+    const two = tableOf(`${headerMd}\n| ^ | ^ |\n| 1 | 2 | 3 | 4 |`);
+    const gridTwo = assertGridInvariant(two.header, two.rows, two.diagnostics);
+    expect(gridTwo.columns).toBe(4);
+    expect(gridTwo.rows[0].map((c) => ({ t: c.text, cs: c.colSpan, vm: c.vMerge, rs: c.rowSpan }))).toEqual([
+      { t: 'A', cs: 2, vm: 'restart', rs: 2 },
+      { t: 'B', cs: 2, vm: 'restart', rs: 2 },
+    ]);
+    expect(gridTwo.rows[1].map((c) => ({ cs: c.colSpan, vm: c.vMerge }))).toEqual([
+      { cs: 2, vm: 'continue' },
+      { cs: 2, vm: 'continue' },
+    ]);
+    expect(two.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+
+    const four = tableOf(`${headerMd}\n| ^ | ^ | ^ | ^ |\n| 1 | 2 | 3 | 4 |`);
+    const gridFour = assertGridInvariant(four.header, four.rows, four.diagnostics);
+    expect(gridFour.rows[1].map((c) => ({ cs: c.colSpan, vm: c.vMerge }))).toEqual([
+      { cs: 2, vm: 'continue' },
+      { cs: 2, vm: 'continue' },
+    ]);
+    expect(four.diagnostics.map((d) => d.code)).not.toContain('RAGGED_ROW');
+  });
+});

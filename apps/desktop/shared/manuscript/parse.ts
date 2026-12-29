@@ -348,6 +348,14 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
         blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
         continue;
       }
+      // True 4-space indented code lines stay verbatim paragraphs (never
+      // bullets/tables/degraded pipe text); list-contained 4-space tables are
+      // not marked as code by the shared line-context scan.
+      if (tableScan.codeLines[i]) {
+        blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
+        leadBlock = false;
+        continue;
+      }
       const first = leadBlock;
       leadBlock = false;
 

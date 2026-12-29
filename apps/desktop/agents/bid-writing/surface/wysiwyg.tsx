@@ -132,8 +132,9 @@ function TableView({ table, components }: { table: TableBlock; components?: Reco
         </Tag>,
       );
     }
-    // All cells covered by a rowSpan from above: don't render an empty row.
-    if (cells.length === 0) return null;
+    // All cells covered by a rowSpan from above: keep the row slot so
+    // following rows are not pulled up into the rowSpan.
+    if (cells.length === 0) return <tr key={rowKey} data-merged-row="true" />;
     return <tr key={rowKey}>{cells}</tr>;
   };
   return (

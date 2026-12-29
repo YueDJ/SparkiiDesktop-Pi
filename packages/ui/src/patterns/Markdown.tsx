@@ -69,8 +69,9 @@ function MarkdownTableView({ table }: { table: TableBlock }) {
         </Tag>,
       );
     }
-    // A row whose cells are all covered by a rowSpan from above renders no row.
-    if (cells.length === 0) return null;
+    // A row whose cells are all covered by a rowSpan from above still needs
+    // a row slot so following rows are not pulled into the rowSpan.
+    if (cells.length === 0) return <tr key={rowKey} data-merged-row="true" />;
     return <tr key={rowKey}>{cells}</tr>;
   };
   return (

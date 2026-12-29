@@ -771,8 +771,9 @@ export async function compileDocx(
         let col = 0;
         const cells = row.map((cell) => {
           const colIndex = col;
-          const span = Math.min(cell.colSpan, Math.max(1, widths.length - col));
-          const width = widths.slice(col, col + span).reduce((a, b) => a + b, 0);
+          const safeCol = Math.min(col, Math.max(0, widths.length - 1));
+          const span = Math.min(cell.colSpan, Math.max(1, widths.length - safeCol));
+          const width = widths.slice(safeCol, safeCol + span).reduce((a, b) => a + b, 0) || bodyWidthDxa;
           const isPlaceholderCell = ri > 0 && span === 1 && !cell.text.trim() && placeholderCols.has(colIndex);
           const cellText = isPlaceholderCell ? '________' : cell.text;
           const cellAlign = placeholderCols.has(colIndex) ? 'right' : (block.align[col] ?? 'left');
