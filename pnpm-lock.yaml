@@ -44,6 +44,9 @@ importers:
       '@sparkii/model-router':
         specifier: workspace:*
         version: link:../../packages/model-router
+      '@sparkii/table-model':
+        specifier: workspace:*
+        version: link:../../packages/table-model
       '@sparkii/theme':
         specifier: workspace:*
         version: link:../../packages/theme
@@ -216,6 +219,12 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  packages/table-model:
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
   packages/theme:
     devDependencies:
       typescript:
@@ -224,6 +233,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@sparkii/table-model':
+        specifier: workspace:*
+        version: link:../table-model
       '@sparkii/theme':
         specifier: workspace:*
         version: link:../theme

@@ -87,10 +87,25 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
  * literal `<`/`^`), cell `<br>` renders as a real line break, and the wrapper
  * owns horizontal scrolling so wide tables never blow out the editor.
  */
-function TableView({ table }: { table: TableBlock }) {
+function InlineTableCell({ text, components }: { text: string; components?: Record<string, unknown> }) {
+  if (!text) return <>{''}</>;
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ children }: { children?: ReactNode }) => <>{children}</>,
+        ...(components ?? {}),
+      } as any}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
+
+function TableView({ table, components }: { table: TableBlock; components?: Record<string, unknown> }) {
   const merged = mergeCells(table.header, table.rows);
   const [headerRow = [], ...bodyRows] = merged.rows;
-  const renderRow = (row: typeof merged.rows[number], isHeader: boolean, rowKey: number) => {
+  const renderRow = (row: typeof merged.rows[number], isHeader: boolean, rowKey: number): ReactNode => {
     let col = 0;
     const cells: ReactNode[] = [];
     for (const cell of row) {
@@ -99,22 +114,26 @@ function TableView({ table }: { table: TableBlock }) {
       if (!isHeader && cell.vMerge === 'continue') continue;
       const Tag = isHeader ? 'th' : 'td';
       const rowSpan = cell.vMerge === 'restart' && cell.rowSpan > 1 ? cell.rowSpan : undefined;
+      const align = table.align[startCol] ?? 'left';
       const lines = cell.text.split('\n');
       cells.push(
         <Tag
           key={startCol}
           colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
           rowSpan={rowSpan}
+          style={{ textAlign: align }}
         >
           {lines.map((line, index) => (
             <span key={index}>
               {index > 0 ? <br /> : null}
-              {line}
+              <InlineTableCell text={line} components={components} />
             </span>
           ))}
         </Tag>,
       );
     }
+    // All cells covered by a rowSpan from above: don't render an empty row.
+    if (cells.length === 0) return null;
     return <tr key={rowKey}>{cells}</tr>;
   };
   return (
@@ -420,7 +439,7 @@ export default function WysiwygEditor({
         <div className="bw-block-view">
           {splitTableSegments(rendered).map((segment, segmentIndex) => {
             if (segment.kind === 'table') {
-              return <TableView key={`table-${segmentIndex}`} table={segment.table} />;
+              return <TableView key={`table-${segmentIndex}`} table={segment.table} components={markdownComponents} />;
             }
             if (segment.kind === 'degraded') {
               // Unparseable pipe text degrades to readable prose — never raw pipes.

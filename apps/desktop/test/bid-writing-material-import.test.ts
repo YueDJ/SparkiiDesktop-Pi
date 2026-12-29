@@ -140,6 +140,30 @@ describe('importMaterialFiles — 导入即解析', () => {
     expect(out.notices).toEqual([]);
   });
 
+  it('surfaces parser meta.warnings (PDF table flattening) in the import notice', async () => {
+    const root = await tempRoot();
+    const api = makeApi(root);
+    const pdf = Buffer.from('%PDF-1.4\n%%EOF\n');
+    const warning = 'PDF 仅抽取文本层，表格结构未识别：单元格会被拍平成文字，如需保留表格请提供原 DOCX/XLSX。';
+    const out = await importMaterialFiles({
+      ...api,
+      parseDocumentPreview: vi.fn(async () => ({
+        ok: true as const,
+        text: '招标文件正文',
+        engine: 'native',
+        meta: { fileName: '招标文件.pdf', pageCount: 2, warnings: [warning] },
+      })),
+    }, {
+      sessionId: 's1',
+      workspacePath: root,
+      files: [{ name: '招标文件.pdf', bytes: bufferOf(pdf) }],
+    });
+    expect(out.saved).toEqual(['招标文件.pdf']);
+    expect(out.notices.join('\n')).toContain('表格结构未识别');
+    const derived = await readFile(join(root, 'input', '招标文件.pdf.md'), 'utf8');
+    expect(derived).toContain('招标文件正文');
+  });
+
   it('keeps the original and explains a scanned pdf in plain words', async () => {
     const root = await tempRoot();
     const api = makeApi(root);

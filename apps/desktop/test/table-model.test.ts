@@ -301,3 +301,111 @@ describe('Table IR parser: negatives and degradation', () => {
     expect(readFileSync(file).equals(before)).toBe(true);
   });
 });
+
+describe('PR #246 review fixes: parser edge cases', () => {
+  it('BLOCK-2: single-line compressed header keeps following body rows', () => {
+    const md = '| a | b |---|---|\n| 1 | 2 |\n| 3 | 4 |';
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toHaveLength(1);
+    expect(scan.tables[0].table.header).toEqual(['a', 'b']);
+    expect(scan.tables[0].table.rows).toEqual([['1', '2'], ['3', '4']]);
+    expect(scan.degraded).toEqual([]);
+    const segments = splitTableSegments(md);
+    expect(segments.filter((s) => s.kind === 'table')).toHaveLength(1);
+    expect(segments.filter((s) => s.kind === 'degraded')).toHaveLength(0);
+    const tableSegment = segments.find((s) => s.kind === 'table');
+    if (tableSegment?.kind === 'table') expect(tableSegment.table.rows).toHaveLength(2);
+  });
+
+  it('BLOCK-3: 2D colspan+rowspan marks collapse to one continuation spanning the restart width', () => {
+    const md = [
+      '| A | < | 1 |',
+      '| --- | --- | --- |',
+      '| ^ | ^ | 2 |',
+      '| 3 | 4 | 5 |',
+    ].join('\n');
+    const table = tableOf(md);
+    expect(table.merges).toEqual([{ row: 0, col: 0, rowSpan: 2, colSpan: 2 }]);
+    const grid = mergeCells(table.header, table.rows);
+    expect(grid.rows[0][0]).toMatchObject({ text: 'A', colSpan: 2, vMerge: 'restart', rowSpan: 2 });
+    expect(grid.rows[1][0]).toMatchObject({ text: '', colSpan: 2, vMerge: 'continue' });
+    // No colSpan-1 continue cells are emitted for the 2x2 region.
+    const continues = grid.rows.flat().filter((cell) => cell.vMerge === 'continue');
+    expect(continues).toHaveLength(1);
+    expect(continues[0].colSpan).toBe(2);
+    expect(grid.rows[1].map((cell) => cell.colSpan)).toEqual([2, 1]);
+  });
+
+  it('BLOCK-5: header cells containing -/--/--- are not misread as a compressed separator', () => {
+    for (const dash of ['-', '--', '---']) {
+      const md = `| 项 | ${dash} |\n| --- | --- |\n| 1 | 2 |`;
+      const table = tableOf(md);
+      expect(table.header).toEqual(['项', dash]);
+      expect(table.rows).toEqual([['1', '2']]);
+      expect(table.diagnostics.map((d) => d.code)).not.toContain('SINGLE_LINE');
+    }
+  });
+
+  it('BLOCK-6: a 4-space indented code block is neither a table nor degraded pipe text', () => {
+    const md = [
+      '    | a | b |',
+      '    | --- | --- |',
+      '    | 1 | 2 |',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toEqual([]);
+    expect(scan.degraded).toEqual([]);
+    expect(parseManuscript([{ title: 't', markdown: md }]).some((b) => b.kind === 'table')).toBe(false);
+    expect(splitTableSegments(md).map((segment) => segment.kind)).toEqual(['markdown']);
+  });
+
+  it('no-outer-pipe table does not swallow a following prose line containing a pipe', () => {
+    const table = tableOf('a | b\n--- | ---\n1 | 2\n这是正文 a | b 解释。');
+    expect(table.rows).toEqual([['1', '2']]);
+    expect(table.next).toBe(3);
+  });
+
+  it('QUOTED_TABLE / LIST_TABLE diagnostics are emitted once per table', () => {
+    const quoted = tableOf('> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> | 3 | 4 |');
+    expect(quoted.diagnostics.filter((d) => d.code === 'QUOTED_TABLE')).toHaveLength(1);
+    const listed = tableOf('- 清单\n  | 设备 | 数量 |\n  | --- | --- |\n  | 交换机 | 2 |\n  | 路由器 | 4 |', 1);
+    expect(listed.diagnostics.filter((d) => d.code === 'LIST_TABLE')).toHaveLength(1);
+    expect(listed.diagnostics.some((d) => (d.code as string) === 'MALFORMED')).toBe(false);
+  });
+
+  it('addBlockAnchors strips old anchors inside a table without nesting or duplicating them', () => {
+    const md = [
+      '前言。',
+      '',
+      '表：设备清单',
+      '| 设备 | 数量 |',
+      '| --- | --- |',
+      '<!-- block:old-mid -->',
+      '| 交换机 | 2 |',
+      '| 路由器 | 4 |',
+      '',
+      '结尾。',
+    ].join('\n');
+    const anchored = addBlockAnchors(md, (index) => `new-${index + 1}`);
+    expect(anchored).not.toContain('old-mid');
+    const blocks = parseBlocks(anchored);
+    expect(blocks.map((b) => b.id)).toEqual(['new-1', 'new-2', 'new-3']);
+    for (const block of blocks) expect(block.content).not.toContain('<!-- block:');
+    const tableBlock = blocks.find((block) => block.content.includes('交换机'))!;
+    expect(tableBlock.content).toContain('| 路由器 | 4 |');
+    expect(parseTableBlock(lines(tableBlock.content), 2)?.rows).toEqual([['交换机', '2'], ['路由器', '4']]);
+  });
+
+  it('normalizeTableMarkdown preserves block anchors instead of deleting them', () => {
+    const md = [
+      '表：设备清单',
+      '| 设备 | 数量 |',
+      '| --- | --- |',
+      '<!-- block:keep-me -->',
+      '| 交换机 | 2 |',
+    ].join('\n');
+    const out = normalizeTableMarkdown(md);
+    expect(out).toContain('<!-- block:keep-me -->');
+    expect(out).toContain('| 交换机 | 2 |');
+  });
+});

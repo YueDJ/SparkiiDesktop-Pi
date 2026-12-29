@@ -205,6 +205,14 @@ export function addBlockAnchors(text: string, idFor: (index: number) => string):
       buffer.push(line);
       continue;
     }
+    // Old block anchors are boundaries, not content. Inside a table they are
+    // stripped (the table stays one block); outside they split blocks and the
+    // caller's idFor rewrites them — never nest an old anchor in a new block.
+    if (isBlockAnchorLine(line)) {
+      if (protectedLines.has(i)) continue;
+      flush();
+      continue;
+    }
     if (!line.trim()) {
       if (protectedLines.has(i)) {
         buffer.push(line);

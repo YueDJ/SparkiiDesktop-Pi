@@ -773,7 +773,6 @@ const TABLE_STRUCTURE_CODES = new Set([
   'ANCHOR_SPLIT',
   'BLANK_LINE_SPLIT',
   'SINGLE_LINE',
-  'MALFORMED',
 ]);
 
 /**

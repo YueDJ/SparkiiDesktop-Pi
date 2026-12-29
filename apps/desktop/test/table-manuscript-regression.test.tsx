@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { render, cleanup } from '@testing-library/react';
 import WysiwygEditor from '../agents/bid-writing/surface/wysiwyg.js';
 import { Markdown } from '../src/workbench/Markdown.js';
-import { compileDocx } from '../electron/main/security/docx-compile-service.js';
+import { compileDocx, parseManuscript } from '../electron/main/security/docx-compile-service.js';
 import {
   manuscriptHealthFindings,
   noSourceFindings,
@@ -176,24 +176,42 @@ describe('预览（Wysiwyg）：共享 Table IR 渲染真表格', () => {
     expect(css).toMatch(/\.bw-block-view th,\s*\.bw-block-view td\s*\{[\s\S]*border:\s*1px solid/);
   });
 
-  it('preview and public Markdown agree on table/header/body cell counts', () => {
-    const samples = [FIXTURE_A, FIXTURE_B, FIXTURE_C, FIXTURE_E, FIXTURE_F];
+  it('preview and public Markdown use the same parser: counts, text, merges and alignment agree', () => {
+    const samples = [
+      FIXTURE_A,
+      FIXTURE_B,
+      FIXTURE_C,
+      FIXTURE_D,
+      FIXTURE_E,
+      FIXTURE_F,
+      FIXTURE_MERGE,
+      '表：二维合并\n| A | < | 1 |\n| --- | --- | --- |\n| ^ | ^ | 2 |\n| 3 | 4 | 5 |',
+      '表：压缩后接表体\n| a | b |---|---|\n| 1 | 2 |\n| 3 | 4 |',
+      '中间正文。\n\n| 坏表 | 行 |\n| 无分隔行 | 行 |\n\n后记。',
+      '表：对齐\n| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| A<br>B | C | D |',
+    ];
+    const signature = (root: Element) => ({
+      tables: root.querySelectorAll('table').length,
+      th: root.querySelectorAll('th').length,
+      td: root.querySelectorAll('td').length,
+      text: (root.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      cells: [...root.querySelectorAll('th,td')].map((cell) => ({
+        tag: cell.tagName,
+        text: (cell.textContent ?? '').trim(),
+        colSpan: cell.getAttribute('colspan'),
+        rowSpan: cell.getAttribute('rowspan'),
+        align: (cell as HTMLElement).style.textAlign,
+      })),
+      breaks: root.querySelectorAll('br').length,
+    });
     for (const sample of samples) {
       const preview = renderPreview(sample);
       const wys = preview.querySelector('.bw-block-view')!;
-      const wysCounts = {
-        tables: wys.querySelectorAll('table').length,
-        th: wys.querySelectorAll('th').length,
-        td: wys.querySelectorAll('td').length,
-      };
+      const wysSig = signature(wys);
       cleanup();
       const publicMarkdown = render(<Markdown text={sample} />).container.querySelector('.md')!;
-      const mdCounts = {
-        tables: publicMarkdown.querySelectorAll('table').length,
-        th: publicMarkdown.querySelectorAll('th').length,
-        td: publicMarkdown.querySelectorAll('td').length,
-      };
-      expect(mdCounts, sample).toEqual(wysCounts);
+      const mdSig = signature(publicMarkdown);
+      expect(mdSig, sample).toEqual(wysSig);
       cleanup();
     }
   });
@@ -215,13 +233,19 @@ describe('导出 docx：真表格、行数完整、无裸管道/字面 <br>', ()
       const table = tableWith(xml, item.needle);
       expect(table, 'table XML').toContain('<w:tbl>');
       expect(tableRowCount(table)).toBe(item.rows);
-      const texts = textOfTags(xml);
+      const textNodes = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]);
+      const texts = textNodes.join('|');
       expect(texts).not.toMatch(/\|\s*---/);
       expect(texts).not.toContain('| 成果名称 |');
       expect(texts).not.toContain('| 评分因素 |');
       expect(texts).not.toContain('> |');
       expect(texts).not.toContain('<br>');
       expect(texts).not.toContain('&lt;br');
+      for (const node of textNodes) {
+        expect(node).not.toMatch(/\|\s*---/);
+        expect(node).not.toMatch(/^\s*>?\s*\|/);
+        expect(node).not.toContain('<br>');
+      }
     });
   }
 
@@ -298,5 +322,188 @@ describe('体检：坏表可见、caption+table 不再误报', () => {
   it('`a | b` prose does not trigger table warnings', () => {
     const codes = manuscriptHealthFindings([{ title: '技术方案', markdown: '甲 | 乙\n丙 | 丁' }]).map((f) => f.code);
     expect(codes).toEqual([]);
+  });
+});
+
+
+const FIXTURE_MERGE_2D = [
+  '表：二维合并',
+  '| 合并表头 | < | 1 |',
+  '| --- | --- | --- |',
+  '| ^ | ^ | 2 |',
+  '| 3 | 4 | 5 |',
+].join('\n');
+
+const FIXTURE_COMPRESSED_BODY = [
+  '表：压缩后接表体',
+  '| 压缩列甲 | 压缩列乙 |---|---|',
+  '| 甲一 | 乙一 |',
+  '| 甲二 | 乙二 |',
+].join('\n');
+
+describe('PR #246 review fixes: preview/export edge cases', () => {
+  it('BLOCK-2: compressed header + following body rows render as one complete table', async () => {
+    const container = renderPreview(FIXTURE_COMPRESSED_BODY);
+    const table = container.querySelector('.bw-block-view table')!;
+    expect(table).toBeTruthy();
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(table.textContent).toContain('甲一');
+    expect(table.textContent).toContain('乙二');
+    expect(container.textContent).not.toContain('| --- |');
+    expect(container.querySelector('.bw-table-degraded')).toBeNull();
+    const { xml } = await compile(FIXTURE_COMPRESSED_BODY);
+    const tableXml = tableWith(xml, '压缩列甲');
+    expect(tableXml).toContain('<w:tbl>');
+    expect(tableRowCount(tableXml)).toBe(3);
+    expect(textOfTags(xml)).not.toMatch(/\|\s*---/);
+  });
+
+  it('BLOCK-3: 2D merged table preview has correct row/col spans and no empty rows or markers', async () => {
+    const container = renderPreview(FIXTURE_MERGE_2D);
+    const table = container.querySelector('.bw-block-view table')!;
+    const headerCell = table.querySelector('th[colspan="2"]') as HTMLTableCellElement;
+    expect(headerCell).toBeTruthy();
+    expect(headerCell.getAttribute('rowspan')).toBe('2');
+    expect(headerCell.textContent).toContain('合并表头');
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    for (const row of [...table.querySelectorAll('tbody tr')]) {
+      expect(row.querySelectorAll('th,td').length).toBeGreaterThan(0);
+    }
+    expect(table.textContent).not.toMatch(/[<>^]/);
+    const { xml } = await compile(FIXTURE_MERGE_2D);
+    const tableXml = tableWith(xml, '合并表头');
+    expect(tableXml).toContain('<w:gridSpan w:val="2"/>');
+    expect(tableXml).toContain('<w:vMerge w:val="restart"/>');
+    expect(tableXml).toContain('<w:vMerge w:val="continue"/>');
+    // Every vMerge continue cell must span 2 columns (never a colSpan-1 continue).
+    const continueCells = [...tableXml.matchAll(/<w:tc>[\s\S]*?<w:vMerge w:val="continue"[\s\S]*?<\/w:tc>/g)].map((m) => m[0]);
+    expect(continueCells.length).toBeGreaterThan(0);
+    for (const cell of continueCells) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+  });
+
+  it('BLOCK-6: indented code block stays code in preview and has no docx table', async () => {
+    const md = ['    | a | b |', '    | --- | --- |', '    | 1 | 2 |'].join('\n');
+    const container = renderPreview(md);
+    expect(container.querySelectorAll('table')).toHaveLength(0);
+    expect(container.querySelector('.bw-table-degraded')).toBeNull();
+    expect(container.textContent).toContain('| a | b |');
+    expect(parseManuscript([{ title: 't', markdown: md }]).some((b) => b.kind === 'table')).toBe(false);
+    const { xml } = await compile(md);
+    expect(tables(xml).some((table) => table.includes('| a | b |'))).toBe(false);
+  });
+
+  it('docx does not turn fenced code pipes into a table', async () => {
+    const md = ['正文。', '', '```', '| 层次 | 组件 |', '| --- | --- |', '| 应用层 | 门户 |', '```'].join('\n');
+    expect(parseManuscript([{ title: 't', markdown: md }]).some((b) => b.kind === 'table')).toBe(false);
+    const { xml } = await compile(md);
+    expect(tables(xml).some((table) => table.includes('| 层次 |'))).toBe(false);
+    expect(textOfTags(xml)).toContain('| 层次 | 组件 |');
+  });
+
+  it('targets: preview applies TableBlock.align and public Markdown keeps alignment + <br>', () => {
+    const md = '表：对齐\n| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| A<br>B | C | D |';
+    const container = renderPreview(md);
+    const ths = [...container.querySelectorAll('.bw-block-view th')] as HTMLElement[];
+    expect(ths.map((cell) => cell.style.textAlign)).toEqual(['left', 'center', 'right']);
+    expect(container.querySelector('.bw-block-view td br')).toBeTruthy();
+    expect(container.textContent).not.toContain('<br>');
+    cleanup();
+    const pub = render(<Markdown text={md} />).container;
+    const pubThs = [...pub.querySelectorAll('th')] as HTMLElement[];
+    expect(pubThs.map((cell) => cell.style.textAlign)).toEqual(['left', 'center', 'right']);
+    expect(pub.querySelector('td br')).toBeTruthy();
+    expect(pub.textContent).not.toContain('<br>');
+  });
+});
+
+describe('真实样本回归（fixtures 只读副本）', () => {
+  const fixture = (name: string) => readFileSync(join(__dirname, 'fixtures/table-regression', name), 'utf8');
+
+  it('vivid-glow 02 quoted table: parses as table, exports real table, no raw pipes', async () => {
+    const text = fixture('real-vivid-02.md');
+    const blocks = parseManuscript([{ title: '企业资质证明', markdown: text }]);
+    expect(blocks.filter((b) => b.kind === 'table')).toHaveLength(1);
+    const { xml } = await compile(text);
+    const table = tableWith(xml, '应提交材料');
+    expect(table).toContain('<w:tbl>');
+    expect(tableRowCount(table)).toBeGreaterThanOrEqual(10);
+    expect(textOfTags(xml)).not.toMatch(/\|\s*---/);
+    expect(textOfTags(xml)).not.toContain('> | 序号');
+    const findings = manuscriptHealthFindings([{ title: '企业资质证明', markdown: text }]);
+    expect(findings.map((f) => f.code)).not.toContain('TABLE_MALFORMED');
+    expect(findings.map((f) => f.code)).not.toContain('NO_SOURCE');
+  });
+
+  it('vivid-glow 05 quoted section: exports rows instead of dropping the table', async () => {
+    const text = fixture('real-vivid-05-quote.md');
+    const { xml } = await compile(text);
+    const table = tableWith(xml, '软件与信息系统');
+    expect(table).toContain('<w:tbl>');
+    expect(tableRowCount(table)).toBe(5);
+    expect(textOfTags(xml)).not.toContain('> |');
+  });
+
+  it('silver-pebble 05: tight caption+table table has no NO_SOURCE/caption/malformed noise', () => {
+    const text = fixture('real-silver-05.md');
+    const chapter = { title: '设备选型与技术方案', markdown: text };
+    const findings = manuscriptHealthFindings([chapter]);
+    const codes = findings.map((f) => f.code);
+    expect(codes).not.toContain('NO_SOURCE');
+    expect(codes).not.toContain('TABLE_CAPTION_MISSING');
+    expect(codes).not.toContain('TABLE_MALFORMED');
+    expect(codes).not.toContain('TABLE_RAW_PIPE');
+    expect(codes).not.toContain('TABLE_DEGRADED');
+    expect(noSourceFindings(chapter)).toEqual([]);
+    // Legacy first-line block classification would flag the caption+table paragraphs.
+    const legacyProse = text
+      .split(/\n\s*\n/)
+      .filter((block) => /^表\s*[：:]/.test(block.trim()))
+      .filter((block) => (block.match(/\d[\d,]*(?:\.\d+)?\s*(?:台|套|个|只|路|对|万元|%)/g) ?? []).length >= 2);
+    expect(legacyProse.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('nimble-maple docx table: <br> becomes real cell line breaks, no literal <br>', async () => {
+    const text = fixture('real-nimble-docx-table.md');
+    const blocks = parseManuscript([{ title: '竞价须知', markdown: text }]);
+    const table = blocks.find((b) => b.kind === 'table');
+    expect(table?.kind).toBe('table');
+    if (table?.kind === 'table') {
+      const cells = [table.header, ...table.rows].flat();
+      expect(cells.some((cell) => cell.includes('\n'))).toBe(true);
+      expect(cells.some((cell) => /<br/i.test(cell))).toBe(false);
+    }
+    const { xml } = await compile(text);
+    const xmlTable = tableWith(xml, '最大报价次数');
+    expect(xmlTable).toContain('<w:tbl>');
+    expect(xmlTable).toContain('<w:br/>');
+    expect(xmlTable).not.toContain('&lt;br');
+    const findings = manuscriptHealthFindings([{ title: '竞价须知', markdown: text }]);
+    expect(findings.map((f) => f.code)).not.toContain('TABLE_MALFORMED');
+  });
+
+  it('43-noise convergence: valid caption+table blocks produce zero table/caption/NO_SOURCE noise', () => {
+    const blocks: string[] = [];
+    for (let i = 0; i < 43; i += 1) {
+      blocks.push([
+        `表：设备清单 ${i + 1}`,
+        '| 序号 | 设备名称 | 数量 |',
+        '| --- | --- | --- |',
+        `| ${i + 1} | 智能电表 ${400 + i} 台 | ${i + 1} 套 |`,
+      ].join('\n'));
+    }
+    const markdown = blocks.join('\n\n');
+    const findings = manuscriptHealthFindings([{ title: '技术方案', markdown }]);
+    const codes = findings.map((f) => f.code);
+    expect(codes).not.toContain('TABLE_CAPTION_MISSING');
+    expect(codes).not.toContain('TABLE_MALFORMED');
+    expect(codes).not.toContain('TABLE_RAW_PIPE');
+    expect(codes).not.toContain('TABLE_DEGRADED');
+    expect(codes).not.toContain('NO_SOURCE');
+    // The old first-line classification would count all 43 caption+table paragraphs as prose NO_SOURCE.
+    const legacy = markdown
+      .split(/\n\s*\n/)
+      .filter((block) => /^表\s*[：:]/.test(block.trim()))
+      .filter((block) => (block.match(/\d[\d,]*(?:\.\d+)?\s*(?:台|套|个|只|路|对|万元|%)/g) ?? []).length >= 2);
+    expect(legacy).toHaveLength(43);
   });
 });

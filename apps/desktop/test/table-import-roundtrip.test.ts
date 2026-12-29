@@ -19,7 +19,7 @@ import {
   TextRun,
   VerticalMergeType,
 } from 'docx';
-import { parseDocument } from '@sparkii/connectors';
+import { htmlToMarkdown, parseDocument } from '@sparkii/connectors';
 import { compileDocx, parseManuscript } from '../electron/main/security/docx-compile-service.js';
 import { tableWith } from './docx-xml.js';
 import { zipText } from './zip-entry.js';
@@ -128,6 +128,49 @@ describe('DOCX/XLSX import → parseManuscript → compileDocx roundtrip', () =>
     expect(printed).not.toContain('| --- |');
     expect(printed).not.toContain('<br>');
     expect(printed).not.toMatch(/(?:^|\|)\s*[<>^]\s*(?:\||$)/);
+  });
+
+  it('2D merged XLSX + HTML tables roundtrip into docx without colSpan-1 continue cells', async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['分组', '', '1'],
+      ['', '', '2'],
+      ['3', '4', '5'],
+    ]);
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 1, c: 1 } }] as never;
+    XLSX.utils.book_append_sheet(wb, ws, '二维合并');
+    const path = tempFile('merge2d.xlsx');
+    writeFileSync(path, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+
+    const parsed = await parseDocument(path);
+    expect(parsed.text).toContain('| 分组 | < | 1 |');
+    expect(parsed.text).toContain('| ^ | ^ | 2 |');
+    const blocks = parseManuscript([{ title: '二维合并', markdown: parsed.text }]);
+    const tableBlock = blocks.find((b) => b.kind === 'table');
+    expect(tableBlock?.kind).toBe('table');
+    if (tableBlock?.kind === 'table') {
+      expect(tableBlock.merges).toEqual([{ row: 0, col: 0, rowSpan: 2, colSpan: 2 }]);
+    }
+    const r = await compileDocx([{ title: '二维合并', markdown: parsed.text }], [], '测试投标文件');
+    expect(r.ok).toBe(true);
+    const xml = zipText(r.docx!, 'word/document.xml');
+    const tableXml = tableWith(xml, '分组');
+    expect(tableXml).toContain('<w:gridSpan w:val="2"/>');
+    expect(tableXml).toContain('<w:vMerge w:val="restart"/>');
+    const continueCells = [...tableXml.matchAll(/<w:tc>[\s\S]*?<w:vMerge w:val="continue"[\s\S]*?<\/w:tc>/g)].map((m) => m[0]);
+    expect(continueCells.length).toBeGreaterThan(0);
+    for (const cell of continueCells) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+
+    const htmlMd = htmlToMarkdown(
+      '<table><tr><td rowspan="2" colspan="2">A</td><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td><td>4</td><td>5</td></tr></table>',
+    );
+    const htmlBlocks = parseManuscript([{ title: 'html', markdown: htmlMd }]);
+    const htmlTable = htmlBlocks.find((b) => b.kind === 'table');
+    expect(htmlTable?.kind).toBe('table');
+    if (htmlTable?.kind === 'table') {
+      expect(htmlTable.merges).toEqual([{ row: 0, col: 0, rowSpan: 2, colSpan: 2 }]);
+    }
   });
 
   it('multi-sheet XLSX keeps a single-column sheet as a real table', async () => {

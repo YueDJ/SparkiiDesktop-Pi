@@ -159,6 +159,15 @@ describe('parseDocument docx tables', () => {
     expect(md).toContain('| 甲 |');
   });
 
+  it('encodes a 2D rowspan+colspan merge with canonical < / ^ markers', () => {
+    const md = htmlToMarkdown(
+      '<table><tr><td rowspan="2" colspan="2">A</td><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td><td>4</td><td>5</td></tr></table>',
+    );
+    expect(md).toContain('| A | < | 1 |');
+    expect(md).toContain('| ^ | ^ | 2 |');
+    expect(md).toContain('| 3 | 4 | 5 |');
+  });
+
   it('declares PDF table structure unsupported instead of faking tables', () => {
     expect(PDF_TABLE_UNSUPPORTED_WARNING).toContain('PDF');
     expect(PDF_TABLE_UNSUPPORTED_WARNING).toContain('表格');
