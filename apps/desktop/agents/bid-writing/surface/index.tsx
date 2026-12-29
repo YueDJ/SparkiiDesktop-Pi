@@ -400,6 +400,17 @@ function errorText(error: unknown): string | undefined {
 
 type View = 'list' | 'workbench';
 
+/** 首次导出（Word 转换器冷启动）可能较慢；超过上限给出可读超时卡，不静默挂死、不自动重试。 */
+export const BID_EXPORT_TIMEOUT_MS = 120_000;
+
+/** 导出阶段估算（主进程 compileDocx 是单个 IPC；按耗时给出可读阶段提示）。 */
+function exportStageLabel(elapsedSec: number): string {
+  if (elapsedSec < 3) return '正在读取章节正文…';
+  if (elapsedSec < 8) return '正在检查正文与图表…';
+  if (elapsedSec < 20) return '正在编译文档…';
+  return '正在等待 Word 转换器响应（首次导出可能较慢）…';
+}
+
 function sessionText(entry: SessionEntry): string {
   if (entry.kind === 'custom') return '';
   const e = entry as { role?: string; text?: string; content?: string };
@@ -416,12 +427,16 @@ function buildChapterTree(chapters: Chapter[]): ChapterNode[] {
   const roots: ChapterNode[] = [];
   const byId = new Map<string, ChapterNode>();
   for (const chapter of chapters) {
-    const node: ChapterNode = { chapter, children: [] };
-    byId.set(chapter.id, node);
-    const parts = chapter.id.split('.');
+    // 数据入口已把 id 归一化为字符串；这里仍做防御，避免任何未归一化来源（旧缓存/测试夹具）
+    // 把非字符串 id 送进 split 导致整页错误边界。
+    const id = typeof chapter.id === 'string' ? chapter.id : String((chapter as { id?: unknown }).id ?? '');
+    const safeChapter = id === chapter.id ? chapter : { ...chapter, id };
+    const node: ChapterNode = { chapter: safeChapter, children: [] };
+    if (id) byId.set(id, node);
+    const parts = id ? id.split('.') : [];
     const parentId = parts.slice(0, -1).join('.');
     const parent = parts.length > 1 ? byId.get(parentId) : undefined;
-    if (parent) parent.children.push(node);
+    if (parent && parent !== node) parent.children.push(node);
     else roots.push(node);
   }
   return roots;
@@ -1012,6 +1027,11 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
   const [exportFormat, setExportFormat] = useState<CompileFormatSummary | null>(null);
   /** 工作台导出进行中：按钮禁用 + 阻止连点并发编译。 */
   const [workbenchExporting, setWorkbenchExporting] = useState(false);
+  /** 导出开始时刻 + 每秒时钟：用于显示阶段与已用时。 */
+  const [exportStartedAt, setExportStartedAt] = useState<number | null>(null);
+  const [exportClock, setExportClock] = useState(() => Date.now());
+  /** 导出超时（不自动重复导出，只给可读失败卡与「重试导出」入口）。 */
+  const [exportTimeout, setExportTimeout] = useState<{ seconds: number } | null>(null);
   // 导出体检分两类显示：素材待插入是「提醒补材料」（不影响导出），
   // 其余（引用了不存在的图 / 字面编号对不上 / 格式要求没识别）才是要逐条核对的体检。
   const pendingExportWarnings = useMemo(() => exportWarnings.filter(isPendingMaterialWarning), [exportWarnings]);
@@ -1036,6 +1056,8 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     setExportGate(null);
     setExportMaterials([]);
     setExportFormat(null);
+    setExportTimeout(null);
+    setExportStartedAt(null);
     setMaterialsOpen(false);
   }, []);
   const leaveProjectView = useCallback(() => {
@@ -3145,6 +3167,51 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     ><PlusIcon /></IconButton>
   ), [startNewConversation]);
 
+  // 导出进行中：每秒更新已用时（阶段估算见 exportStageLabel）。
+  useEffect(() => {
+    if (!workbenchExporting || exportStartedAt == null) return;
+    const tick = () => setExportClock(Date.now());
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [workbenchExporting, exportStartedAt]);
+  const exportElapsedSec = exportStartedAt == null
+    ? 0
+    : Math.max(0, Math.floor((exportClock - exportStartedAt) / 1000));
+  // 超时上限：只解除本次在途导出的 UI 占用并显示失败卡；不自动重试。
+  useEffect(() => {
+    if (!workbenchExporting) return;
+    const timer = setTimeout(() => {
+      if (workbenchExportRef.current === null) return;
+      workbenchExportRef.current = null;
+      setWorkbenchExporting(false);
+      setExportStartedAt(null);
+      const seconds = Math.round(BID_EXPORT_TIMEOUT_MS / 1000);
+      setExportTimeout({ seconds });
+      notify(`导出超时（已等待 ${seconds} 秒）：本次未生成文件，可点「重试导出」再试一次`, 'error');
+    }, BID_EXPORT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [workbenchExporting, notify]);
+
+  const hasExportResultPanel = !exportBlocked && (
+    exportMaterials.length > 0
+    || pendingExportWarnings.length > 0
+    || exportFormat != null
+    || otherExportWarnings.length > 0
+    || exportFindings.length > 0
+  );
+  const hasExportNotices = Boolean(exportTimeout) || Boolean(exportBlocked) || hasExportResultPanel;
+  // Esc 关闭导出结果/错误浮层（导出进行中与超时卡除外；超时卡有自己的关闭按钮）。
+  useEffect(() => {
+    if (!hasExportResultPanel && !exportBlocked) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      clearExportNotices();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [hasExportResultPanel, exportBlocked, clearExportNotices]);
+
   // User-initiated export: compile all manuscript MD + images → DOCX (P4).
   const exportProject = useCallback(async () => {
     if (!sessionId || !activeProject || workbenchExportRef.current !== null) return;
@@ -3167,6 +3234,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const runId = exportSeqRef.current + 1;
     exportSeqRef.current = runId;
     workbenchExportRef.current = runId;
+    setExportTimeout(null);
+    setExportStartedAt(Date.now());
+    setExportClock(Date.now());
     setWorkbenchExporting(true);
     const isCurrent = () => (
       workbenchExportRef.current === runId
@@ -3264,6 +3334,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
       if (workbenchExportRef.current === runId) {
         workbenchExportRef.current = null;
         setWorkbenchExporting(false);
+        setExportStartedAt(null);
       }
     }
   }, [sessionId, activeProject, notify, figurePipeline.tasks, ownershipKindOfProject]);
@@ -3792,42 +3863,41 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <button type="button" className="bw-btn bw-btn-small" onClick={openProjectList}>← 项目列表</button>
         </div>
       )}
-      {/* 导出结果 / 素材待插入：飘在右下角的浮层（`NoticeStack` 是 fixed），不再在顶栏
-          下面插一行把三栏整体压下去。摘要一行 + 「逐条核对」详情 + 「知道了」都在浮层里。 */}
-      {(pendingExportWarnings.length > 0
-        || exportMaterials.length > 0
-        || exportBlocked
-        || exportFormat
-        || otherExportWarnings.length > 0
-        || exportFindings.length > 0) && (
+      {/* 导出反馈：飘在右下角的浮层（`NoticeStack` 是 fixed），不参与文档流。
+          成功结果合并为一个「导出结果」面板（素材待替换 + 格式摘要/体检），只保留一个浮层，
+          可关闭 /  Esc；导出进行中显示阶段与已用时；超时给可读失败卡与重试入口。 */}
+      {(workbenchExporting || hasExportNotices) && (
       <NoticeStack testId="workbench-notices">
-        {exportMaterials.length > 0 && (
-          <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-materials-summary">
-            <span>{pendingMaterialsSummary(exportMaterials)}</span>
-            <span className="bw-export-pending-tip">占位图不影响导出；导出后在 Word 里双击占位图替换</span>
-            <button className="bw-link-btn" onClick={() => setMaterialsOpen(true)}>查看清单</button>
-            <button className="bw-link-btn" onClick={() => setExportMaterials([])}>知道了</button>
+        {exportTimeout ? (
+          <div className="bw-export-banner bw-export-blocked bw-export-timeout" role="alert" data-testid="export-timeout">
+            <b>导出超时</b>
+            <span>已等待 {exportTimeout.seconds} 秒仍未完成（首次导出可能较慢，或 Word 转换器无响应）。本次未自动重试。</span>
+            <button
+              type="button"
+              className="bw-link-btn"
+              data-testid="export-timeout-retry"
+              disabled={workbenchExporting}
+              onClick={() => void exportProject()}
+            >重试导出</button>
+            <button
+              type="button"
+              className="bw-link-btn"
+              aria-label="关闭导出超时提示"
+              onClick={() => setExportTimeout(null)}
+            >×</button>
           </div>
-        )}
-        {pendingExportWarnings.length > 0 && (
-          <div className="bw-export-banner bw-export-pending" role="status" data-testid="export-pending-materials">
-            <span>素材待插入（不影响导出）</span>
-            <ul className="bw-export-pending-list">
-              {pendingExportWarnings.map((warning, index) => (
-                <li key={index}>{warning}</li>
-              ))}
-            </ul>
-            <span className="bw-export-pending-tip">在 Word 里双击占位图即可换成实际素材</span>
-            <button className="bw-link-btn" onClick={() => setExportWarnings([])}>知道了</button>
+        ) : null}
+        {workbenchExporting ? (
+          <div className="bw-export-banner bw-export-progress" role="status" aria-live="polite" data-testid="export-progress">
+            <span className="bw-export-spinner" aria-hidden="true" />
+            <span data-testid="export-progress-stage">{exportStageLabel(exportElapsedSec)}</span>
+            <span data-testid="export-progress-elapsed">已用时 {exportElapsedSec} 秒</span>
+            <span className="bw-export-pending-tip">首次导出可能需要 1–2 分钟，请勿关闭窗口</span>
           </div>
-        )}
-        {(exportBlocked || exportFormat || otherExportWarnings.length > 0 || exportFindings.length > 0) && (
-          <div
-            className={`bw-export-banner${exportBlocked ? ' bw-export-blocked' : ''}`}
-            role="status"
-            data-testid={exportBlocked ? 'export-blocked' : 'export-warnings'}
-          >
-            {exportBlocked ? <span>{exportBlocked}</span> : <ExportFormatNote format={exportFormat ?? undefined} />}
+        ) : null}
+        {exportBlocked ? (
+          <div className="bw-export-banner bw-export-blocked" role="status" data-testid="export-blocked">
+            <span>{exportBlocked}</span>
             {exportFindings.length > 0 && (
               <span data-testid="export-findings-summary">
                 {describeFindings(exportFindings)}
@@ -3849,19 +3919,67 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
                 )}
               </details>
             )}
-            <button
-              className="bw-link-btn"
-              onClick={() => {
-                setExportWarnings([]);
-                setExportFindings([]);
-                setExportBlocked(null);
-                setExportGate(null);
-                setExportFormat(null);
-                setExportMaterials([]);
-              }}
-            >知道了</button>
+            <button type="button" className="bw-link-btn" onClick={clearExportNotices}>知道了</button>
           </div>
-        )}
+        ) : null}
+        {hasExportResultPanel ? (
+          <div className="bw-export-banner bw-export-result-panel" role="status" data-testid="export-result-panel">
+            <div className="bw-export-result-head">
+              <b>导出结果</b>
+              <button
+                type="button"
+                className="bw-link-btn bw-export-result-close"
+                aria-label="关闭导出结果"
+                data-testid="export-result-close"
+                onClick={clearExportNotices}
+              >×</button>
+            </div>
+            {exportMaterials.length > 0 ? (
+              <div className="bw-export-result-section bw-export-pending" data-testid="export-materials-summary">
+                <span>{pendingMaterialsSummary(exportMaterials)}</span>
+                <span className="bw-export-pending-tip">占位图不影响导出；导出后在 Word 里双击占位图替换</span>
+                <button type="button" className="bw-link-btn" onClick={() => setMaterialsOpen(true)}>查看清单</button>
+              </div>
+            ) : null}
+            {pendingExportWarnings.length > 0 ? (
+              <div className="bw-export-result-section bw-export-pending" data-testid="export-pending-materials">
+                <span>素材待插入（不影响导出）</span>
+                <ul className="bw-export-pending-list">
+                  {pendingExportWarnings.map((warning, index) => (
+                    <li key={index}>{warning}</li>
+                  ))}
+                </ul>
+                <span className="bw-export-pending-tip">在 Word 里双击占位图即可换成实际素材</span>
+              </div>
+            ) : null}
+            {(exportFormat || otherExportWarnings.length > 0 || exportFindings.length > 0) ? (
+              <div className="bw-export-result-section" data-testid="export-warnings">
+                <ExportFormatNote format={exportFormat ?? undefined} />
+                {exportFindings.length > 0 && (
+                  <span data-testid="export-findings-summary">
+                    {describeFindings(exportFindings)}
+                    {exportFindings.filter((item) => item.severity === 'high').length > 0 && '（高严重度请先改）'}
+                  </span>
+                )}
+                {(exportFindings.length > 0 || otherExportWarnings.length > 0) && (
+                  <details className="bw-export-warnings">
+                    <summary>
+                      {exportFindings.length + otherExportWarnings.length} 条提示（请逐条核对）
+                    </summary>
+                    <ManuscriptFindingsList findings={exportFindings} />
+                    {otherExportWarnings.length > 0 && (
+                      <ul>
+                        {otherExportWarnings.map((warning, index) => (
+                          <li key={index}>{warning}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </details>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </NoticeStack>
       )}
       {workspaceDrawerOpen && (

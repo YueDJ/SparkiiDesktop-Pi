@@ -164,8 +164,47 @@ export async function readProject(sessionId: string): Promise<ProjectFile | null
  * 下游（徽标、进度、导出前校验）不必各自猜一遍。**不写盘**——老文件保持不变，
  * 只有用户真的动了大纲或状态才落新值。
  */
+/**
+ * 章节 id 容错归一化：真实模型通过 write 工具改 project.json 时可能把 chapters[].id
+ * 写成 number（1/2）——下游按点分层的 `id.split('.')` 会直接 TypeError 崩整页。
+ * 这里在读写入口统一收口：字符串去空白；有限数字转 `String(n)`；空/非法按位置生成
+ * 占位 id；重复 id 追加 `-2`/`-3`（绝不丢章节，保留原顺序与未知字段）。
+ */
+export function normalizeChapterId(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+  if (typeof raw === 'bigint') return String(raw);
+  return '';
+}
+
+export function normalizeChapters(rawChapters: unknown): Chapter[] {
+  if (!Array.isArray(rawChapters)) return [];
+  const used = new Set<string>();
+  const out: Chapter[] = [];
+  rawChapters.forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const record = raw as Record<string, unknown>;
+    const base = normalizeChapterId(record.id) || String(index + 1);
+    let id = base;
+    let suffix = 2;
+    while (used.has(id)) {
+      id = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    used.add(id);
+    out.push({
+      ...(record as unknown as Chapter),
+      id,
+      title: typeof record.title === 'string'
+        ? record.title
+        : (record.title == null ? '' : String(record.title)),
+    });
+  });
+  return out;
+}
+
 export function normalizeProject(project: ProjectFile): ProjectFile {
-  const chapters = Array.isArray(project.chapters) ? project.chapters : [];
+  const chapters = normalizeChapters(project.chapters);
   return {
     ...project,
     // 来源只认形状对的那一种：手写/半截的 `source` 一律当成没有（否则判重会误命中）。
@@ -268,8 +307,10 @@ export async function writeProject(
   project: ProjectFile,
   apiOverride?: ProjectStoreApi,
 ): Promise<boolean> {
-  // 唯一写路径：顺手把 `progress` 对齐成真实定稿数，别让文件里留着 0/0 的装饰数字。
-  const next = { ...project, progress: chapterProgress(project.chapters), updatedAt: Date.now() };
+  // 唯一写路径：顺手归一化 chapters（数字 id 等）并把 `progress` 对齐成真实定稿数，
+  // 别让文件里留着 0/0 的装饰数字或被模型写坏的章节 id。
+  const normalized = normalizeProject(project);
+  const next = { ...normalized, progress: chapterProgress(normalized.chapters), updatedAt: Date.now() };
   const store = apiOverride ?? api();
   const r: WorkspaceFileResult = await store.workspaceWrite({
     sessionId,

@@ -6,7 +6,7 @@ import {
   isOcrNoiseQuote,
   isOcrWeakHeaderFooterLine,
 } from '../../../../../../packages/connectors/src/document/ocr-noise.js';
-import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
+import { anchorForRange, lineRangeAt, unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome } from './helpers.js';
 
 const CN_NUM: Record<string, number> = {
@@ -99,13 +99,13 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
         const finding = makeFinding(line.start, rationale, details);
         return { status: 'fail', quote: finding.quote, anchor: finding.anchor, details: finding.details, findings: [finding] };
       }
-      const located = signatureTailAnchor(ctx.structure, ctx.clauses);
-      const tail = located ?? unlocatedEvidence();
+      // 缺失类 finding 不得以签署区作为原文证据：走显式 unlocated。
+      const tail = unlocatedEvidence();
       const finding = {
         quote: tail.quote,
         anchor: tail.anchor,
         rationale,
-        details: { ...details, anchorStatus: located ? 'located' : 'unlocated' },
+        details: { ...details, anchorStatus: 'unlocated' },
       };
       return { status: 'fail', quote: finding.quote, anchor: finding.anchor, details: finding.details, findings: [finding] };
     }
@@ -114,13 +114,12 @@ export function checkRateThreshold(ctx: CheckerContext): CheckerOutcome {
 
   // 无阈值：只标缺失/明显不合理，不编造比例阈值。
   if (!penaltyLine) {
-    const located = signatureTailAnchor(ctx.structure, ctx.clauses);
-    const tail = located ?? unlocatedEvidence();
+    const tail = unlocatedEvidence();
     const details = {
       threshold: null,
       mode,
       reason: 'missing_penalty',
-      anchorStatus: located ? 'located' : 'unlocated',
+      anchorStatus: 'unlocated',
     };
     const finding = { quote: tail.quote, anchor: tail.anchor, rationale: '未见违约金/逾期付款违约责任约定；规则未给出固定比例阈值，不编造比例，请人工/法务确认。', details };
     return { status: 'fail', quote: tail.quote, anchor: tail.anchor, details, findings: [finding] };

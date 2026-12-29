@@ -1,5 +1,5 @@
 import type { CheckerContext, CheckerOutcome } from '../types.js';
-import { signatureTailAnchor, unlocatedEvidence } from '../extract-elements.js';
+import { unlocatedEvidence } from '../extract-elements.js';
 import { passOutcome, unknownOutcome } from './helpers.js';
 
 function normalizeForKeyword(text: string): string {
@@ -39,8 +39,9 @@ export function checkClausePresence(ctx: CheckerContext): CheckerOutcome {
     return passOutcome(ctx, { topic, foundKeywords: found, missingKeywords: missing });
   }
 
-  const located = signatureTailAnchor(ctx.structure, ctx.clauses);
-  const tail = located ?? unlocatedEvidence();
+  // 缺失条款没有“原文证据”：不得把文末签署区当 quote/anchor（否则 UI 高亮签名行、
+  // 导出还会把签名行当可替换原文）。统一走 unlocated，模型给出真实 quote 时由 recheck 合并。
+  const tail = unlocatedEvidence();
   const reasonText = failIf === 'any_required_keyword_missing'
     ? `缺少必要要素关键词：${missing.join('、')}`
     : `未找到相关条款/关键词（期望任一：${requiredKeywords.join('、')}）`;
@@ -51,7 +52,7 @@ export function checkClausePresence(ctx: CheckerContext): CheckerOutcome {
     foundKeywords: found,
     missingKeywords: missing,
     failIf,
-    anchorStatus: located ? 'located' : 'unlocated',
+    anchorStatus: 'unlocated',
   };
   const finding = { quote: tail.quote, anchor: tail.anchor, rationale, details };
   return {

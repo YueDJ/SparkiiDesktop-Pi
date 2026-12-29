@@ -158,6 +158,8 @@ async function runGolden(
 
 function matchesRequirement(item: ReviewItem, requirement: any): boolean {
   if (item.ruleId !== requirement.ruleId) return false;
+  // 未定位缺失项 quote 为空：不能让 target.includes('') 把每个要求都误匹配上。
+  if (item.unlocated === true || !item.quote.trim()) return false;
   if (item.severity !== requirement.severity) return false;
   if (requirement.tier && item.negotiationTier !== requirement.tier) return false;
   const actual = normalizeComparable(item.quote);
@@ -171,13 +173,21 @@ function allLegalBasisRefs(result: ReviewResultPackage) {
 
 function assertAllQuotesAnchored(result: ReviewResultPackage, structure: DocumentStructure): void {
   for (const item of result.items) {
-    expect(item.quote.length, `${result.reviewId}/${item.reviewPointId} empty quote`).toBeGreaterThan(0);
-    expect(item.anchor.verified, `${item.reviewPointId} anchor verified`).toBe(true);
-    expect(item.anchor.confidence, `${item.reviewPointId} anchor confidence`).toBe('exact');
-    expect(item.anchor.ambiguous, `${item.reviewPointId} anchor ambiguous`).toBeFalsy();
-    const slice = structure.text.slice(item.anchor.charStart, item.anchor.charEnd);
-    expect(normalizeComparable(slice), `${item.reviewPointId} slice===quote`).toBe(normalizeComparable(item.quote));
-    expect(normalizeComparable(structure.text).includes(normalizeComparable(item.quote)), `${item.reviewPointId} quote in source`).toBe(true);
+    if (item.unlocated === true) {
+      // 未定位（缺失类）项不伪造原文引用：空 quote + anchor verified=false + anchorStatus=unlocated。
+      expect(item.quote, `${result.reviewId}/${item.reviewPointId} unlocated quote empty`).toBe('');
+      expect(item.anchor.verified, `${item.reviewPointId} unlocated anchor verified=false`).toBe(false);
+      expect(item.details?.anchorStatus, `${item.reviewPointId} unlocated anchorStatus`).toBe('unlocated');
+      expect(item.quote, `${item.reviewPointId} must not quote signature`).not.toMatch(/授权代表（签字）|签署日期|甲方（盖章）|乙方（盖章）/);
+    } else {
+      expect(item.quote.length, `${result.reviewId}/${item.reviewPointId} empty quote`).toBeGreaterThan(0);
+      expect(item.anchor.verified, `${item.reviewPointId} anchor verified`).toBe(true);
+      expect(item.anchor.confidence, `${item.reviewPointId} anchor confidence`).toBe('exact');
+      expect(item.anchor.ambiguous, `${item.reviewPointId} anchor ambiguous`).toBeFalsy();
+      const slice = structure.text.slice(item.anchor.charStart, item.anchor.charEnd);
+      expect(normalizeComparable(slice), `${item.reviewPointId} slice===quote`).toBe(normalizeComparable(item.quote));
+      expect(normalizeComparable(structure.text).includes(normalizeComparable(item.quote)), `${item.reviewPointId} quote in source`).toBe(true);
+    }
     expect(item.legalBasisStatus).toBe(item.legalBasisRefs.length > 0 ? 'found' : 'not_found');
     expect(formatLegalBasisRefs(item.legalBasisRefs)).toBe(
       item.legalBasisRefs.length > 0
@@ -413,12 +423,20 @@ function assertTraps(ctx: GoldenContext, result: ReviewResultPackage, evaluation
   }
   // 确定性层自检：findings/checks 与 result 中确定性项一致（无未配平项）
   for (const finding of evaluation.findings) {
+    const unlocatedFinding = finding.unlocated === true && !finding.quote.trim();
     const item = result.items.find((candidate) => candidate.ruleId === finding.ruleId
       && candidate.checkPointId === finding.checkPointId
-      && normalizeComparable(candidate.quote) === normalizeComparable(finding.quote));
+      && (unlocatedFinding
+        ? (candidate.source === 'deterministic' || candidate.source === 'deterministic+llm')
+        : normalizeComparable(candidate.quote) === normalizeComparable(finding.quote)));
     expect(item, `${ctx.id} deterministic finding ${finding.reviewPointId} retained`).toBeDefined();
     expect(item!.severity).toBe(finding.severity);
     expect(item!.negotiationTier).toBe(finding.negotiationTier);
+    if (unlocatedFinding && item!.quote.trim()) {
+      // 合并模型真实 quote 后不得是签署行/水印。
+      expect(item!.quote, `${ctx.id}/${finding.reviewPointId} merged quote must not be signature`)
+        .not.toMatch(/授权代表（签字）|签署日期|甲方（盖章）|乙方（盖章）/);
+    }
   }
 }
 
@@ -537,11 +555,22 @@ describe('contract-review golden offline evaluation (W7, synthetic goldens)', ()
     expect(unexpectedLlmItems.length, `${goldenId} false positives <= maxFalsePositives`).toBeLessThanOrEqual(expected.maxFalsePositives);
     expect(requiredItems.length).toBeGreaterThanOrEqual(required.length);
     const deterministicFindingKeys = new Set(evaluation.findings.map((finding) => `${finding.ruleId}|${finding.checkPointId}|${normalizeComparable(finding.quote)}`));
+    const unlocatedDetKeys = new Set(evaluation.findings.filter((finding) => finding.unlocated === true).map((finding) => `${finding.ruleId}|${finding.checkPointId}`));
     for (const item of result.items.filter((candidate) => candidate.source !== 'llm')) {
+      const exact = deterministicFindingKeys.has(`${item.ruleId}|${item.checkPointId}|${normalizeComparable(item.quote)}`);
+      // 缺失类确定性 finding 原为 unlocated（quote=''），recheck 合并模型真实 quote 后
+      // 成为 deterministic+llm；只要引擎同 rule/checkpoint 确有 unlocated finding 即来自规则。
+      const mergedFromUnlocated = item.source === 'deterministic+llm'
+        && unlocatedDetKeys.has(`${item.ruleId}|${item.checkPointId}`);
       expect(
-        deterministicFindingKeys.has(`${item.ruleId}|${item.checkPointId}|${normalizeComparable(item.quote)}`),
+        exact || mergedFromUnlocated,
         `${goldenId} deterministic item ${item.ruleId}/${item.checkPointId} balanced with engine findings`,
       ).toBe(true);
+    }
+    // 否定断言：缺失条款项 quote 不得是签署行（模型自己的签署页规则除外，仅看缺失主题）。
+    for (const item of result.items.filter((candidate) => candidate.rationale.includes('缺失条款主题'))) {
+      expect(item.quote, `${goldenId}/${item.reviewPointId} missing clause must not quote signature`)
+        .not.toMatch(/授权代表（签字）|签署日期|甲方（盖章）|乙方（盖章）/);
     }
 
     // 5) expectedElements 关键字段 + 陷阱 + 模板
@@ -652,8 +681,15 @@ describe('contract-review golden offline evaluation (W7, synthetic goldens)', ()
     expect(lockFindings.some((item) => item.rationale.includes('缺失'))).toBe(true);
     expect(lockFindings.some((item) => item.rationale.includes('被修改'))).toBe(true);
     for (const finding of lockFindings) {
-      expect(finding.anchor.verified).toBe(true);
-      expect(bim.doc.structure.text.slice(finding.anchor.charStart, finding.anchor.charEnd)).toBe(finding.quote);
+      if (finding.rationale.includes('缺失')) {
+        expect(finding.unlocated).toBe(true);
+        expect(finding.quote).toBe('');
+        expect(finding.anchor.verified).toBe(false);
+        expect(finding.details?.anchorStatus).toBe('unlocated');
+      } else {
+        expect(finding.anchor.verified).toBe(true);
+        expect(bim.doc.structure.text.slice(finding.anchor.charStart, finding.anchor.charEnd)).toBe(finding.quote);
+      }
       expect(finding.severity).toBe(loadSeed().rules.find((rule) => rule.id === 'gen-001')!.severity);
       expect(finding.source).toBe('deterministic');
     }

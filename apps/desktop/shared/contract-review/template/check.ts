@@ -17,7 +17,7 @@ import type {
 import type { EffectiveRule, EffectiveRuleSet } from '../rules/schema.js';
 import { splitClauses, parseClauseNumber } from '../engine/clause-split.js';
 import type { EngineCheck, EngineClause } from '../engine/types.js';
-import { anchorForRange, lineRangeAt, signatureTailAnchor, unlocatedEvidence } from '../engine/extract-elements.js';
+import { anchorForRange, lineRangeAt, unlocatedEvidence } from '../engine/extract-elements.js';
 import { buildDeterministicReviewItem } from '../engine/review-item.js';
 import {
   DEFAULT_BLANK_PATTERNS,
@@ -342,17 +342,8 @@ function buildTemplateFindingItems(
 export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutcome {
   const { structure, template } = args;
   const clauses = args.clauses ?? splitClauses(structure);
-  let tailCache: { located: boolean; evidence: ReturnType<typeof unlocatedEvidence> } | undefined;
-  const tailResult = () => {
-    if (tailCache === undefined) {
-      const found = signatureTailAnchor(structure, clauses);
-      tailCache = found
-        ? { located: true, evidence: found }
-        : { located: false, evidence: unlocatedEvidence() };
-    }
-    return tailCache;
-  };
-  const tailEvidence = () => tailResult().evidence;
+  // 缺失类 finding 不得以签署区作为原文证据：模板缺失/覆盖率不足统一走 unlocated。
+  const tailEvidence = () => unlocatedEvidence();
   const rules = rulesFromInput(args.effectiveRules);
   const gen001 = rules.find((rule) => rule.id === 'gen-001' && rule.enabled);
   const cpLock = gen001?.checkPoints.find((cp) => cp.checker?.key === 'template.lock-changed');
@@ -435,8 +426,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
     const alignment = alignments.find((entry) => entry.templateClause === templateClause);
     if (!alignment || alignment.status === 'missing' || !alignment.contractClause) {
       lockedStats.missing++;
-      const tailRes = tailResult();
-      const tail = tailRes.evidence;
+      const tail = tailEvidence();
       lockFindings.push({
         quote: tail.quote,
         anchor: tail.anchor,
@@ -445,7 +435,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           kind: 'missing',
           clauseNo: templateClause.clauseNo,
           templateText: templateClause.text,
-          anchorStatus: tailRes.located ? 'located' : 'unlocated',
+          anchorStatus: 'unlocated',
         },
       });
       continue;
@@ -531,8 +521,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
           fillableStats.optionalMissing++;
         } else {
           fillableStats.missing++;
-          const tailRes = tailResult();
-          const tail = tailRes.evidence;
+          const tail = tailEvidence();
           fillFindings.push({
             quote: tail.quote,
             anchor: tail.anchor,
@@ -542,7 +531,7 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
               key: entry.key,
               label: entry.label,
               clauseNo: entry.clauseNo,
-              anchorStatus: tailRes.located ? 'located' : 'unlocated',
+              anchorStatus: 'unlocated',
             },
           });
         }
@@ -695,11 +684,11 @@ export function runTemplateCheck(args: RunTemplateCheckArgs): TemplateCheckOutco
   }
 
   let mismatchStatus: EngineCheck['status'] = 'pass';
-  let mismatchQuote = tailEvidence().quote;
-  let mismatchAnchor = tailEvidence().anchor;
+  let mismatchQuote = '';
+  let mismatchAnchor = unlocatedEvidence().anchor;
   const mismatchFindings: Array<{ quote: string; anchor: Anchor; rationale: string; details: Record<string, unknown> }> = [];
   if (declaredMismatch) {
-    const quote = declaration.quote ?? mismatchQuote;
+    const quote = declaration.quote ?? '';
     const anchor = declaration.anchor ?? mismatchAnchor;
     mismatchStatus = 'fail';
     mismatchQuote = quote;

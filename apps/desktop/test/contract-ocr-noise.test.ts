@@ -89,7 +89,7 @@ describe('OCR structure noise filtering + missing-clause anchors (real CamScanne
     expect(tail!.anchor.confidence).toBe('exact');
   });
 
-  it('missing-clause deterministic findings never quote watermark and recheck keeps real quotes anchored', () => {
+  it('missing-clause deterministic findings are unlocated (never quote watermark/signature) and recheck keeps them unlocated', () => {
     const effective = effectiveForProcurement();
     const evaluation = evaluateContract({
       structure,
@@ -98,14 +98,17 @@ describe('OCR structure noise filtering + missing-clause anchors (real CamScanne
       company: null,
     });
     const missingRules = new Set(['party-001', 'party-003', 'scope-002']);
-    const missingFindings = evaluation.findings.filter((item) => item.ruleId && missingRules.has(item.ruleId));
+    const missingFindings = evaluation.findings.filter((item) => item.ruleId && missingRules.has(item.ruleId) && item.rationale.includes('缺失条款主题'));
     expect(missingFindings.length).toBeGreaterThan(0);
     for (const finding of missingFindings) {
+      // 不得把签署行/水印当原文证据：统一 unlocated。
+      expect(finding.quote).toBe('');
+      expect(finding.quote).not.toMatch(/供应商（公章）|授权代表（签字）|签署日期|甲方（盖章）|乙方（盖章）/);
       expect(hasWatermarkOrHeader(finding.quote)).toBe(false);
       expect(isOcrNoiseQuote(finding.quote)).toBe(false);
-      expect(finding.quote.length).toBeGreaterThan(0);
-      expect(finding.quote).toContain('供应商（公章）');
-      expect(structure.text.slice(finding.anchor.charStart, finding.anchor.charEnd)).toBe(finding.quote);
+      expect(finding.unlocated).toBe(true);
+      expect(finding.anchor.verified).toBe(false);
+      expect(finding.details?.anchorStatus).toBe('unlocated');
     }
     for (const finding of evaluation.findings) {
       expect(hasWatermarkOrHeader(finding.quote), finding.reviewPointId).toBe(false);
@@ -119,12 +122,18 @@ describe('OCR structure noise filtering + missing-clause anchors (real CamScanne
     });
     expect(rechecked.items.length).toBeGreaterThan(0);
     for (const item of rechecked.items) {
+      if (item.unlocated === true) {
+        expect(item.quote, item.reviewPointId).toBe('');
+        expect(item.anchor.verified, item.reviewPointId).toBe(false);
+        expect(item.details?.anchorStatus, item.reviewPointId).toBe('unlocated');
+        continue;
+      }
       expect(item.quote.length, item.reviewPointId).toBeGreaterThan(0);
       expect(hasWatermarkOrHeader(item.quote), item.reviewPointId).toBe(false);
       expect(isOcrNoiseQuote(item.quote), item.reviewPointId).toBe(false);
       expect(structure.text.slice(item.anchor.charStart, item.anchor.charEnd)).toBe(item.quote);
     }
-    expect(rechecked.items.some((item) => item.ruleId && missingRules.has(item.ruleId) && item.quote.includes('供应商（公章）'))).toBe(true);
+    expect(rechecked.items.some((item) => item.ruleId && missingRules.has(item.ruleId) && item.unlocated === true)).toBe(true);
   });
 });
 

@@ -3,6 +3,7 @@ import type { ContractConfigViewState } from '../../../../shared/contract-review
 import type { ContractProgress } from '../../../../shared/contract-review/domain.js';
 import {
   formatBusinessLines,
+  isNeutralKnowledgeNotice,
   knowledgeNotice,
   lawLibraryFacts,
   reviewStatusLabel,
@@ -34,10 +35,21 @@ export function ProgressView(props: ProgressViewProps) {
   const cancelRef = useRef(false);
   const resumeRef = useRef(false);
   const cancelled = active.status === 'cancelled' || active.progress?.status === 'cancelled';
-  const completed = active.status === 'completed' || active.status === 'partial'
-    || active.progress?.status === 'completed' || active.progress?.status === 'partial';
+  const partial = active.status === 'partial' || active.progress?.status === 'partial';
+  const completed = !partial && (active.status === 'completed' || active.progress?.status === 'completed');
   const failed = active.status === 'failed' || active.progress?.status === 'failed';
-  const running = !cancelled && !completed && !failed;
+  const running = !cancelled && !partial && !completed && !failed;
+  const resultAvailable = partial || completed;
+  const failedGroups = (active.progress?.groups ?? []).filter((group) => group.state === 'failed');
+  const terminalStatusText = partial
+    ? reviewStatusLabel('partial')
+    : completed
+      ? reviewStatusLabel('completed')
+      : cancelled
+        ? '已取消'
+        : failed
+          ? '审核失败'
+          : '审核中';
 
   const versionLabel = active.configVersion != null
     ? `企业配置 v${active.configVersion}`
@@ -144,9 +156,9 @@ export function ProgressView(props: ProgressViewProps) {
           <h1>
             <button type="button" className="cr-back-btn" aria-label="返回工作台" onClick={onBack}>←</button>
             {active.fileName}
-            <span className={`cr-chip ${completed ? 'cr-chip--ok' : cancelled || failed ? 'cr-chip--risk' : 'cr-chip--accent'}`}>
+            <span className={`cr-chip ${partial ? 'cr-chip--warn' : completed ? 'cr-chip--ok' : cancelled || failed ? 'cr-chip--risk' : 'cr-chip--accent'}`}>
               <span className="cr-dot" />
-              {completed ? reviewStatusLabel('completed') : cancelled ? '已取消' : failed ? '审核失败' : '审核中'}
+              {terminalStatusText}
             </span>
           </h1>
           <p>
@@ -156,7 +168,7 @@ export function ProgressView(props: ProgressViewProps) {
         <div className="cr-head-right">
           <span className="cr-sync-chip">
             <span className="cr-dot" />
-            {running ? `进度已保存${active.progress?.updatedAt ? ` · ${String(active.progress.updatedAt).slice(11, 16)}` : ''}` : reviewStatusLabel(active.status)}
+            {running ? `进度已保存${active.progress?.updatedAt ? ` · ${String(active.progress.updatedAt).slice(11, 16)}` : ''}` : terminalStatusText}
           </span>
         </div>
       </header>
@@ -166,6 +178,23 @@ export function ProgressView(props: ProgressViewProps) {
           <div className="cr-banner-body"><b>{error}</b></div>
           <div className="cr-banner-actions">
             <button type="button" className="cr-icon-btn" aria-label="关闭错误提示" onClick={() => setError(null)}>×</button>
+          </div>
+        </div>
+      ) : null}
+      {partial ? (
+        <div className="cr-banner cr-banner--warn" role="status" data-testid="progress-partial-notice">
+          <div className="cr-banner-body">
+            <b>部分完成：{failedGroups.length} 个分组未完成</b>
+            {failedGroups.length > 0 ? (
+              <ul>
+                {failedGroups.map((group) => (
+                  <li key={group.id}>{group.title}：{group.error ?? '未完成'}</li>
+                ))}
+              </ul>
+            ) : (
+              <span>部分分组失败，未完成分组的模型发现缺失。</span>
+            )}
+            <span>这些分组的规则未完成审核，导出仅包含已完成部分；请人工核对缺失分组。</span>
           </div>
         </div>
       ) : null}
@@ -185,7 +214,7 @@ export function ProgressView(props: ProgressViewProps) {
         <section className="cr-card cr-prog-card" role="status" aria-live="polite">
           <div className="cr-prog-top">
             {running ? <span className="cr-spinner" aria-hidden="true" /> : null}
-            <div className="cr-prog-title">{completed ? '审核完成' : cancelled ? '审核已取消' : failed ? '审核失败' : '正在审核'}</div>
+            <div className="cr-prog-title">{partial ? '部分完成' : completed ? '审核完成' : cancelled ? '审核已取消' : failed ? '审核失败' : '正在审核'}</div>
             <div className="cr-prog-eta">阶段 {summary.currentIndex} / 4 · {summary.percent}%</div>
           </div>
           <div className="cr-bar" aria-hidden="true"><i style={{ width: `${summary.percent}%` }} /></div>
@@ -247,10 +276,10 @@ export function ProgressView(props: ProgressViewProps) {
                   type="button"
                   className="cr-btn cr-btn--primary"
                   data-testid="open-result"
-                  disabled={!completed}
+                  disabled={!resultAvailable}
                   onClick={onOpenResult}
                 >
-                  {completed ? '查看结果' : '查看结果（完成后可用）'}
+                  {resultAvailable ? '查看结果' : '查看结果（完成后可用）'}
                 </button>
               )}
             </div>
@@ -306,7 +335,7 @@ export function ProgressView(props: ProgressViewProps) {
                 <span className="cr-tpl-r">{lawFacts.unavailable ? '无法条可用' : `v${lawFacts.version}`}<span>{lawFacts.sourceLabel}</span></span>
               </div>
             </div>
-            {knowledgeText ? <div className="cr-card-pad cr-hint cr-warn-text">{knowledgeText}</div> : null}
+            {knowledgeText ? <div className={`cr-card-pad cr-hint${isNeutralKnowledgeNotice(knowledgeText) ? '' : ' cr-warn-text'}`}>{knowledgeText}</div> : null}
             <div className="cr-card-pad cr-side-foot">
               <div className="cr-hint-box">
                 <b>版本固定</b>：进行中的审核使用开始时的配置{active.configVersion != null ? ` v${active.configVersion}` : '（通用内置清单）'}；期间管理员发布新版本不会打断本次审核，并在新审核生效。
@@ -325,7 +354,7 @@ export function ProgressView(props: ProgressViewProps) {
         </div>
       </div>
       <footer className="cr-statusbar" data-testid="contract-status-bar">
-        <span>合同审核 · 审核中 · {active.fileName}</span>
+        <span>合同审核 · {terminalStatusText} · {active.fileName}</span>
         <span className="cr-statusbar-right">
           阶段 {summary.currentIndex}/4 {summary.currentLabel} · {summary.percent}% · {versionLabel}
         </span>

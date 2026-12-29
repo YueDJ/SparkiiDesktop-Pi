@@ -24,7 +24,7 @@ export function TemplateSummary({ check, compact = false }: TemplateSummaryProps
     >
       <div className="cr-template-summary-head">
         <b>模板检查</b>
-        <span className={`cr-chip ${display.canClaimChecked ? 'cr-chip--ok' : unavailable ? 'cr-chip--warn' : 'cr-chip--warn'}`}>
+        <span className={`cr-chip ${display.canClaimChecked ? 'cr-chip--ok' : unavailable ? 'cr-chip--warn' : ''}`}>
           {display.canClaimChecked ? '已执行' : unavailable ? '不可用' : '已跳过'}
         </span>
       </div>

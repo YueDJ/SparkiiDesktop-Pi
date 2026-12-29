@@ -17,6 +17,8 @@ export interface ExportPanelProps {
   fileName: string;
   result: ReviewResultPackage | null;
   decisions: Record<string, ReviewDecision>;
+  /** 部分完成时来自 progress 的失败分组（标题/错误）；未传时可回退 diagnostics.failedGroups 计数。 */
+  failedGroups?: Array<{ title: string; error?: string }>;
   onClose: () => void;
   onStatusMessage: (message: string) => void;
 }
@@ -51,7 +53,7 @@ const KINDS: Array<{
 ];
 
 export function ExportPanel(props: ExportPanelProps) {
-  const { api, sessionId, reviewId, fileName, result, decisions, onClose, onStatusMessage } = props;
+  const { api, sessionId, reviewId, fileName, result, decisions, failedGroups = [], onClose, onStatusMessage } = props;
   const [kind, setKind] = useState<ContractExportKind>('opinion');
   const [name, setName] = useState(() => exportDefaultFileName(fileName, 'opinion'));
   const [nameEdited, setNameEdited] = useState(false);
@@ -67,6 +69,8 @@ export function ExportPanel(props: ExportPanelProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<Element | null>(null);
   const counts = deriveFindingCounts(result?.items ?? [], decisions);
+  const failedGroupCount = Math.max(failedGroups.length, result?.diagnostics?.failedGroups ?? 0);
+  const partial = result?.status === 'partial' || failedGroupCount > 0;
   const validation = validateExportFileName(name);
   const showNameError = !validation.ok && (nameEdited || submitAttempted || name.length > 0);
 
@@ -205,6 +209,21 @@ export function ExportPanel(props: ExportPanelProps) {
           <button type="button" className="cr-icon-btn" aria-label="关闭导出面板" onClick={() => { if (!submittingRef.current) onClose(); }}>×</button>
         </header>
         <div className="cr-modal-body">
+          {partial ? (
+            <div className="cr-banner cr-banner--warn" role="status" data-testid="export-partial-notice">
+              <div className="cr-banner-body">
+                <b>部分完成：{failedGroupCount} 个分组未完成</b>
+                {failedGroups.length > 0 ? (
+                  <ul>
+                    {failedGroups.map((group, index) => (
+                      <li key={`${group.title}-${index}`}>{group.title}：{group.error ?? '未完成'}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <span>导出仅包含已完成部分，未完成分组的规则未审核，请人工核对。</span>
+              </div>
+            </div>
+          ) : null}
           {success ? (
             <div className="cr-export-success" data-testid="export-success" role="status">
               <b>导出成功</b>

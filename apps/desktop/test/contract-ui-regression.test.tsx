@@ -795,5 +795,9 @@ describe('BLOCK 1: unlocated findings UI visibility', () => {
     expect(screen.getAllByTestId('unlocated-badge').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId('unlocated-notice').textContent).toContain('原文未定位');
     expect(screen.getByTestId('finding-list').textContent).not.toContain('当前筛选下暂无发现');
+    // 未定位项不得把高亮画到原文（尤其不能画到签署行）。
+    await waitFor(() => expect(screen.getByTestId('focus-status').getAttribute('data-status')).not.toBe('located'));
+    expect(screen.getByTestId('focus-status').textContent).not.toContain('已定位原文');
+    expect(document.querySelector('[data-testid="doc-highlight"]')).toBeNull();
   });
 });

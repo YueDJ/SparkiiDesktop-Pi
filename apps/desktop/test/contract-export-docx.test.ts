@@ -687,7 +687,7 @@ describe('contract export docx — revised（真实修订+批注）与 clean（�
 
 describe('contract export docx — unlocated findings presentation', () => {
   it('renders explicit 原文未定位 text/warnings instead of empty 原文引用/原文 and keeps export plan unapplied', async () => {
-    const structure = makePlainStructure('第一条 合同标的\n\n第二条 交付与验收');
+    const structure = makePlainStructure('第一条 合同标的\n\n第二条 交付与验收\n\n甲方（盖章）：某公司\n授权代表（签字）：程望舒');
     const item = makeReviewItem({
       reviewPointId: 'rule:missing-clause#cp1',
       ruleId: 'missing-clause',
@@ -728,6 +728,36 @@ describe('contract export docx — unlocated findings presentation', () => {
       expect(text).not.toMatch(/原文引用：\s*(（|$)/m);
       expect(text).not.toMatch(/原文：\s*(；|$)/m);
       expect(built.warnings.some((warning) => warning.includes('原文未定位'))).toBe(true);
+      // 未定位建议不得被应用到签名行：修订/清洁版仍保留原签名行（建议只进文末未自动应用列表）。
+      if (kind !== 'opinion') {
+        expect(text).toContain('授权代表（签字）：程望舒');
+      }
+    }
+  });
+});
+
+describe('contract export docx — 审查日期按本地日期（B3 跨日）', () => {
+  it('UTC 跨日时间不在意见书里落到前一天', async () => {
+    const iso = '2026-12-31T16:30:00.000Z';
+    const result = makeResult({
+      items: DEFAULT_OPINION_ITEMS,
+      templateCheck: makeTemplateCheck(),
+      generatedAt: iso,
+    });
+    const built = await buildContractExportDocx('opinion', {
+      result,
+      decisions: DEFAULT_OPINION_DECISIONS,
+      snapshot: null,
+      timestamp: iso,
+    });
+    const text = visibleText(docXml(built.buffer));
+    const d = new Date(iso);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const localDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    expect(text).toContain(localDate);
+    if (new Date().getTimezoneOffset() === -480) {
+      expect(localDate).toBe('2027-01-01');
+      expect(text).not.toContain('2026-12-31');
     }
   });
 });

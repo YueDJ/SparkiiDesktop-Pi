@@ -49,6 +49,7 @@ import {
   severityLabel,
 } from '../../../shared/contract-review/domain.js';
 import type { ContractExportKind, PinnedConfigSnapshot } from '../../../shared/contract-review/types-config.js';
+import { formatLocalDate } from '../../../shared/contract-review/datetime.js';
 import {
   EXPORT_AUTHOR,
   applyPlanToUnitText,
@@ -493,9 +494,11 @@ export async function buildOpinionDocx(input: ContractExportDocxInput): Promise<
   const legalCount = result.items.filter((item) => resolved.get(item.reviewPointId)?.needsLegal === true).length;
 
   children.push(paragraph(TITLE, { bold: true, heading: HeadingLevel.TITLE }));
-  const generatedDate = typeof result.generatedAt === 'string' && result.generatedAt
-    ? result.generatedAt.slice(0, 10)
-    : (input.timestamp ?? new Date().toISOString()).slice(0, 10);
+  // 审查日期按本地日期（UTC Z 在东八区凌晨会落到前一天，不能直接 slice(0,10)）。
+  const generatedSource = typeof result.generatedAt === 'string' && result.generatedAt
+    ? result.generatedAt
+    : (input.timestamp ?? new Date().toISOString());
+  const generatedDate = formatLocalDate(generatedSource) || new Date().toISOString().slice(0, 10);
   children.push(kvParagraph('审查日期', generatedDate));
   children.push(kvParagraph('合同名称', result.document.fileName));
   children.push(kvParagraph('合同类型', contractTypeLabel(result.input.contractType)));

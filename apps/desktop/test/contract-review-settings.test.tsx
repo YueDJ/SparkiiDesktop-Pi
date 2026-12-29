@@ -44,7 +44,12 @@ describe('W6 只读设置（11）', () => {
     const page = screen.getByTestId('contract-settings');
     await waitFor(() => expect(page.textContent).toContain('企业配置 v3'));
     expect(page.textContent).toContain('李静（法务管理员）');
-    expect(page.textContent).toContain('2026-12-22 08:40');
+    // 发布时间是 UTC Z：按本机时区显示（UTC+8 下为 16:40），不得显示 UTC 08:40。
+    const published = new Date('2026-12-22T08:40:00Z');
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const publishedLocal = `${published.getFullYear()}-${pad(published.getMonth() + 1)}-${pad(published.getDate())} ${pad(published.getHours())}:${pad(published.getMinutes())}`;
+    expect(page.textContent).toContain(publishedLocal);
+    if (new Date().getTimezoneOffset() === -480) expect(page.textContent).not.toContain('2026-12-22 08:40');
     expect(page.textContent).toContain('SparkiiRAG 平台 · 合同审核设置');
     expect(page.textContent).toContain('ETag 匹配');
     expect(page.textContent).toContain('辰普森（上海）数字科技有限公司');
