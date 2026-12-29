@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
+import { ErrorProvider, createMemoryErrorStore } from '@sparkii/ui';
 import { KnowledgeAnswerBubble } from '../src/surface/knowledge-citations.js';
 import KnowledgeQaSurface from '../agents/knowledge-qa/surface/index.js';
 
@@ -637,5 +638,86 @@ describe('knowledge-qa surface', () => {
     );
     await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('k1', '汕昆高速的概括', 'agent'));
     expect(api.completeText).not.toHaveBeenCalled();
+  });
+});
+
+describe('knowledge-qa 选库加载三态（B-06）', () => {
+  const agent = { id: 'knowledge-qa', name: '企业知识问答', surfaceType: 'chat' as const, knowledge: { enabled: true, picker: 'session' as const, backend: 'sparkiirag' as const } };
+  const session = { entries: [], streaming: false, meta: {} } as any;
+
+  it('读取失败：显示错误原因与重试，重试成功后恢复选库并可发送', async () => {
+    const listRagDatasets = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: 'ECONNREFUSED 平台未启动' })
+      .mockResolvedValueOnce({ ok: true, datasets: [{ id: 'law', name: '法规库' }] });
+    const api = makeApi({ listRagDatasets });
+    render(<KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />);
+
+    const error = await screen.findByTestId('knowledge-dataset-error');
+    expect(error.textContent).toContain('知识库列表读取失败：ECONNREFUSED 平台未启动');
+    expect(screen.queryByTestId('knowledge-dataset-empty')).toBeNull();
+    // 失败不是「全部可见库」的空列表假象。
+    expect(screen.queryByTestId('knowledge-dataset-select')).toBeNull();
+    expect(listRagDatasets).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('knowledge-dataset-retry'));
+    await waitFor(() => expect(datasetPicker().textContent).toContain('法规库'));
+    expect(screen.queryByTestId('knowledge-dataset-error')).toBeNull();
+    expect(listRagDatasets).toHaveBeenCalledTimes(2);
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '高温津贴怎么发' } });
+    fireEvent.keyDown(screen.getByTestId('composer-input'), { key: 'Enter' });
+    await waitFor(() => expect(api.setSessionKnowledge).toHaveBeenCalledWith('k1', { mode: 'ids', datasetIds: ['law'] }));
+    await waitFor(() => expect(api.promptSession).toHaveBeenCalled());
+  });
+
+  it('listRagDatasets reject（网络异常）也显示错误原因与重试，不伪装空库', async () => {
+    const listRagDatasets = vi.fn()
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValueOnce({ ok: true, datasets: [{ id: 'law', name: '法规库' }] });
+    const api = makeApi({ listRagDatasets });
+    render(<KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />);
+
+    const error = await screen.findByTestId('knowledge-dataset-error');
+    expect(error.textContent).toContain('知识库列表读取失败：ECONNRESET');
+    expect(screen.queryByTestId('knowledge-dataset-empty')).toBeNull();
+    fireEvent.click(screen.getByTestId('knowledge-dataset-retry'));
+    await waitFor(() => expect(datasetPicker().textContent).toContain('法规库'));
+  });
+
+  it('成功但为空：显示没有可用知识库文案，与平台不可用失败态区分', async () => {
+    const api = makeApi({ listRagDatasets: vi.fn().mockResolvedValue({ ok: true, datasets: [] }) });
+    render(<KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />);
+
+    const empty = await screen.findByTestId('knowledge-dataset-empty');
+    expect(empty.textContent).toContain('暂无可用知识库');
+    expect(screen.queryByTestId('knowledge-dataset-error')).toBeNull();
+    expect(screen.getByTestId('knowledge-dataset-select')).toBeTruthy();
+  });
+
+  it('加载失败时发送前提示平台不可用，而不是泛化的「请选择知识库」', async () => {
+    const api = makeApi({ listRagDatasets: vi.fn().mockResolvedValue({ ok: false, error: '平台连接超时' }) });
+    const records: Array<{ message: string }> = [];
+    const base = createMemoryErrorStore();
+    const store = {
+      ...base,
+      append: vi.fn(async (rec: Omit<{ id: string; message: string; source: string; createdAt: number; read: boolean }, 'read'>) => {
+        records.push(rec);
+        return base.append(rec);
+      }),
+    };
+    render(
+      <ErrorProvider store={store as any}>
+        <KnowledgeQaSurface agent={agent} sessionId="k1" mode="live" session={session} actions={actions} api={api as any} />
+      </ErrorProvider>,
+    );
+    await screen.findByTestId('knowledge-dataset-error');
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '高温津贴怎么发' } });
+    fireEvent.keyDown(screen.getByTestId('composer-input'), { key: 'Enter' });
+    await waitFor(() => expect(records.some((r) => r.message.includes('平台'))).toBe(true));
+    const message = records.map((r) => r.message).join(' ');
+    expect(message).toContain('知识库平台不可用');
+    expect(message).not.toContain('请选择知识库');
+    expect(api.promptSession).not.toHaveBeenCalled();
+    expect(api.setSessionKnowledge).not.toHaveBeenCalled();
   });
 });

@@ -766,7 +766,8 @@ describe('D6 版本面板恢复后刷新列表与当前标记', () => {
         return { ok: true, op: 'write', path };
       }),
     };
-    vi.stubGlobal('confirm', vi.fn(() => true));
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
 
     function Harness() {
       const [currentVersion, setCurrentVersion] = useState(2);
@@ -798,6 +799,8 @@ describe('D6 版本面板恢复后刷新列表与当前标记', () => {
     fireEvent.click(await screen.findByTestId('version-row-1'));
     await screen.findByTestId('version-preview');
     fireEvent.click(screen.getByTestId('version-restore'));
+    fireEvent.click(await screen.findByTestId('version-restore-confirm-confirm'));
+    expect(confirm).not.toHaveBeenCalled();
 
     await waitFor(() => expect(screen.getByTestId('version-row-4')).toBeTruthy());
     expect(screen.getByTestId('version-row-3')).toBeTruthy();

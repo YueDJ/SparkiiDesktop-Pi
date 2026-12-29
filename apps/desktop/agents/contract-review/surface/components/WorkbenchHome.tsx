@@ -67,6 +67,8 @@ export interface WorkbenchHomeProps {
   onOpenSettings: () => void;
   recent: ReviewListItem[];
   recentLoading: boolean;
+  recentError: string | null;
+  onRetryRecent: () => void;
   onOpenReview: (item: ReviewListItem) => void;
   legacySessions: ReviewListItem[];
   onOpenLegacySession: (sessionId: string) => void;
@@ -157,9 +159,13 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
   const {
     api, sessionId, actions, configState, notice, noticeBusy,
     onRetryConfig, onCloseNotice, onUpdateNow, updateBusy, onOpenSettings,
-    recent, recentLoading, onOpenReview, legacySessions, onOpenLegacySession,
+    recent, recentLoading, recentError, onRetryRecent, onOpenReview, legacySessions, onOpenLegacySession,
     activeProgress, onResumeActive, onReviewStarted,
   } = props;
+  const [recentErrorDismissed, setRecentErrorDismissed] = useState(false);
+  useEffect(() => {
+    if (recentError) setRecentErrorDismissed(false);
+  }, [recentError]);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState('');
@@ -1036,9 +1042,26 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
             </header>
             {recentLoading ? (
               <div className="cr-card-pad cr-hint" role="status">正在加载最近审核…</div>
-            ) : recent.length === 0 && legacySessions.length === 0 ? (
-              <div className="cr-card-pad cr-empty" data-testid="recent-empty">暂无最近审核；上传一份合同开始第一次审核。</div>
             ) : (
+              <>
+                {recentError && !recentErrorDismissed ? (
+                  <div className="cr-card-pad" role="alert" data-testid="recent-error">
+                    <b>最近审核读取失败：{recentError}</b>
+                    <div className="cr-row-actions" style={{ marginTop: 8 }}>
+                      <button type="button" className="cr-btn cr-btn--sm" data-testid="recent-error-retry" onClick={onRetryRecent}>重试</button>
+                      <button type="button" className="cr-btn cr-btn--sm" data-testid="recent-error-dismiss" onClick={() => setRecentErrorDismissed(true)}>关闭</button>
+                    </div>
+                  </div>
+                ) : null}
+                {recent.length === 0 && legacySessions.length === 0 ? (
+                  recentError ? (
+                    recentErrorDismissed ? (
+                      <div className="cr-card-pad cr-hint" data-testid="recent-error-dismissed">最近审核读取失败，已隐藏错误提示。</div>
+                    ) : null
+                  ) : (
+                    <div className="cr-card-pad cr-empty" data-testid="recent-empty">暂无最近审核；上传一份合同开始第一次审核。</div>
+                  )
+                ) : (
               <div className="cr-recent-list">
                 {recent.map((item) => {
                   const running = item.status === 'running' || item.progress?.status === 'running';
@@ -1106,6 +1129,8 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                   </div>
                 ))}
               </div>
+                )}
+              </>
             )}
           </section>
         </>

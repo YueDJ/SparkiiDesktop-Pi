@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, waitFor, cleanup, act } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, act, fireEvent } from '@testing-library/react';
 import WysiwygEditor from '../agents/bid-writing/surface/wysiwyg.js';
 
 // Minimal 1x1 PNG bytes, base64.
@@ -114,5 +114,24 @@ describe('WYSIWYG editor (B1 / architect review round 2)', () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(document.querySelector('.bw-wysiwyg-body')).toBeTruthy();
     expect(screen.queryByPlaceholderText('正文')).toBeNull();
+  });
+
+  it('renders a keyboard-focusable native 编辑正文 button that enters edit', async () => {
+    (window as any).sparkii = {};
+    const md = '# 标题\n\n正文内容';
+    render(
+      <WysiwygEditor value={md} sessionId="s1" onChange={() => {}} onEditFigure={() => {}} placeholder="正文" />,
+    );
+    const button = screen.getByRole('button', { name: '编辑正文' });
+    // 原生 button：Enter/Space 激活由浏览器转成 click，不再手动 keydown 重复触发。
+    expect(button.tagName).toBe('BUTTON');
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    expect(document.body.textContent).toContain('点击正文或点「编辑正文」进入源码编辑');
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    const ta = screen.getByPlaceholderText('正文') as HTMLTextAreaElement;
+    expect(ta.value).toBe(md);
   });
 });

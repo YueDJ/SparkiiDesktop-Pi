@@ -134,6 +134,7 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
   const [recent, setRecent] = useState<ReviewListItem[]>([]);
   const [legacySessions, setLegacySessions] = useState<ReviewListItem[]>([]);
   const [recentLoading, setRecentLoading] = useState(true);
+  const [recentError, setRecentError] = useState<string | null>(null);
   const [activeProgress, setActiveProgress] = useState<ActiveProgressInfo | null>(null);
   const [loadedReview, setLoadedReview] = useState<LoadedReview | null>(null);
   const [decisions, setDecisions] = useState<Record<string, ReviewDecision>>({});
@@ -234,11 +235,21 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
   const loadRecent = useCallback(async () => {
     if (!mountedRef.current) return;
     setRecentLoading(true);
+    setRecentError(null);
     try {
       if (typeof api.contractListReviews === 'function') {
         // 最近审核按当前用户维度拉取（不按当前草稿 session 过滤），否则绑定新会话后列表只剩新会话。
         const raw = await api.contractListReviews();
         if (!mountedRef.current) return;
+        // 主进程失败不是 reject，而是 resolve `{ok:false, error:{code,message}}`（UNAVAILABLE/LIST_FAILED）；
+        // 不先判 ok:false 的话会被 normalize 当空列表，清掉旧记录并伪装成「暂无最近审核」。
+        if (raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === false) {
+          const failure = (raw as { error?: unknown }).error;
+          const message = failure && typeof failure === 'object' && typeof (failure as { message?: unknown }).message === 'string'
+            ? (failure as { message: string }).message
+            : (typeof failure === 'string' ? failure : '');
+          throw new Error(message || '最近审核列表读取失败，请稍后重试');
+        }
         const currentUserKey = configState.configSummary?.source === 'enterprise' ? configState.userKey : undefined;
         const list = sortReviewList(normalizeReviewListResult(raw, currentUserKey));
         const localScope = isLocalScope(configState);
@@ -275,9 +286,13 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
           });
         } catch { /* 旧会话列表失败不影响主流程 */ }
       }
-    } catch {
+    } catch (reason) {
       if (mountedRef.current) {
-        setRecent([]);
+        // 失败保留旧列表（若有），只把错误说清楚；不把失败伪装成「暂无最近审核」。
+        const raw = reason instanceof Error
+          ? reason.message
+          : (typeof reason === 'string' ? reason : '');
+        setRecentError(safeHumanMessage(raw, '请稍后重试或检查平台连接'));
       }
     } finally {
       if (mountedRef.current) setRecentLoading(false);
@@ -730,6 +745,8 @@ function ContractReviewWorkbench(props: AgentSurfaceProps & { api: ContractRevie
       onOpenSettings={() => { setView('settings'); setActionError(null); }}
       recent={recent}
       recentLoading={recentLoading}
+      recentError={recentError}
+      onRetryRecent={() => { void loadRecent(); }}
       onOpenReview={openReview}
       legacySessions={legacySessions}
       onOpenLegacySession={openLegacySession}

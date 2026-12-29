@@ -111,7 +111,7 @@ export function ProgressView(props: ProgressViewProps) {
       };
       const raw: any = await api.contractStartReview(payload);
       if (raw?.ok === false || raw?.error) {
-        setError('继续审核失败，请稍后重试');
+        setError(failed ? '重试审核失败，请稍后重试' : '继续审核失败，请稍后重试');
         return;
       }
       onStatusChanged('running');
@@ -130,7 +130,7 @@ export function ProgressView(props: ProgressViewProps) {
         status: 'running',
       });
     } catch {
-      setError('继续审核失败，请稍后重试');
+      setError(failed ? '重试审核失败，请稍后重试' : '继续审核失败，请稍后重试');
     } finally {
       resumeRef.current = false;
       setResuming(false);
@@ -173,7 +173,7 @@ export function ProgressView(props: ProgressViewProps) {
         <div className="cr-banner cr-banner--err" role="alert" data-testid="progress-failed-error">
           <div className="cr-banner-body">
             <b>审核失败</b>
-            <span>本次审核未能完成，已完成的部分会保留。可返回工作台重新审核或稍后重试。</span>
+            <span>本次审核未能完成，已完成的部分会保留。可重试本次审核（从已完成的阶段继续），或返回工作台重新审核。</span>
           </div>
           <div className="cr-banner-actions">
             <button type="button" className="cr-icon-btn" aria-label="关闭错误提示" onClick={() => setFailureDismissed(true)}>×</button>
@@ -230,7 +230,18 @@ export function ProgressView(props: ProgressViewProps) {
                   {resuming ? '继续中…' : '继续审核'}
                 </button>
               ) : failed ? (
-                <button type="button" className="cr-btn" onClick={onBack}>返回工作台重新审核</button>
+                <>
+                  <button
+                    type="button"
+                    className="cr-btn cr-btn--primary"
+                    data-testid="retry-failed-review"
+                    disabled={resuming}
+                    onClick={() => { void resumeReview(); }}
+                  >
+                    {resuming ? '重试中…' : '重试本次审核'}
+                  </button>
+                  <button type="button" className="cr-btn" onClick={onBack}>返回工作台重新审核</button>
+                </>
               ) : (
                 <button
                   type="button"

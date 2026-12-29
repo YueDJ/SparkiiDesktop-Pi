@@ -450,7 +450,7 @@
   .bw-skeleton-line { animation: none; }
 }
 
-/* 会话加载失败：工作台顶部一行持久错误 + 「重挨」（失败态，不是瞬时提示，
+/* 会话加载失败：工作台顶部一行持久错误 + 「重试」（失败态，不是瞬时提示，
    所以允许占一行；瞬时提示一律走 fixed 的 NoticeStack）。 */
 .bw-session-load-error {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
