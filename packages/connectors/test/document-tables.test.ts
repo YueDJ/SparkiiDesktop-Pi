@@ -13,7 +13,12 @@ import {
   TextRun,
   VerticalMergeType,
 } from 'docx';
-import { parseDocument, htmlToMarkdown, xlsxToMarkdown } from '../src/document/index.js';
+import {
+  parseDocument,
+  htmlToMarkdown,
+  xlsxToMarkdown,
+  PDF_TABLE_UNSUPPORTED_WARNING,
+} from '../src/document/index.js';
 
 type Block = Paragraph | Table;
 
@@ -76,7 +81,7 @@ describe('parseDocument docx tables', () => {
     );
   });
 
-  it('degrades col/row span without losing text or shifting cells', async () => {
+  it('preserves col/row span semantics with < / ^ markers without losing text', async () => {
     const path = await writeDocx([
       new Table({
         rows: [
@@ -93,10 +98,10 @@ describe('parseDocument docx tables', () => {
     ]);
 
     const text = (await parseDocument(path)).text;
-    expect(text).toContain('| 合并表头 |  | C1 |');
+    expect(text).toContain('| 合并表头 | < | C1 |');
     expect(text).toContain('| A2 | B2 | C2 |');
     expect(text).toContain('| 纵向 | X |');
-    expect(text).toContain('|  | Y |');
+    expect(text).toContain('| ^ | Y |');
   });
 
   it('stays equivalent to extractRawText when the docx has no table', async () => {
@@ -148,10 +153,24 @@ describe('parseDocument docx tables', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it('keeps caption text when an html table has one', () => {
+  it('keeps caption text when an html table has one (normalized with 表： prefix)', () => {
     const md = htmlToMarkdown('<table><caption>评分说明</caption><tr><td>甲</td></tr><tr><td>1</td></tr></table>');
-    expect(md).toContain('评分说明');
+    expect(md).toContain('表：评分说明');
     expect(md).toContain('| 甲 |');
+  });
+
+  it('encodes a 2D rowspan+colspan merge with canonical < / ^ markers', () => {
+    const md = htmlToMarkdown(
+      '<table><tr><td rowspan="2" colspan="2">A</td><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td><td>4</td><td>5</td></tr></table>',
+    );
+    expect(md).toContain('| A | < | 1 |');
+    expect(md).toContain('| ^ | ^ | 2 |');
+    expect(md).toContain('| 3 | 4 | 5 |');
+  });
+
+  it('declares PDF table structure unsupported instead of faking tables', () => {
+    expect(PDF_TABLE_UNSUPPORTED_WARNING).toContain('PDF');
+    expect(PDF_TABLE_UNSUPPORTED_WARNING).toContain('表格');
   });
 });
 
@@ -188,7 +207,7 @@ describe('parseDocument xlsx tables', () => {
     expect(parsed.text.indexOf('## 评分表')).toBeLessThan(parsed.text.indexOf('## 报价表'));
   });
 
-  it('fills merged cells from the top-left value and keeps every cell', async () => {
+  it('preserves merged cells with < / ^ markers and keeps every cell', async () => {
     const path = await writeXlsx([
       {
         name: '合并',
@@ -202,7 +221,7 @@ describe('parseDocument xlsx tables', () => {
     ]);
 
     const text = (await parseDocument(path)).text;
-    expect(text).toContain('| 评分办法 | 评分办法 | 评分办法 |');
+    expect(text).toContain('| 评分办法 | < | < |');
     expect(text).toContain('| 项目 | 分值 | 说明 |');
     expect(text).toContain('| 报价 | 30 | 含税 |');
   });

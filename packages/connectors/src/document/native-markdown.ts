@@ -8,6 +8,10 @@ export function pdfPagesToMarkdown(pages: string[]): string {
   return pages.map((text, i) => `# 第 ${i + 1} 页\n${text}`).join('\n\n');
 }
 
+/** Explicit warning for callers: PDF tables are flattened to text, never faked as GFM. */
+export const PDF_TABLE_UNSUPPORTED_WARNING =
+  'PDF 仅抽取文本层，表格结构未识别：单元格会被拍平成文字，如需保留表格请提供原 DOCX/XLSX。';
+
 interface SheetRange {
   start: { row: number; col: number };
   end: { row: number; col: number };
@@ -59,7 +63,7 @@ function escapeCell(text: string): string {
 /**
  * 一个 sheet 转成「表名标题 + 一张 GFM 表」。
  * 无表头语义可依赖：首行当表头（报价表/评分表普遍如此），其余行是数据行。
- * 合并单元格 GFM 不支持，降级为「按左上角的值填充整个合并区域」，不丢字。
+ * 合并单元格 GFM 不支持：用 `<`（横向）/ `^`（纵向）保留合并语义，文字不丢。
  */
 export function sheetToMarkdown(sheet: WorkSheet, sheetName: string): string {
   const heading = `## ${sheetName}`;
@@ -75,17 +79,26 @@ export function sheetToMarkdown(sheet: WorkSheet, sheetName: string): string {
     rows[r - range.start.row] = row;
   }
 
-  for (const merge of sheet['!merges'] ?? []) {
-    const top = rows[merge.s.r - range.start.row];
-    if (!top) continue;
-    const value = top[merge.s.c - range.start.col] ?? '';
+  const merges = sheet['!merges'] ?? [];
+  for (const merge of merges) {
+    const topRow = merge.s.r - range.start.row;
+    const topCol = merge.s.c - range.start.col;
+    if (!rows[topRow]) continue;
     for (let r = merge.s.r; r <= merge.e.r; r++) {
       const row = rows[r - range.start.row];
       if (!row) continue;
       for (let c = merge.s.c; c <= merge.e.c; c++) {
         const at = c - range.start.col;
-        if (at >= 0 && at < row.length && (row[at] ?? '') === '') row[at] = value;
+        if (at < 0 || at >= row.length) continue;
+        if (r === merge.s.r && c === merge.s.c) continue;
+        // Preserve merge semantics: `<` horizontal, `^` vertical.
+        row[at] = r === merge.s.r ? '<' : '^';
       }
+    }
+    const top = rows[topRow];
+    if (top && topCol >= 0 && topCol < top.length && (top[topCol] ?? '') === '') {
+      // Keep the top-left cell present even if blank so markers still align.
+      top[topCol] = '';
     }
   }
 

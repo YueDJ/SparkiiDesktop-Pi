@@ -30,8 +30,8 @@ import {
   unresolvedFigureBlocks,
   type ManuscriptStructure,
 } from '../../../shared/manuscript/resolve.js';
-import { isStructuralLine, matchHeadingLine, parseTableBlock } from '../../../shared/manuscript/parse.js';
-import { TABLE_CAPTION_LINE } from '../../../shared/manuscript/refs.js';
+import { isStructuralLine, matchHeadingLine } from '../../../shared/manuscript/parse.js';
+import { scanMarkdownTables } from '../../../shared/manuscript/table.js';
 
 export interface HealthChapter {
   /** 章节标题（导出体检里报给人的名字）。 */
@@ -54,6 +54,9 @@ export type HealthCode =
   | 'FIGURE_UNRESOLVED'
   | 'BOILERPLATE'
   | 'TABLE_CAPTION_MISSING'
+  | 'TABLE_MALFORMED'
+  | 'TABLE_RAW_PIPE'
+  | 'TABLE_DEGRADED'
   | 'TERM_INCONSISTENT'
   | 'TYPOGRAPHY';
 
@@ -86,6 +89,9 @@ export const CODE_LABEL: Record<HealthCode, string> = {
   FIGURE_UNRESOLVED: '图表未出图',
   BOILERPLATE: '空话密度',
   TABLE_CAPTION_MISSING: '表题缺标题',
+  TABLE_MALFORMED: '表格结构错误（已自动修复/降级）',
+  TABLE_RAW_PIPE: '表格管道语法泄漏',
+  TABLE_DEGRADED: '表格已降级为文字',
   TERM_INCONSISTENT: '术语不一致',
   TYPOGRAPHY: '文字层排版',
 };
@@ -102,6 +108,9 @@ const CODE_SEVERITY: Record<HealthCode, HealthSeverity> = {
   FIGURE_UNRESOLVED: 'high',
   BOILERPLATE: 'low',
   TABLE_CAPTION_MISSING: 'medium',
+  TABLE_MALFORMED: 'high',
+  TABLE_RAW_PIPE: 'high',
+  TABLE_DEGRADED: 'medium',
   TERM_INCONSISTENT: 'medium',
   TYPOGRAPHY: 'low',
 };
@@ -118,6 +127,9 @@ const CODE_SUGGESTION: Record<HealthCode, string> = {
   FIGURE_UNRESOLVED: '补回图源让管线重编，或删掉这条图引用后再导出',
   BOILERPLATE: '把空话换成本项目的具体做法、指标和责任人',
   TABLE_CAPTION_MISSING: '在表格上方补一行「表：标题」，导出时表题不能只有编号',
+  TABLE_MALFORMED: '按表头补齐/修正这张表的列数与分隔行（导出时也会自动修复并告警）',
+  TABLE_RAW_PIPE: '这张管道表缺分隔行/表头，预览与导出会降级成文字——按标准 GFM 表格重写',
+  TABLE_DEGRADED: '表格语法不完整，已降级为可读文本——检查并用标准表格重写',
   TERM_INCONSISTENT: '同一份文件统一称呼（封面/正文/公告用同一个：如「采购编号」）',
   TYPOGRAPHY: '中文用全角弯引号、句末标点后不加空格、连接号用 - 或「至」、破折号用 ——',
 };
@@ -155,9 +167,26 @@ function isBlank(line: string): boolean {
   return line.trim().length === 0;
 }
 
-/** 正文切成块：空行分隔；表行、列表、散文各成一类（行号保留）。 */
+/**
+ * 正文切成块：空行分隔；表行、列表、散文各成一类（行号保留）。
+ *
+ * 表格感知：表题 + 表格（哪怕中间有空行/块锚点、引用块 > |）归为同一个
+ * table 块，不再因为首行是「表：」就误判成散文（NO_SOURCE 误报的来源）。
+ */
 export function blocksOf(markdown: string): Block[] {
   const blocks: Block[] = [];
+  const scan = scanMarkdownTables(markdown);
+  const lines = scan.lines;
+  const tableRanges = scan.tables
+    .map((entry) => ({
+      start: entry.captionLine ?? entry.startLine,
+      end: entry.endLine,
+      entry,
+    }))
+    .sort((a, b) => a.start - b.start);
+  const degradedRanges = scan.degraded
+    .map((entry) => ({ start: entry.startLine, end: entry.endLine }))
+    .sort((a, b) => a.start - b.start);
   let buffer: { no: number; text: string }[] = [];
   const flush = () => {
     if (!buffer.length) return;
@@ -170,13 +199,35 @@ export function blocksOf(markdown: string): Block[] {
     blocks.push({ startLine: buffer[0].no, lines: buffer.map((entry) => entry.text), kind });
     buffer = [];
   };
-  for (const [index, text] of cleanLines(markdown).entries()) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const text = lines[index];
     const trimmed = text.trim();
+    const tableRange = tableRanges.find((range) => range.start === index);
+    if (tableRange) {
+      flush();
+      blocks.push({
+        startLine: index + 1,
+        lines: lines.slice(tableRange.start, tableRange.end),
+        kind: 'table',
+      });
+      index = tableRange.end - 1;
+      continue;
+    }
+    const degradedRange = degradedRanges.find((range) => range.start === index);
+    if (degradedRange) {
+      flush();
+      blocks.push({
+        startLine: index + 1,
+        lines: lines.slice(degradedRange.start, degradedRange.end),
+        kind: 'table',
+      });
+      index = degradedRange.end - 1;
+      continue;
+    }
     if (isBlank(text) || isStructuralLine(trimmed)) {
       flush();
       continue;
     }
-    // 标题独立成块：它不属于下面那段散文（标题口径与阅读态/导出同一个 `matchHeadingLine`）。
     if (matchHeadingLine(trimmed)) {
       flush();
       blocks.push({ startLine: index + 1, lines: [text], kind: 'prose' });
@@ -482,12 +533,21 @@ function namedValues(text: string): NamedValue[] {
   return out;
 }
 
-/** 表格里的「数值|单位」语料（`| 1 | 智能电表 | … | 419 | 台 |`）。 */
+const UNIT_ONLY = new RegExp(`^${UNIT}$`);
+
+/** 表格里的「数值|单位」语料（| 1 | 智能电表 | … | 419 | 台 |），吃共享 Table IR。 */
 function tableValueKeys(markdown: string): Set<string> {
   const keys = new Set<string>();
-  for (const match of String(markdown ?? '').matchAll(new RegExp(`\\|\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*\\|\\s*${UNIT}\\s*\\|`, 'g'))) {
-    const unit = match[0].trim().replace(/^\|/, '').split('|')[1]?.trim() ?? '';
-    keys.add(`${normalizeNumber(match[1])}|${unit}`);
+  const scan = scanMarkdownTables(markdown);
+  for (const entry of scan.tables) {
+    for (const row of entry.table.rows) {
+      for (let col = 0; col + 1 < row.length; col += 1) {
+        const value = (row[col] ?? '').trim();
+        const unit = (row[col + 1] ?? '').trim();
+        if (!/^\d[\d,]*(?:\.\d+)?$/.test(value) || !UNIT_ONLY.test(unit)) continue;
+        keys.add(`${normalizeNumber(value)}|${unit}`);
+      }
+    }
   }
   return keys;
 }
@@ -537,21 +597,28 @@ function nameKey(name: string): string {
   return chars.length > 4 ? chars.slice(-4).join('') : cleaned;
 }
 
-/** 表格行里的「名称 + 数值 + 单位」（跳过 `序号` 列与合并单元格 `^`）。 */
+/** 表格行里的「名称 + 数值 + 单位」（跳过序号列与合并单元格 ^），吃共享 Table IR。 */
 function tableNamedValues(markdown: string): Array<{ name: string; value: string; unit: string; line: number }> {
   const out: Array<{ name: string; value: string; unit: string; line: number }> = [];
-  for (const [index, raw] of cleanLines(markdown).entries()) {
-    const line = raw.trim();
-    if (!TABLE_ROW.test(line)) continue;
-    const cells = line.split('|').slice(1, -1).map((cell) => cell.trim());
-    if (cells.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === '')) continue;
-    const valueIndex = cells.findIndex((cell) => /^\d[\d,]*(?:\.\d+)?$/.test(cell));
-    if (valueIndex < 0) continue;
-    const unit = cells.slice(valueIndex + 1).find((cell) => new RegExp(`^${UNIT}$`).test(cell));
-    if (!unit) continue;
-    const name = cells.slice(0, valueIndex).find((cell) => /[\u4e00-\u9fa5]/.test(cell) && cell !== '^');
-    if (!name) continue;
-    out.push({ name, value: normalizeNumber(cells[valueIndex]), unit, line: index + 1 });
+  const scan = scanMarkdownTables(markdown);
+  for (const entry of scan.tables) {
+    for (const [rowIndex, cells] of entry.table.rows.entries()) {
+      const valueIndex = cells.findIndex((cell) => /^\d[\d,]*(?:\.\d+)?$/.test((cell ?? '').trim()));
+      if (valueIndex < 0) continue;
+      const unit = cells.slice(valueIndex + 1).map((cell) => (cell ?? '').trim()).find((cell) => UNIT_ONLY.test(cell));
+      if (!unit) continue;
+      const name = cells
+        .slice(0, valueIndex)
+        .map((cell) => (cell ?? '').trim())
+        .find((cell) => /[\u4e00-\u9fa5]/.test(cell) && cell !== '^');
+      if (!name) continue;
+      out.push({
+        name,
+        value: normalizeNumber((cells[valueIndex] ?? '').trim()),
+        unit,
+        line: entry.startLine + 3 + rowIndex,
+      });
+    }
   }
   return out;
 }
@@ -577,9 +644,17 @@ export function numberConflictFindings(chapters: HealthChapter[]): ManuscriptFin
     else byKey.set(key, [occurrence]);
   };
   for (const chapter of chapters) {
+    const scan = scanMarkdownTables(chapter.markdown);
+    const tableLines = new Set<number>();
+    for (const entry of scan.tables) {
+      for (let line = entry.startLine; line < entry.endLine; line += 1) tableLines.add(line);
+    }
+    for (const entry of scan.degraded) {
+      for (let line = entry.startLine; line < entry.endLine; line += 1) tableLines.add(line);
+    }
     for (const [index, raw] of cleanLines(chapter.markdown).entries()) {
       const line = raw.trim();
-      if (!line || isStructuralLine(line) || TABLE_ROW.test(line)) continue;
+      if (!line || isStructuralLine(line) || TABLE_ROW.test(line) || tableLines.has(index)) continue;
       for (const item of namedValues(proseOfLine(line))) {
         push({ chapter, line: index + 1, value: item.value, unit: item.unit, name: item.name });
       }
@@ -676,18 +751,69 @@ export function boilerplateFindings(chapter: HealthChapter): ManuscriptFinding[]
 /** P1-2：表格上方没有「表：标题」行（导出兜底用节标题，但仍要提醒作者补准确标题）。 */
 export function tableCaptionFindings(chapter: HealthChapter): ManuscriptFinding[] {
   const out: ManuscriptFinding[] = [];
-  const lines = cleanLines(chapter.markdown);
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!TABLE_ROW.test(lines[i])) continue;
-    const table = parseTableBlock(lines, i);
-    if (!table) continue;
-    let cursor = i - 1;
-    while (cursor >= 0 && (!lines[cursor].trim() || isStructuralLine(lines[cursor].trim()))) cursor -= 1;
-    const previousIsCaption = cursor >= 0 && TABLE_CAPTION_LINE.test(lines[cursor].trim());
-    if (!previousIsCaption) {
-      out.push(finding(chapter, 'TABLE_CAPTION_MISSING', i + 1, snippetOf(lines[i].trim())));
-    }
-    i = table.next - 1;
+  const scan = scanMarkdownTables(chapter.markdown);
+  for (const entry of scan.tables) {
+    if (entry.caption) continue;
+    out.push(
+      finding(
+        chapter,
+        'TABLE_CAPTION_MISSING',
+        entry.startLine + 1,
+        snippetOf((scan.lines[entry.startLine] ?? '').trim()),
+      ),
+    );
+  }
+  return out;
+}
+
+const TABLE_STRUCTURE_CODES = new Set([
+  'RAGGED_ROW',
+  'SEPARATOR_REPAIRED',
+  'UNESCAPED_PIPE',
+  'ANCHOR_SPLIT',
+  'BLANK_LINE_SPLIT',
+  'SINGLE_LINE',
+]);
+
+/**
+ * 真正的表格结构告警（坏表不再隐形）：
+ *  - 被自动修复过的坏表（列数不齐/分隔行不齐/锚点切表/单行压缩）→ TABLE_MALFORMED；
+ *  - 完全无法成表的裸管道块 → TABLE_RAW_PIPE / TABLE_DEGRADED。
+ * 引用块表、单列、br 标签换行都不算错（它们已被共享解析器正常支持）。
+ */
+export function tableStructureFindings(chapter: HealthChapter): ManuscriptFinding[] {
+  const out: ManuscriptFinding[] = [];
+  const scan = scanMarkdownTables(chapter.markdown);
+  for (const entry of scan.tables) {
+    const severe = entry.diagnostics.filter((item) => TABLE_STRUCTURE_CODES.has(item.code));
+    if (!severe.length) continue;
+    const first = severe[0];
+    const line = Math.min(...severe.map((item) => item.line ?? entry.startLine + 1));
+    out.push(
+      finding(
+        chapter,
+        'TABLE_MALFORMED',
+        line,
+        snippetOf((scan.lines[entry.startLine] ?? '').trim()),
+        {
+          suggestion: `${CODE_SUGGESTION.TABLE_MALFORMED}（${first.message}）`,
+        },
+      ),
+    );
+  }
+  for (const group of scan.degraded) {
+    const code = group.hasSeparator || group.lines.length >= 2 ? 'TABLE_DEGRADED' : 'TABLE_RAW_PIPE';
+    out.push(
+      finding(
+        chapter,
+        code,
+        group.startLine + 1,
+        snippetOf(group.lines[0]?.trim() ?? ''),
+        {
+          suggestion: `${CODE_SUGGESTION[code]}（${group.diagnostics[0]?.message ?? '已降级为可读文本'}）`,
+        },
+      ),
+    );
   }
   return out;
 }
@@ -779,6 +905,7 @@ export function manuscriptHealthFindings(
     findings.push(...placeholderLeakFindings(chapter));
     findings.push(...boilerplateFindings(chapter));
     findings.push(...tableCaptionFindings(chapter));
+    findings.push(...tableStructureFindings(chapter));
     findings.push(...typographyFindings(chapter));
   }
   findings.push(...numberConflictFindings(chapters));

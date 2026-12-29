@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { ConnectorError, type Connector, type ToolHandler } from '../types.js';
-import { docxToMarkdown, workbookToMarkdown } from './native-markdown.js';
+import { PDF_TABLE_UNSUPPORTED_WARNING, docxToMarkdown, workbookToMarkdown } from './native-markdown.js';
 import { buildTextStructure, parseDocxWithStructure } from './structure.js';
 import type { ParsedDocument } from './types.js';
 
@@ -19,6 +19,7 @@ export { averageQuality, recognitionLevel } from './quality.js';
 export { shouldUseStructure } from './route.js';
 export {
   docxToMarkdown,
+  PDF_TABLE_UNSUPPORTED_WARNING,
   pdfPagesToMarkdown,
   probePdf,
   sheetToMarkdown,
@@ -104,7 +105,7 @@ async function parsePdf(
     text,
     kind: 'pdf',
     engine: 'native',
-    meta: { fileName, pageCount: doc.numPages },
+    meta: { fileName, pageCount: doc.numPages, warnings: [PDF_TABLE_UNSUPPORTED_WARNING] },
   };
   if (!includeStructure) return parsed;
   // parseDocument 既有 PDF 文本形态是 pages.join('\n')（不改为 # 第 N 页，保持 text 逐字不变）；

@@ -17,10 +17,10 @@
  *    否则列错位。
  *  - Page numbers are real PAGE / NUMPAGES fields. Word repaginates them itself;
  *    WPS may need one 「更新域」 before the total shows up.
- *  - A Markdown table only becomes a `<w:tbl>` when it is a *complete* table
- *    (header row + separator row + rows with matching column counts). Anything
- *    else falls back to plain paragraphs, so a half-written table never loses
- *    text.
+ *  - Tables are parsed by the shared Table IR (shared/manuscript/table.ts):
+ *    ragged rows / single-column / quoted / single-line compressed tables become
+ *    real w:tbl with auto-repair diagnostics; unparseable pipe blocks degrade to
+ *    readable text (never literal pipes in w:t).
  */
 import { BODY_WIDTH_PX, BODY_WIDTH_TWIP, TWIP_PER_PX } from '../../../shared/docx-metrics.js';
 import { EXPORT_PALETTE } from '../../../shared/figures/figure-palette.js';
@@ -39,6 +39,7 @@ import {
 import {
   blockText,
   inferAlign,
+  mergeCells,
   parseManuscript,
   parseTableBlock,
   splitTableRow,
@@ -50,6 +51,10 @@ import {
   type TocBookmarkEntry,
   type TocEntry,
 } from '../../../shared/manuscript/parse.js';
+import {
+  collectTableIssues,
+  tableDiagnosticMessage,
+} from '../../../shared/manuscript/table.js';
 import {
   labelsOf,
   numberCaptions,
@@ -79,6 +84,7 @@ export {
   blockText,
   inferAlign,
   labelsOf,
+  mergeCells,
   numberCaptions,
   parseManuscript,
   parseTableBlock,
@@ -430,89 +436,6 @@ function roundToTotal(values: number[], total: number): number[] {
   return floors;
 }
 
-/** 合并模型里的一格（已解成 docx 能直接用的属性）。 */
-export interface MergeCell {
-  text: string;
-  /** 横向合并占几列（≥1）。 */
-  colSpan: number;
-  /** 纵向合并：首格 restart、续行 continue、不合并 none。 */
-  vMerge: 'none' | 'restart' | 'continue';
-}
-
-export interface MergedTable {
-  /** 逻辑列数（= 各列 colSpan 之和的最大值）。 */
-  columns: number;
-  /** 行序：第一行是表头。 */
-  rows: MergeCell[][];
-}
-
-/**
- * Markdown 合并语法 → docx 属性：
- *  - 单元格内容为 `<`：与**左**侧单元格横向合并（columnSpan 累加）；
- *  - 单元格内容为 `^`：与**上**方单元格纵向合并（vMerge continue），
- *    上一行对应格自动变成 restart；
- *  - 其余照常。
- *
- * 行首的孤立 `<` 第一列无处可并，原样当文字保留（不吞内容）。
- * 续行仍然占一格（vMerge continue 的空单元格）：少一格 Word 会把后面的列
- * 整体左移，两页对比就错列了。
- */
-export function mergeCells(header: string[], rows: string[][]): MergedTable {
-  const source = [header, ...rows].map((cells) => {
-    const specs: MergeCell[] = [];
-    for (const raw of cells) {
-      const cell = raw.trim();
-      if (cell === '<' && specs.length > 0) {
-        specs[specs.length - 1].colSpan += 1;
-        continue;
-      }
-      specs.push({
-        text: cell === '^' ? '' : cell,
-        colSpan: 1,
-        vMerge: cell === '^' ? 'continue' : 'none',
-      });
-    }
-    return specs;
-  });
-  const columns = Math.max(1, ...source.map((row) => row.reduce((sum, cell) => sum + cell.colSpan, 0)));
-  // 短行补空单元格：列数对齐是 FIXED 布局的前提。
-  for (const row of source) {
-    let filled = row.reduce((sum, cell) => sum + cell.colSpan, 0);
-    while (filled < columns) {
-      row.push({ text: '', colSpan: 1, vMerge: 'none' });
-      filled += 1;
-    }
-  }
-  // 竖向合并：续行指向上一行覆盖同一逻辑列的那一格，并把那一格标成 restart。
-  for (const cell of source[0] ?? []) {
-    if (cell.vMerge === 'continue') cell.vMerge = 'none';
-  }
-  for (let ri = 1; ri < source.length; ri++) {
-    let col = 0;
-    for (const cell of source[ri]) {
-      if (cell.vMerge === 'continue') {
-        let aboveCol = 0;
-        let above: MergeCell | undefined;
-        for (const candidate of source[ri - 1]) {
-          if (col >= aboveCol && col < aboveCol + candidate.colSpan) {
-            above = candidate;
-            break;
-          }
-          aboveCol += candidate.colSpan;
-        }
-        if (above) {
-          if (above.vMerge === 'none') above.vMerge = 'restart';
-        } else {
-          // 上面没有可接的格子：当普通空单元格，不让 XML 里出现孤立的 continue。
-          cell.vMerge = 'none';
-        }
-      }
-      col += cell.colSpan;
-    }
-  }
-  return { columns, rows: source };
-}
-
 /**
  * Compile sections into a DOCX buffer. `docx` is dynamically imported so this
  * module stays importable in tests that don't need the real library.
@@ -663,6 +586,13 @@ export async function compileDocx(
       };
     }
     const warnings = [...resolved.warnings];
+    for (const section of sections) {
+      for (const issue of collectTableIssues(String(section.title ?? ''), String(section.markdown ?? ''))) {
+        warnings.push(
+          `《${issue.chapterTitle || '正文'}》第 ${issue.line} 行 ${tableDiagnosticMessage({ code: issue.code, message: issue.message })}`,
+        );
+      }
+    }
     // 每个连续的有序列表单独编号：两个列表之间隔着正文时，第二个从 1 重新开始。
     const orderedListOf = new Map<number, number>();
     let listCount = 0;
@@ -699,7 +629,7 @@ export async function compileDocx(
      * One implementation for body paragraphs, list items, headings and table
      * cells — two regexes would drift and leave markers in the delivered file.
      */
-    const inlineRuns = (text: string, opts: { bold?: boolean; size?: number } = {}): InlineChild[] => {
+    const formatInlineRuns = (text: string, opts: { bold?: boolean; size?: number } = {}): InlineChild[] => {
       const bold = opts.bold ?? false;
       const runs: InlineChild[] = [];
       const pattern = /\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
@@ -722,6 +652,21 @@ export async function compileDocx(
         last = m.index + m[0].length;
       }
       if (last < text.length) runs.push(plain(text.slice(last)));
+      return runs;
+    };
+
+    /**
+     * Inline Markdown → docx runs. Cell br tags / newlines become real Word line
+     * breaks (w:br) — never literal markup or raw pipe text.
+     */
+    const inlineRuns = (text: string, opts: { bold?: boolean; size?: number } = {}): InlineChild[] => {
+      const normalized = String(text ?? '').replace(/<br\s*\/?>/gi, '\n');
+      const lines = normalized.split('\n');
+      const runs: InlineChild[] = [];
+      lines.forEach((line, index) => {
+        if (index > 0) runs.push(new TextRun({ text: '', break: 1, size: opts.size }));
+        if (line.length) runs.push(...formatInlineRuns(line, opts));
+      });
       return runs;
     };
 
@@ -826,8 +771,9 @@ export async function compileDocx(
         let col = 0;
         const cells = row.map((cell) => {
           const colIndex = col;
-          const span = Math.min(cell.colSpan, Math.max(1, widths.length - col));
-          const width = widths.slice(col, col + span).reduce((a, b) => a + b, 0);
+          const safeCol = Math.min(col, Math.max(0, widths.length - 1));
+          const span = Math.min(cell.colSpan, Math.max(1, widths.length - safeCol));
+          const width = widths.slice(safeCol, safeCol + span).reduce((a, b) => a + b, 0) || bodyWidthDxa;
           const isPlaceholderCell = ri > 0 && span === 1 && !cell.text.trim() && placeholderCols.has(colIndex);
           const cellText = isPlaceholderCell ? '________' : cell.text;
           const cellAlign = placeholderCols.has(colIndex) ? 'right' : (block.align[col] ?? 'left');

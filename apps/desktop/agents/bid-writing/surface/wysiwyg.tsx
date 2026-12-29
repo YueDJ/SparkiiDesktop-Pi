@@ -25,6 +25,12 @@ import {
   resolveStructure,
 } from '../../../shared/manuscript/resolve.js';
 import { topLevelChapterNumber } from '../../../shared/manuscript/parse.js';
+import {
+  mergeCells,
+  mergeSplitTableBlocks,
+  splitTableSegments,
+  type TableBlock,
+} from '../../../shared/manuscript/table.js';
 
 /**
  * `pending:` 素材占位在编辑器里的样子（P2b）。
@@ -72,6 +78,80 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
       <span className="bw-fig-pending-name">{name}</span>
       <span className="bw-fig-pending-tag">素材待插入</span>
       <span className="bw-fig-pending-note">导出后可在 Word 里双击替换</span>
+    </div>
+  );
+}
+
+/**
+ * Shared Table IR → real HTML table. Merges render as rowSpan/colSpan (no
+ * literal `<`/`^`), cell `<br>` renders as a real line break, and the wrapper
+ * owns horizontal scrolling so wide tables never blow out the editor.
+ */
+function InlineTableCell({ text, components }: { text: string; components?: Record<string, unknown> }) {
+  if (!text) return <>{''}</>;
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ children }: { children?: ReactNode }) => <>{children}</>,
+        ...(components ?? {}),
+      } as any}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
+
+function TableView({ table, components }: { table: TableBlock; components?: Record<string, unknown> }) {
+  const merged = mergeCells(table.header, table.rows);
+  const [headerRow = [], ...bodyRows] = merged.rows;
+  const renderRow = (row: typeof merged.rows[number], isHeader: boolean, rowKey: number): ReactNode => {
+    let col = 0;
+    const cells: ReactNode[] = [];
+    for (const cell of row) {
+      const startCol = col;
+      col += cell.colSpan;
+      if (!isHeader && cell.vMerge === 'continue') continue;
+      const Tag = isHeader ? 'th' : 'td';
+      const rowSpan = cell.vMerge === 'restart' && cell.rowSpan > 1 ? cell.rowSpan : undefined;
+      const align = table.align[startCol] ?? 'left';
+      const lines = cell.text.split('\n');
+      cells.push(
+        <Tag
+          key={startCol}
+          colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+          rowSpan={rowSpan}
+          style={{ textAlign: align }}
+        >
+          {lines.map((line, index) => (
+            <span key={index}>
+              {index > 0 ? <br /> : null}
+              <InlineTableCell text={line} components={components} />
+            </span>
+          ))}
+        </Tag>,
+      );
+    }
+    // All cells covered by a rowSpan from above: keep the row slot so
+    // following rows are not pulled up into the rowSpan.
+    if (cells.length === 0) return <tr key={rowKey} data-merged-row="true" />;
+    return <tr key={rowKey}>{cells}</tr>;
+  };
+  return (
+    <div className="bw-table-wrap" data-testid="bw-table-wrap">
+      {table.caption ? (
+        <div className="bw-table-caption">表：{table.caption}</div>
+      ) : null}
+      <div className="bw-table-scroll" tabIndex={0}>
+        <table>
+          <thead>{renderRow(headerRow, true, 0)}</thead>
+          {bodyRows.length > 0 ? (
+            <tbody>
+              {bodyRows.map((row, index) => renderRow(row, false, index + 1))}
+            </tbody>
+          ) : null}
+        </table>
+      </div>
     </div>
   );
 }
@@ -283,13 +363,15 @@ export default function WysiwygEditor({
   const editing = controlled ? Boolean(editingChapterId) : localEditing;
   const blocks: Block[] = useMemo(() => {
     const parsed = parseBlocks(value);
-    return parsed.length ? parsed : [{ id: 'blk-1', content: value }];
+    const raw = parsed.length ? parsed : [{ id: 'blk-1', content: value }];
+    return mergeSplitTableBlocks(raw);
   }, [value]);
 
   const chapterBlocks = useMemo(
     () => (chapters ?? []).map((doc) => {
       const parsed = parseBlocks(doc.markdown);
-      return { doc, blocks: parsed.length ? parsed : [{ id: 'blk-1', content: doc.markdown }] as Block[] };
+      const raw = parsed.length ? parsed : [{ id: 'blk-1', content: doc.markdown }] as Block[];
+      return { doc, blocks: mergeSplitTableBlocks(raw) };
     }),
     [chapters],
   );
@@ -356,15 +438,36 @@ export default function WysiwygEditor({
         onClick={chapterId ? (event) => { event.stopPropagation(); beginEdit(chapterId); } : undefined}
       >
         <div className="bw-block-view">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            // react-markdown 的默认 URL 白名单会把 `pending:…` 这种自定义协议**清空**，
-            // 占位引用就变成一张 src="" 的图。这里只给 `pending:` 开一个口，其余 URL 仍走默认符白名单。
-            urlTransform={(url) => (isPendingRef(url) ? url : defaultUrlTransform(url))}
-            components={markdownComponents}
-          >
-            {rendered}
-          </ReactMarkdown>
+          {splitTableSegments(rendered).map((segment, segmentIndex) => {
+            if (segment.kind === 'table') {
+              return <TableView key={`table-${segmentIndex}`} table={segment.table} components={markdownComponents} />;
+            }
+            if (segment.kind === 'degraded') {
+              // Unparseable pipe text degrades to readable prose — never raw pipes.
+              return (
+                <p key={`degraded-${segmentIndex}`} className="bw-table-degraded">
+                  {segment.text.split('\n').map((line, index) => (
+                    <span key={index}>
+                      {index > 0 ? <br /> : null}
+                      {line}
+                    </span>
+                  ))}
+                </p>
+              );
+            }
+            return (
+              <ReactMarkdown
+                key={`md-${segmentIndex}`}
+                remarkPlugins={[remarkGfm]}
+                // react-markdown 的默认 URL 白名单会把 `pending:…` 这种自定义协议**清空**，
+                // 占位引用就变成一张 src="" 的图。这里只给 `pending:` 开一个口，其余 URL 仍走默认符白名单。
+                urlTransform={(url) => (isPendingRef(url) ? url : defaultUrlTransform(url))}
+                components={markdownComponents}
+              >
+                {segment.text}
+              </ReactMarkdown>
+            );
+          })}
         </div>
       </div>
     );

@@ -961,6 +961,35 @@
 .bw-block-view h2 { margin: 4px 0; font-size: var(--bw-font-xl); line-height: 1.35; font-weight: var(--font-weight-semibold); }
 .bw-block-view h3 { margin: 4px 0; font-size: var(--bw-font-lg); line-height: 1.4; font-weight: var(--font-weight-semibold); }
 .bw-block-view h4, .bw-block-view h5, .bw-block-view h6 { margin: 4px 0; font-size: var(--bw-font-body); line-height: 1.5; font-weight: var(--font-weight-semibold); }
+/* 正文预览里的表格（共享 Table IR 渲染）：边框/内边距/表头底色/横向滚动/长词折行，
+   浅色深色都走语义 token；不允许裸 table 把编辑器撑爆。 */
+.bw-table-wrap { margin: 8px 0; max-width: 100%; }
+.bw-table-caption { margin: 0 0 4px; font-size: var(--bw-font-sm); font-weight: var(--font-weight-semibold); color: var(--bw-text); }
+.bw-table-scroll { max-width: 100%; overflow-x: auto; border-radius: var(--bw-r-control); }
+.bw-table-scroll:focus-visible { outline: 2px solid var(--bw-accent); outline-offset: 2px; }
+.bw-block-view table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0;
+  font-size: var(--bw-font-sm);
+  color: var(--bw-text);
+  background: var(--bw-surface);
+}
+.bw-block-view th, .bw-block-view td {
+  border: 1px solid var(--bw-border-strong);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.bw-block-view th {
+  background: var(--bw-surface-2);
+  font-weight: var(--font-weight-semibold);
+}
+.bw-block-view tr:nth-child(even) td { background: var(--bw-surface-2); }
+.bw-table-degraded { white-space: normal; color: var(--bw-text-2); line-height: 1.9; }
 
 /* 全文只读的章首标示：只进 DOM 的阅读辅助，不写回 markdown、不进导出。
    一级章（第一章/第二章）用契约字号档 22px + 主色分隔条；二级（2.1/2.2）用 18px

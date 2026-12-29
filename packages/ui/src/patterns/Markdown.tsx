@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import {
+  mergeCells,
+  normalizeTableMarkdown,
+  splitTableSegments,
+  type TableBlock,
+} from '@sparkii/table-model';
 
 const LANG_HINTS: Record<string, string> = {
   ts: 'TypeScript', tsx: 'TSX', js: 'JavaScript', jsx: 'JSX', json: 'JSON',
@@ -9,89 +15,93 @@ const LANG_HINTS: Record<string, string> = {
   rust: 'Rust', rs: 'Rust', java: 'Java', c: 'C', cpp: 'C++', diff: 'Diff',
 };
 
-/** GFM 分隔行的一格：`---` / `:---` / `---:` / `:---:`（至少 3 个短横）。 */
-const DELIMITER_CELL = /^:?-{3,}:?$/;
-/** 一行的“像表格”判据：行首是管道符。不是的话（正文里的 `a | b`）一律不碰。 */
-const TABLE_LINE = /^\s*\|/;
-
-/** 按未转义的 `|` 切格；`\|` 属于单元格内容，不切。 */
-function splitCells(line: string): string[] {
-  const cells: string[] = [];
-  let current = '';
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '\\' && line[index + 1] === '|') { current += '|'; index += 1; continue; }
-    if (char === '|') { cells.push(current); current = ''; continue; }
-    current += char;
-  }
-  cells.push(current);
-  // 行首/行尾的管道符只包边，不是额外的空格。
-  if (line.trimStart().startsWith('|')) cells.shift();
-  if (cells.length && line.trimEnd().endsWith('|')) cells.pop();
-  return cells.map((cell) => cell.trim());
-}
-
-const row = (cells: string[]): string => `| ${cells.join(' | ')} |`;
-
 /**
- * 平台回包里的表格有时被压成一行（`| 项 | 要求 |---|---|`），有时分隔行的格数与表头不一致。
- * GFM 对这两种形状都不认，`remark-gfm` 原样当正文输出，用户看到的就是字面 `|---`。
- * 这里只做“把能确定的表格还原成 GFM”这一件事：认不出分隔行就一个字都不改。
+ * Compatibility export: normalize tables through the shared Table IR parser
+ * (no second regex implementation lives in packages/ui any more).
  */
-function repairSingleLineTable(cells: string[]): string[] | null {
-  const first = cells.findIndex((cell) => DELIMITER_CELL.test(cell));
-  if (first < 0) return null;
-  let end = first;
-  while (end < cells.length && DELIMITER_CELL.test(cells[end])) end += 1;
-  const header = cells.slice(0, first);
-  const delimiters = cells.slice(first, end);
-  const rest = cells.slice(end);
-  // 分隔行后面又跟了表头/正文的格：只把第一段非空内容当成一行正文（其余留给下一行）。
-  const body = rest.filter((cell, index) => cell || rest.slice(index + 1).some(Boolean));
-  const columns = Math.max(header.length, delimiters.length, body.length);
-  const pad = (list: string[], fill: string) => [...list, ...Array.from({ length: Math.max(0, columns - list.length) }, () => fill)];
-  const lines = [row(pad(header, '')), row(pad(delimiters, '---'))];
-  if (body.length) lines.push(row(pad(body, '')));
-  return lines;
+export function normalizeMarkdownTables(text: string): string {
+  return normalizeTableMarkdown(text);
 }
 
-export function normalizeMarkdownTables(text: string): string {
-  const lines = text.split('\n');
-  const out: string[] = [];
-  let fence: string | null = null;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
-    if (fenceMatch) {
-      if (!fence) fence = fenceMatch[1];
-      else if (line.trimStart().startsWith(fence)) fence = null;
-      out.push(line);
-      continue;
-    }
-    if (fence || !TABLE_LINE.test(line)) { out.push(line); continue; }
+function InlineMarkdown({ text, components }: { text: string; components?: Record<string, unknown> }) {
+  if (!text) return <>{''}</>;
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ children }: { children?: ReactNode }) => <>{children}</>,
+        ...(components ?? {}),
+      } as any}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
 
-    const cells = splitCells(line);
-    const hasDelimiter = cells.some((cell) => DELIMITER_CELL.test(cell));
-    if (hasDelimiter) {
-      // 表头与分隔行被压在同一行：拆成两行（可能还有一行正文）。
-      const repaired = repairSingleLineTable(cells);
-      if (repaired) { out.push(...repaired); continue; }
+/** Render the shared Table IR as a real HTML table (alignment, merges, <br>). */
+function MarkdownTableView({ table }: { table: TableBlock }) {
+  const merged = mergeCells(table.header, table.rows);
+  const [headerRow = [], ...bodyRows] = merged.rows;
+  const renderRow = (row: typeof merged.rows[number], isHeader: boolean, rowKey: number): ReactNode => {
+    let col = 0;
+    const cells: ReactNode[] = [];
+    for (const cell of row) {
+      const startCol = col;
+      col += cell.colSpan;
+      if (!isHeader && cell.vMerge === 'continue') continue;
+      const Tag = isHeader ? 'th' : 'td';
+      const rowSpan = cell.vMerge === 'restart' && cell.rowSpan > 1 ? cell.rowSpan : undefined;
+      const align = table.align[startCol] ?? 'left';
+      const lines = cell.text.split('\n');
+      cells.push(
+        <Tag
+          key={startCol}
+          colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+          rowSpan={rowSpan}
+          style={{ textAlign: align }}
+        >
+          {lines.map((line, index) => (
+            <span key={index}>
+              {index > 0 ? <br /> : null}
+              <InlineMarkdown text={line} />
+            </span>
+          ))}
+        </Tag>,
+      );
     }
-    // 正常的两行形状：表头下面就是分隔行，只是格数可能对不上。
-    const next = lines[index + 1];
-    if (next !== undefined && TABLE_LINE.test(next) && !fence) {
-      const delimiterCells = splitCells(next);
-      if (delimiterCells.length && delimiterCells.every((cell) => DELIMITER_CELL.test(cell))) {
-        const columns = Math.max(cells.length, delimiterCells.length);
-        out.push(row([...cells, ...Array.from({ length: columns - cells.length }, () => '')]));
-        out.push(row([...delimiterCells, ...Array.from({ length: columns - delimiterCells.length }, () => '---')]));
-        index += 1;
-        continue;
-      }
-    }
-    out.push(line);
+    // A row whose cells are all covered by a rowSpan from above still needs
+    // a row slot so following rows are not pulled into the rowSpan.
+    if (cells.length === 0) return <tr key={rowKey} data-merged-row="true" />;
+    return <tr key={rowKey}>{cells}</tr>;
+  };
+  return (
+    <div className="md-table-wrap" data-testid="md-table-wrap" tabIndex={0}>
+      {table.caption ? <div className="md-table-caption">表：{table.caption}</div> : null}
+      <table>
+        <thead>{renderRow(headerRow, true, 0)}</thead>
+        {bodyRows.length > 0 ? (
+          <tbody>
+            {bodyRows.map((row, index) => renderRow(row, false, index + 1))}
+          </tbody>
+        ) : null}
+      </table>
+    </div>
+  );
+}
+
+/** Render literal `<br>` inside residual table cells as real line breaks. */
+function withBreaks(children: ReactNode): ReactNode {
+  if (typeof children === 'string') {
+    const parts = children.split(/<br\s*\/?>/i);
+    if (parts.length === 1) return children;
+    return parts.map((part, index) => (
+      <Fragment key={index}>{index > 0 ? <br /> : null}{part}</Fragment>
+    ));
   }
-  return out.join('\n');
+  if (Array.isArray(children)) {
+    return children.map((child, index) => <Fragment key={index}>{withBreaks(child)}</Fragment>);
+  }
+  return children;
 }
 
 function CodeBlock(props: { className?: string; children?: ReactNode }) {
@@ -131,30 +141,58 @@ function CodeBlock(props: { className?: string; children?: ReactNode }) {
   );
 }
 
+const markdownComponents = {
+  pre: (p: { children?: ReactNode }) => <>{p.children}</>,
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    // 外链一律新窗口打开：由主进程 setWindowOpenHandler 拦截后交给系统浏览器，避免主窗口被导航走
+    <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+  ),
+  code: (p: any) => {
+    const { className = '', children } = p as { className?: string; children?: ReactNode };
+    const raw = String(children ?? '');
+    const isBlock = /language-/.test(className) || raw.includes('\n');
+    if (isBlock) return <CodeBlock className={className}>{children}</CodeBlock>;
+    return <code className={className}>{children}</code>;
+  },
+  // Fallback only (splitTableSegments handles all parsed tables first): forward
+  // ReactMarkdown props so residual table cells keep GFM alignment/style.
+  table: ({ children }: { children?: ReactNode }) => (
+    <div className="md-table-wrap" data-testid="md-table-wrap" tabIndex={0}><table>{children}</table></div>
+  ),
+  td: ({ children, node: _node, ...rest }: any) => <td {...rest}>{withBreaks(children)}</td>,
+  th: ({ children, node: _node, ...rest }: any) => <th {...rest}>{withBreaks(children)}</th>,
+};
+
 export function Markdown({ text }: { text: string }) {
+  const segments = splitTableSegments(text);
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre: (p) => <>{p.children}</>,
-          a: ({ href, children }) => (
-            // 外链一律新窗口打开：由主进程 setWindowOpenHandler 拦截后交给系统浏览器，避免主窗口被导航走
-            <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-          ),
-          code: (p) => {
-            const { className = '', children } = p as unknown as { className?: string; children?: ReactNode };
-            const raw = String(children ?? '');
-            const isBlock = /language-/.test(className) || raw.includes('\n');
-            if (isBlock) return <CodeBlock className={className}>{children}</CodeBlock>;
-            return <code className={className}>{children}</code>;
-          },
-          // 表格外面套一层横向滚动容器：列多时在表格内部滚，不把整页/整个报告区撑宽。
-          table: ({ children }) => <div className="md-table-wrap" data-testid="md-table-wrap" tabIndex={0}><table>{children}</table></div>,
-        }}
-      >
-        {normalizeMarkdownTables(text)}
-      </ReactMarkdown>
+      {segments.map((segment, index) => {
+        if (segment.kind === 'table') {
+          return <MarkdownTableView key={`table-${index}`} table={segment.table} />;
+        }
+        if (segment.kind === 'degraded') {
+          return (
+            <p key={`degraded-${index}`} className="md-table-degraded">
+              {segment.text.split('\n').map((line, lineIndex) => (
+                <span key={lineIndex}>
+                  {lineIndex > 0 ? <br /> : null}
+                  {line}
+                </span>
+              ))}
+            </p>
+          );
+        }
+        return (
+          <ReactMarkdown
+            key={`md-${index}`}
+            remarkPlugins={[remarkGfm]}
+            components={markdownComponents as any}
+          >
+            {segment.text}
+          </ReactMarkdown>
+        );
+      })}
     </div>
   );
 }

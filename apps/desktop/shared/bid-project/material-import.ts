@@ -149,7 +149,13 @@ async function parseOne(
         notice: `${name} 是扫描件，没有文字层，已保留原件；可在对话中用 document.read 读取原件（支持本地文字识别或页图识别），或先转成可复制文本再导入。`,
       };
     }
-    const pageCount = typeof result.meta?.pageCount === 'number' ? result.meta.pageCount : 0;
+    const meta = result.meta as { pageCount?: unknown; warnings?: unknown } | undefined;
+    const pageCount = typeof meta?.pageCount === 'number' ? meta.pageCount : 0;
+    const metaWarnings = Array.isArray(meta?.warnings)
+      ? meta.warnings
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+      : [];
     const headerLines = [`> 由本地解析生成（原件保留在同目录）。`];
     if (pageCount > 0) headerLines.push(`> 共 ${pageCount} 页。`);
     const written = await api.workspaceWrite({
@@ -163,11 +169,13 @@ async function parseOne(
         notice: `${name} 正文已解析，但写入 ${derivedTextRel(rel)} 失败（${written.code}），已保留原件。`,
       };
     }
+    const notices = [...metaWarnings];
+    if (pageCount > MAX_INDEXED_PAGES) {
+      notices.push(`${name} 共 ${pageCount} 页，已全文解析入库；检索命中会偏多，问具体条款时最好带上页码或章节名。`);
+    }
     return {
       text,
-      notice: pageCount > MAX_INDEXED_PAGES
-        ? `${name} 共 ${pageCount} 页，已全文解析入库；检索命中会偏多，问具体条款时最好带上页码或章节名。`
-        : undefined,
+      ...(notices.length > 0 ? { notice: `${name}：${notices.join(' ')}` } : {}),
     };
   }
   const reason = 'error' in result ? String(result.error) : '未知原因';

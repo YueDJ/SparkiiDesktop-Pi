@@ -38,6 +38,7 @@
     "@sparkii/connectors": "workspace:*",
     "@sparkii/identity": "workspace:*",
     "@sparkii/model-router": "workspace:*",
+    "@sparkii/table-model": "workspace:*",
     "@sparkii/theme": "workspace:*",
     "@sparkii/ui": "workspace:*",
     "better-sqlite3": "^13.0.3",

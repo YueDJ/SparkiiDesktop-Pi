@@ -13,6 +13,7 @@
   },
   "scripts": { "typecheck": "tsc --noEmit -p tsconfig.json" },
   "dependencies": {
+    "@sparkii/table-model": "workspace:*",
     "@sparkii/theme": "workspace:*",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1"

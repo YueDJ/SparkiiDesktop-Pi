@@ -57,7 +57,7 @@ describe('docx 表格编译', () => {
     expect(xml).not.toContain('| --- |');
   });
 
-  it('falls back to paragraphs when the separator row is missing (no content lost)', async () => {
+  it('degrades a pipe block without a separator into readable text (no raw pipes)', async () => {
     const md = '| 层次 | 组件 |\n| 应用层 | 门户 |\n这一段是普通正文。';
     const r = await compileDocx([{ title: '技术方案', markdown: md }], [], '投标文件');
     expect(r.ok).toBe(true);
@@ -66,17 +66,26 @@ describe('docx 表格编译', () => {
     for (const text of ['层次', '组件', '应用层', '门户', '这一段是普通正文。']) {
       expect(xml).toContain(text);
     }
+    expect(xml).not.toMatch(/\|\s*---/);
+    expect(xml).not.toContain('| 层次 |');
+    expect(xml).not.toContain('| 应用层 |');
+    expect(r.warnings.some((w) => w.includes('DEGRADED') || w.includes('降级'))).toBe(true);
   });
 
-  it('falls back to paragraphs when column counts do not line up', async () => {
+  it('repairs column-count mismatch into a real table and keeps extra text (no raw pipes)', async () => {
     const md = '| 层次 | 组件 |\n| --- | --- |\n| 应用层 | 门户 | 多出来的一列 |\n结尾段落。';
     const r = await compileDocx([{ title: '技术方案', markdown: md }], [], '投标文件');
     expect(r.ok).toBe(true);
     const xml = zipText(r.docx!, 'word/document.xml');
-    expect(tables(xml).some((table) => table.includes('多出来的一列'))).toBe(false);
-    for (const text of ['应用层', '门户', '多出来的一列', '结尾段落。']) {
-      expect(xml).toContain(text);
+    const table = tableWith(xml, '应用层');
+    expect(table).toContain('<w:tbl>');
+    for (const text of ['应用层', '门户', '多出来的一列']) {
+      expect(table).toContain(text);
     }
+    expect(xml).toContain('结尾段落。');
+    expect(xml).not.toContain('| 应用层 |');
+    expect(xml).not.toContain('| --- |');
+    expect(r.warnings.some((w) => w.includes('RAGGED_ROW') || w.includes('补齐'))).toBe(true);
   });
 });
 
