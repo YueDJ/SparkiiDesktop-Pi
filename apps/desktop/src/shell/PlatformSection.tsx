@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, platformSourceCopy } from '@sparkii/ui';
+import { Button, maskAccountEmail, platformSourceCopy } from '@sparkii/ui';
 import type { PlatformStatusView } from '../../electron/preload/api-types.js';
 
 type KnowledgeBinding = { agentId: string; defaultDatasetId: string };
@@ -35,6 +35,7 @@ export function PlatformSection({ api, onOpenLogin }: {
   const [targets, setTargets] = useState<string[]>([]);
   const [selected, setSelected] = useState('');
   const [choiceBusy, setChoiceBusy] = useState(false);
+  const [showEmail, setShowEmail] = useState(false);
   const choiceLoaded = useRef(false);
 
   const load = useCallback(async () => {
@@ -198,8 +199,25 @@ export function PlatformSection({ api, onOpenLogin }: {
         {connected ? (
           <>
             <div className="platform-setting-meta">
-              <span>{status?.displayName || status?.email || '已登录'}</span>
-              {status?.email && status.displayName ? <span>· {status.email}</span> : null}
+              {status?.displayName ? <span>{status.displayName}</span> : null}
+              {status?.email ? (
+                <span>
+                  {status.displayName ? '· ' : ''}
+                  <span data-testid="platform-account-email" title={status.email}>
+                    {showEmail ? status.email : maskAccountEmail(status.email)}
+                  </span>
+                  <button
+                    type="button"
+                    className="platform-setting-email-toggle"
+                    data-testid="platform-account-email-toggle"
+                    aria-label={showEmail ? '隐藏完整邮箱' : '显示完整邮箱'}
+                    aria-pressed={showEmail}
+                    onClick={() => setShowEmail((value) => !value)}
+                  >
+                    {showEmail ? '隐藏' : '显示完整'}
+                  </button>
+                </span>
+              ) : !status?.displayName ? <span>已登录</span> : null}
               {status?.expiresAt ? <span>· 登录有效期至 {formatDate(status.expiresAt)}</span> : null}
             </div>
             <div className="platform-setting-meta" data-testid="platform-account-facts">

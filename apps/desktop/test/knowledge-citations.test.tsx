@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
 import { ErrorProvider, createMemoryErrorStore } from '@sparkii/ui';
 import { KnowledgeAnswerBubble } from '../src/surface/knowledge-citations.js';
@@ -103,6 +105,56 @@ describe('knowledge citations', () => {
     render(<KnowledgeAnswerBubble text={'根据办法发放[1]'} documents={[{ documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' }]} onOpenDocument={onOpenDocument} />);
     screen.getByTestId('knowledge-source').click();
     expect(onOpenDocument).toHaveBeenCalledWith({ documentId: 'd1', documentName: '高温作业津贴办法.pdf', datasetId: 'law' });
+  });
+
+  it('collapses long source lists by default, expands scrollably, keeps source buttons clickable and collapses again', () => {
+    const citations = Array.from({ length: 25 }, (_, i) => ({
+      index: i + 1,
+      documentId: `d${i + 1}`,
+      documentName: `制度文档${i + 1}.pdf`,
+      datasetId: 'law',
+      snippet: `命中片段 ${i + 1}`,
+    }));
+    const onOpenDocument = vi.fn();
+    render(
+      <KnowledgeAnswerBubble
+        text={'这是一段回答正文[1][25]'}
+        documents={[]}
+        citations={citations}
+        onOpenDocument={onOpenDocument}
+      />,
+    );
+    // 回答正文与命中提示始终可见，来源默认折叠不挤占正文。
+    expect(screen.getByText('这是一段回答正文[1][25]')).toBeTruthy();
+    expect(screen.queryAllByTestId('knowledge-source')).toHaveLength(0);
+    const toggle = screen.getByTestId('knowledge-sources-toggle');
+    expect(toggle.textContent).toContain('查看全部 25 条来源');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const controlsId = toggle.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('knowledge-sources-toggle').getAttribute('aria-expanded')).toBe('true');
+    const items = screen.getAllByTestId('knowledge-source');
+    expect(items).toHaveLength(25);
+    expect(items[0].textContent).toContain('[1] 制度文档1.pdf');
+    const list = screen.getByTestId('knowledge-sources-list');
+    expect(list.className).toContain('is-expanded');
+    expect(list.getAttribute('id')).toBe(controlsId);
+    fireEvent.click(items[0]);
+    expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ documentId: 'd1', documentName: '制度文档1.pdf', datasetId: 'law' }));
+
+    fireEvent.click(screen.getByTestId('knowledge-sources-toggle'));
+    expect(screen.queryAllByTestId('knowledge-source')).toHaveLength(0);
+    expect(screen.getByTestId('knowledge-sources-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('knowledge-sources-toggle').textContent).toContain('查看全部 25 条来源');
+  });
+
+  it('bounds the expanded source list height so answer text stays visible at 1280/1920 widths', () => {
+    const css = readFileSync(join(__dirname, '..', 'src', 'styles.css'), 'utf8');
+    const rule = css.slice(css.indexOf('.knowledge-sources.is-expanded'), css.indexOf('}', css.indexOf('.knowledge-sources.is-expanded')));
+    expect(rule).toMatch(/max-height:/);
+    expect(rule).toMatch(/overflow-y:\s*auto/);
   });
 });
 

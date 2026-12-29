@@ -264,6 +264,29 @@ describe('GeneralAgentSurface titles', () => {
     expect(document.body.textContent).toContain('data: [DONE]');
   });
 
+  it('does not render an empty assistant bubble but still renders thinking, tool and text content', async () => {
+    const api = makeApi();
+    renderGeneral({
+      api,
+      entries: [
+        { kind: 'message', id: 'u1', role: 'user', text: '列一下目录', streaming: false },
+        { kind: 'message', id: 'a-empty', role: 'assistant', text: '', streaming: false },
+        { kind: 'tool', id: 't1', toolName: 'ls', input: { path: '.' }, result: { content: [{ type: 'text', text: 'child.txt' }] } },
+        { kind: 'message', id: 'a-thinking', role: 'assistant', text: '', thinking: '先看看目录', streaming: false },
+        { kind: 'message', id: 'a-text', role: 'assistant', text: '目录里有 child.txt', streaming: false },
+      ],
+    });
+    await screen.findByText('目录里有 child.txt');
+    expect(screen.getByTestId('tool-card')).toBeTruthy();
+    expect(screen.getByText('先看看目录')).toBeTruthy();
+    const bubbles = [...document.querySelectorAll('.ui-chat-message--assistant')];
+    // 空内容占位完全不渲染；有 thinking / 文本的两条正常显示。
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.every((el) => (el.textContent ?? '').trim().length > 0)).toBe(true);
+    expect(bubbles.some((el) => el.textContent?.includes('先看看目录'))).toBe(true);
+    expect(bubbles.some((el) => el.textContent?.includes('目录里有 child.txt'))).toBe(true);
+  });
+
   it('does not project legacy approval_required onto the tool card', async () => {
     const api = makeApi();
     renderGeneral({

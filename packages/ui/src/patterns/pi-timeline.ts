@@ -416,14 +416,23 @@ function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', r
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
   const { text: rawText, thinking, provider } = messageText(message);
   const text = stripDoneSentinelsForProvider(rawText, provider);
+  const hasContent = Boolean(text.trim() || (thinking ?? '').trim());
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
-    if (!streaming && !text && !thinking) return entries;
-    return [...entries, { kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming }];
+    if (!hasContent) return entries;
+    return [...entries, {
+      kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming,
+      ...(provider ? { provider } : {}),
+    }];
   }
   const next = [...entries];
+  if (!hasContent) {
+    // 仅含 toolCall、尚无正文/思考的轮次不保留空 assistant 占位；工具行由 tool_execution 事件单独渲染。
+    next.splice(idx, 1);
+    return next;
+  }
   const slot = next[idx] as MessageEntry;
-  next[idx] = { ...slot, text, thinking, streaming };
+  next[idx] = { ...slot, text, thinking, streaming, ...(provider ? { provider } : {}) };
   return next;
 }
 
@@ -451,14 +460,6 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
     }
     if (role !== 'assistant') return entries;
     // 全文换槽。`delta` 是 Pi 内部「这一 tick 新字」，不当合成规则用。
-    if (type === 'message_start' && streamingSlotIndex(entries) < 0) {
-      const { text: rawText, thinking, provider } = messageText(message);
-      const text = stripDoneSentinelsForProvider(rawText, provider);
-      return [...entries, {
-        kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming: true,
-        ...(provider ? { provider } : {}),
-      }];
-    }
     return replaceStreamingSlot(entries, message, type !== 'message_end');
   }
 

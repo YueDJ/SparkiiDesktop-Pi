@@ -159,10 +159,13 @@ describe('ui shell patterns', () => {
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByText('修改密码')).toBeNull();
 
-    // 平台身份：显示名/邮箱/状态/平台地址；不再出现 API Key 与旧 RAG 地址。
+    // 平台身份：显示名/掩码邮箱/状态/平台地址；完整邮箱只放在 title，不默认明文展示。
     expect(screen.getByText('已连接')).toBeTruthy();
     expect(screen.getByText('服务地址')).toBeTruthy();
-    expect(screen.getByText('chen@company.example')).toBeTruthy();
+    const maskedEmail = screen.getByTestId('platform-identity-email');
+    expect(maskedEmail.textContent).toBe('ch***@company.example');
+    expect(maskedEmail.getAttribute('title')).toBe('chen@company.example');
+    expect(dialog.textContent ?? '').not.toContain('chen@company.example');
     expect(screen.getAllByText(/platform\.company\.example/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/API Key/)).toBeNull();
     expect(screen.queryByText(/rag\.company\.example/)).toBeNull();
