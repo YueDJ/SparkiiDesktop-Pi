@@ -80,6 +80,17 @@ describe('Settings 账号与平台 pane', () => {
     expect(screen.getByText(/登录有效期至/)).toBeTruthy();
     expect(screen.getByText(/设备：OWNER-PC/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '退出登录' })).toBeTruthy();
+    // 账号页默认掩码展示登录邮箱，不把完整邮箱明文铺在页面上。
+    const bodyText = document.body.textContent ?? '';
+    expect(bodyText).not.toContain('sadmin@cyml.com');
+    expect(bodyText).toContain('sa***@cyml.com');
+    const emailNode = screen.getByTestId('platform-account-email');
+    expect(emailNode.getAttribute('title')).toBe('sadmin@cyml.com');
+    // 需要复制完整账号时可显式展开，再次点击回到掩码。
+    fireEvent.click(screen.getByTestId('platform-account-email-toggle'));
+    expect(screen.getByTestId('platform-account-email').textContent).toBe('sadmin@cyml.com');
+    fireEvent.click(screen.getByTestId('platform-account-email-toggle'));
+    expect(screen.getByTestId('platform-account-email').textContent).toBe('sa***@cyml.com');
   });
 
   it('知识库 pane 不再渲染平台区（同一功能只留一个入口，本地模式）', async () => {
@@ -97,9 +108,10 @@ describe('Settings 账号与平台 pane', () => {
     await waitFor(() => expect(screen.getByTestId('settings-nav-account-meta').textContent).toBe('未登录'));
   });
 
-  it('已登录时 nav 项显示主体邮箱短标识', async () => {
+  it('已登录时 nav 项显示掩码后的主体邮箱短标识，title 保留完整账号', async () => {
     render(<SettingsView api={makeApi({ platformStatus: vi.fn().mockResolvedValue(LIVE_STATUS) })} />);
-    await waitFor(() => expect(screen.getByTestId('settings-nav-account-meta').textContent).toBe('sadmin@cyml.com'));
+    await waitFor(() => expect(screen.getByTestId('settings-nav-account-meta').textContent).toBe('sa***@cyml.com'));
+    expect(screen.getByTestId('settings-nav-account-meta').getAttribute('title')).toBe('sadmin@cyml.com');
   });
 
   it('登录入口在账号与平台 pane 内仍走宿主 onOpenPlatformLogin', async () => {

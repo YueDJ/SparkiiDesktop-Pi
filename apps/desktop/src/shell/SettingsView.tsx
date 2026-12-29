@@ -12,6 +12,7 @@ import {
   Switch,
   TextArea,
   TextField,
+  maskAccountEmail,
   useErrors,
 } from '@sparkii/ui';
 import { THINKING_LEVELS, thinkingLevelLabel } from '../workbench/thinking-levels.js';
@@ -349,8 +350,9 @@ export function SettingsView(props: SettingsViewProps) {
   const platformState = platformLlm?.state;
   const localFallback = platformGateway?.localFallback ?? 'on';
   const isPlatformA = platformState === 'A' && platformLlm?.localMode !== true;
+  const platformManagedA = platformGateway?.managed === true && isPlatformA;
   const localFallbackOff = (platformState === 'B' || platformState === 'D') && localFallback === 'off';
-  const showLocalControls = !isPlatformA && !localFallbackOff;
+  const showLocalControls = !platformManagedA && !localFallbackOff;
 
   useEffect(() => {
     if (!api?.getSettings || !api?.listProviders) return;
@@ -653,8 +655,10 @@ export function SettingsView(props: SettingsViewProps) {
   }, [props.paneRequest]);
 
   const accountLive = platformGateway?.state === 'live';
+  const accountEmail = platformGateway?.email?.trim() ?? '';
+  const accountFullIdentity = accountEmail || platformGateway?.displayName?.trim() || '已登录';
   const accountIdentity = accountLive
-    ? (platformGateway.email?.trim() || platformGateway.displayName?.trim() || '已登录')
+    ? (accountEmail ? maskAccountEmail(accountEmail) : (platformGateway?.displayName?.trim() || '已登录'))
     : '未登录';
   const nav = (
     <>
@@ -673,7 +677,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <span
                     data-testid="settings-nav-account-meta"
                     className={accountLive ? 'settings-nav-account-id' : 'settings-nav-account-badge'}
-                    title={accountIdentity}
+                    title={accountLive ? accountFullIdentity : accountIdentity}
                   >
                     {accountIdentity}
                   </span>
@@ -692,10 +696,15 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'llm' && (
         <>
           <SettingsPageHeader title="大模型连接" />
-          {isPlatformA && (
+          {platformManagedA && (
             <SettingsSection title="平台模型">
               <SettingsRow label="平台模型">
                 <span className="ui-kv" data-testid="platform-model-name">{platformLlm?.model}</span>
+              </SettingsRow>
+              <SettingsRow label="任务路由">
+                <span className="ui-muted" data-testid="platform-routing-readonly">
+                  由平台统一提供，本机任务路由与模型配置不生效
+                </span>
               </SettingsRow>
               {platformLlm?.http && (
                 <SettingsRow label="传输提示">
@@ -796,6 +805,7 @@ export function SettingsView(props: SettingsViewProps) {
           </SettingsSection>
           )}
 
+          {!platformManagedA && (
           <SettingsSection title="模型与路由">
             {platformGateway?.managed && !platformLlm && (
               <SettingsRow label="平台模型路由">
@@ -856,6 +866,7 @@ export function SettingsView(props: SettingsViewProps) {
             </SettingsRow>
             )}
           </SettingsSection>
+          )}
 
           {showLocalControls && (
           <>
@@ -888,6 +899,7 @@ export function SettingsView(props: SettingsViewProps) {
           </>
           )}
 
+          {!platformManagedA && (
           <SettingsSaveBar
             dirty={llmDirty}
             saving={llmSaving}
@@ -895,6 +907,7 @@ export function SettingsView(props: SettingsViewProps) {
             error={llmError}
             onSave={() => void saveLlm()}
           />
+          )}
         </>
       )}
 

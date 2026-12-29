@@ -100,6 +100,32 @@ describe('applyChatEvent', () => {
     expect(entries.at(-1)).toMatchObject({ kind: 'message', text: '第3条存在期限不对齐', streaming: true });
   });
 
+  it('drops an empty assistant placeholder when a turn only emits a tool call', () => {
+    let entries = applyChatEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    entries = applyChatEvent(entries, { type: 'tool_execution_start', toolCallId: 'c1', toolName: 'ls', args: {} });
+    entries = applyChatEvent(entries, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'ls', arguments: {} }] },
+    });
+    entries = applyChatEvent(entries, { type: 'tool_execution_end', toolCallId: 'c1', toolName: 'ls', result: { content: [] } });
+    expect(entries.filter((e) => e.kind === 'message')).toHaveLength(0);
+    expect(entries.filter((e) => e.kind === 'tool')).toHaveLength(1);
+  });
+
+  it('keeps a thinking-only or text assistant turn', () => {
+    let entries = applyChatEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    entries = applyChatEvent(entries, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'thinking', thinking: '先分析' }] },
+    });
+    expect(entries.filter((e) => e.kind === 'message')).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'message', role: 'assistant', thinking: '先分析', streaming: false });
+    entries = applyChatEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: assistant('答案') });
+    expect(entries.filter((e) => e.kind === 'message')).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '答案' });
+  });
+
   it('finalizes on message_end without waiting for a tree id', () => {
     let entries = applyChatEvent([], { type: 'message_start', message: assistant('完') });
     entries = applyChatEvent(entries, { type: 'message_end', message: assistant('完') });

@@ -8,7 +8,7 @@ import { SessionList, type SessionGroup, type SessionListItem } from './SessionL
 import { StatusBar, type UpdateStatusSummary } from './StatusBar.js';
 import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type RuntimePoolSummary } from './RuntimeCenter.js';
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
-import { platformSourceCopy } from './platform-source.js';
+import { maskAccountEmail, platformSourceCopy } from './platform-source.js';
 import { TextField } from '../primitives/TextField.js';
 import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 import { WindowControls, useWindowControls } from './WindowChrome.js';
@@ -562,11 +562,19 @@ export function Shell(props: ShellProps) {
                   {(platform.displayName || platform.email || '平').trim().slice(0, 1) || '?'}
                 </div>
                 <div className="ui-account-identity-copy">
-                  <div className="ui-account-name" data-testid="platform-identity-name">
-                    {platform.displayName || platform.email || '平台账号'}
+                  <div
+                    className="ui-account-name"
+                    data-testid="platform-identity-name"
+                    title={!platform.displayName && platform.email ? platform.email : undefined}
+                  >
+                    {platform.displayName || (platform.email ? maskAccountEmail(platform.email) : '平台账号')}
                   </div>
                   <span className="ui-account-role">
-                    {platform.email && platform.displayName ? platform.email : (platform.state === 'live' ? '由平台提供' : '由平台托管')}
+                    {platform.email && platform.displayName ? (
+                      <span data-testid="platform-identity-email" title={platform.email}>
+                        {maskAccountEmail(platform.email)}
+                      </span>
+                    ) : (platform.state === 'live' ? '由平台提供' : '由平台托管')}
                   </span>
                 </div>
                 <span className={`ui-account-state ${platform.state === 'live' ? 'is-ok' : 'is-idle'}`} data-testid="platform-identity-state">

@@ -57,30 +57,88 @@ function makeApi(status: PlatformStatusView, over: Record<string, unknown> = {})
 }
 
 describe('SettingsView platform model A state', () => {
-  it('hides provider / base url / api key / default model controls and shows read-only platform model', async () => {
+  it('hides editable local model/routing controls, save bar and misleading local-config copy in platform A state', async () => {
     const api = makeApi(liveStatus(A_HTTP));
     render(<SettingsView api={api} />);
-    await screen.findByText('已加载本机配置');
+    await screen.findByTestId('platform-model-name');
     expect(screen.getByTestId('platform-model-name').textContent).toBe('qwen3:4b');
     expect(screen.getByTestId('platform-http-warning').textContent).toBe('平台模型路由未加密（http）');
+    expect(screen.getByTestId('platform-routing-readonly').textContent).toContain('平台');
     expect(screen.queryByTestId('provider-select')).toBeNull();
     expect(screen.queryByTestId('base-url-input')).toBeNull();
     expect(screen.queryByTestId('api-key-input')).toBeNull();
     expect(screen.queryByTestId('default-model-select')).toBeNull();
+    // A 态下本地路由/默认思考强度/保存栏都不应误导为可改本地配置。
+    for (const key of ['chat', 'extract', 'report', 'default', 'memory']) {
+      expect(screen.queryByTestId(`route-select-${key}`)).toBeNull();
+    }
+    expect(screen.queryByTestId('default-thinking-select')).toBeNull();
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    expect(screen.queryByText('已加载本机配置')).toBeNull();
     expect(screen.queryByText('测试连接')).toBeNull();
     expect(screen.queryByText('拉取模型列表（联网）')).toBeNull();
-    // 非供应商设置保留
-    expect(screen.getByTestId('default-thinking-select')).toBeTruthy();
-    expect(screen.getByTestId('route-select-chat')).toBeTruthy();
     expect(api.listModels).not.toHaveBeenCalled();
   });
 
   it('http warning only appears for http:// base_url, not https', async () => {
     const api = makeApi(liveStatus({ ...A_HTTP, baseUrl: 'https://rag.corp.com/api/v1/llm/v1', http: false }));
     render(<SettingsView api={api} />);
-    await screen.findByText('已加载本机配置');
+    await screen.findByTestId('platform-model-name');
     expect(screen.queryByTestId('platform-http-warning')).toBeNull();
     expect(screen.getByTestId('platform-model-name').textContent).toBe('qwen3:4b');
+  });
+});
+
+describe('SettingsView platform model non-A / non-managed states keep local editing', () => {
+  it('C state keeps local provider, routes, thinking, save and loaded-config copy', async () => {
+    const api = makeApi(liveStatus({ state: 'C', localMode: false }));
+    render(<SettingsView api={api} />);
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByTestId('provider-select')).toBeTruthy();
+    expect(screen.getByTestId('default-thinking-select')).toBeTruthy();
+    expect(screen.getByTestId('route-select-chat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '保存' })).toBeTruthy();
+  });
+
+  it('non-managed state keeps local editing even when platform status still reports A', async () => {
+    const api = makeApi(liveStatus(A_HTTP, { managed: false }));
+    render(<SettingsView api={api} />);
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByTestId('provider-select')).toBeTruthy();
+    expect(screen.getByTestId('default-thinking-select')).toBeTruthy();
+    expect(screen.getByTestId('route-select-chat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '保存' })).toBeTruthy();
+  });
+
+  it('non-managed state keeps local editing even without platform status', async () => {
+    const api = makeApi({
+      state: 'loggedOut',
+      managed: false,
+      baseUrl: '',
+      source: 'local',
+      features: { tenderRadar: false },
+      datasets: [],
+      firstRun: false,
+      remembered: true,
+    } as PlatformStatusView);
+    render(<SettingsView api={api} />);
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByTestId('provider-select')).toBeTruthy();
+    expect(screen.getByTestId('default-thinking-select')).toBeTruthy();
+    expect(screen.getByTestId('route-select-chat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '保存' })).toBeTruthy();
+  });
+
+  it('unavailable platform status keeps local editing', async () => {
+    const api = makeApi(liveStatus(A_HTTP), {
+      platformStatus: vi.fn().mockRejectedValue(new Error('platform status unavailable')),
+    });
+    render(<SettingsView api={api} />);
+    await screen.findByText('已加载本机配置');
+    expect(screen.getByTestId('provider-select')).toBeTruthy();
+    expect(screen.getByTestId('default-thinking-select')).toBeTruthy();
+    expect(screen.getByTestId('route-select-chat')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '保存' })).toBeTruthy();
   });
 });
 

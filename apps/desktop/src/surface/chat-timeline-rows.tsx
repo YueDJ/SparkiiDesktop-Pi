@@ -54,6 +54,9 @@ export const AssistantRow = memo(function AssistantRow({
 }) {
   const text = stripDoneSentinelsForProvider(entry.text, entry.provider);
   if (renderAssistantMessage) return <>{renderAssistantMessage({ entry: { ...entry, text }, following })}</>;
+  // 空内容占位（例如仅含 toolCall 的 assistant 轮）不渲染成空白气泡；
+  // 有 thinking / 文本时正常显示，工具卡由独立的工具行渲染。
+  if (!text.trim() && !(entry.thinking ?? '').trim()) return null;
   return (
     <ChatMessage role="assistant" text={text} thinking={entry.thinking} streaming={entry.streaming}>
       <MemoMarkdown text={text} />

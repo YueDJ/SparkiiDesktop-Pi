@@ -64,6 +64,15 @@ describe('B-03 账号抽屉在托管 / 非托管 / 登录失效三态下的知�
     expect(note.textContent).toContain('知识与数据');
   });
 
+  it('masks the platform email in the account drawer and keeps the full account in title', () => {
+    render(<Shell {...shellProps({ platform: MANAGED_LIVE, onPlatformLogin: vi.fn() })} />);
+    const dialog = openAccountDrawer();
+    expect(dialog.textContent ?? '').not.toContain('chen@company.example');
+    const masked = within(dialog).getByTestId('platform-identity-email');
+    expect(masked.textContent).toBe('ch***@company.example');
+    expect(masked.getAttribute('title')).toBe('chen@company.example');
+  });
+
   it('keeps the non-managed account drawer login entry and clickable knowledge shortcut', () => {
     const onOpenSettings = vi.fn();
     render(<Shell {...shellProps({ platform: UNMANAGED, onPlatformLogin: vi.fn(), onOpenSettings })} />);

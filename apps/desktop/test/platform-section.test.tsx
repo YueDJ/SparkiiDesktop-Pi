@@ -38,6 +38,22 @@ function makeApi(over: Record<string, unknown> = {}) {
 }
 
 describe('platform dataset default', () => {
+  it('masks the signed-in email by default and offers an explicit reveal', async () => {
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue({ ...LIVE, email: 'sadmin@cyml.com' }),
+    });
+    render(<PlatformSection api={api} />);
+    await screen.findByText('企业资质与案例库');
+    expect(document.body.textContent ?? '').not.toContain('sadmin@cyml.com');
+    const email = screen.getByTestId('platform-account-email');
+    expect(email.textContent).toBe('sa***@cyml.com');
+    expect(email.getAttribute('title')).toBe('sadmin@cyml.com');
+    fireEvent.click(screen.getByTestId('platform-account-email-toggle'));
+    expect(screen.getByTestId('platform-account-email').textContent).toBe('sadmin@cyml.com');
+    fireEvent.click(screen.getByTestId('platform-account-email-toggle'));
+    expect(screen.getByTestId('platform-account-email').textContent).toBe('sa***@cyml.com');
+  });
+
   it('shows the platform datasets and saves only the binding choice', async () => {
     const api = makeApi();
     render(<PlatformSection api={api} />);

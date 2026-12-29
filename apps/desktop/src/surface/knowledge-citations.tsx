@@ -1,8 +1,12 @@
+import { useId, useState } from 'react';
 import { ChatMessage, Markdown } from '@sparkii/ui';
 import type { CustomSessionEntry } from './contract.js';
 
 export const KNOWLEDGE_TURN = 'knowledge_turn';
 export const RAG_REFUSE_TEXT = '知识库没有相关内容，我无法回答。';
+
+/** 来源不超过 3 条时直接展示；长列表默认折叠，避免把回答正文挤出整屏。 */
+const SOURCE_COLLAPSE_THRESHOLD = 3;
 
 export type KnowledgeCitation = {
   index: number;
@@ -86,6 +90,8 @@ export function KnowledgeAnswerBubble(props: {
   onOpenDocument?(doc: KnowledgeTurnData['documents'][number]): void;
 }) {
   const { text, thinking, streaming, documents, citations, openState, onOpenDocument } = props;
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
   // 会话已剥离正文：恢复时明说「命中 N 段、正文需在线重取」，不静默空白。
   const bodyMissing = Boolean(citations?.length) && citations!.every((citation) => !citation.snippet);
   const sources = citations && citations.length > 0
@@ -106,6 +112,8 @@ export function KnowledgeAnswerBubble(props: {
       title: undefined as string | undefined,
       doc: doc,
     }));
+  const collapsible = sources.length > SOURCE_COLLAPSE_THRESHOLD;
+  const listVisible = !collapsible || expanded;
   return (
     <ChatMessage role="assistant" text={text} thinking={thinking} streaming={streaming}>
       <Markdown text={text} />
@@ -117,8 +125,27 @@ export function KnowledgeAnswerBubble(props: {
               命中 {citations!.length} 段 · 正文需在线重取
             </p>
           )}
-          <div className="knowledge-sources">
-            {sources.map((source) => {
+          {collapsible && (
+            <button
+              type="button"
+              className="knowledge-sources-toggle"
+              data-testid="knowledge-sources-toggle"
+              aria-expanded={expanded}
+              aria-controls={listId}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? '收起来源' : `查看全部 ${sources.length} 条来源`}
+            </button>
+          )}
+          <div
+            id={listId}
+            className={`knowledge-sources${collapsible && expanded ? ' is-expanded' : ''}`}
+            data-testid="knowledge-sources-list"
+            role="group"
+            aria-label="回答来源"
+            hidden={!listVisible}
+          >
+            {listVisible && sources.map((source) => {
               const docKey = `${source.doc.backend ?? 'sparkiirag'}:${source.doc.datasetId}:${source.doc.documentId}`;
               const loading = openState?.status === 'loading' && openState.docKey === docKey;
               return (

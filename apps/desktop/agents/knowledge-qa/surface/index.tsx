@@ -247,6 +247,7 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
             />
           );
         }
+        if (!turn && !entry.text.trim() && !(entry.thinking ?? '').trim()) return null;
         return (
           <ChatMessage role="assistant" text={entry.text} thinking={entry.thinking} streaming={entry.streaming}>
             <Markdown text={entry.text} />
