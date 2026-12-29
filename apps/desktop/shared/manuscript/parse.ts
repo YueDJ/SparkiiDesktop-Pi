@@ -20,6 +20,7 @@ import {
 } from './refs.js';
 import { normalizeTypography } from './typography.js';
 import {
+  normalizeTableContainer,
   parseTableBlock,
   parseTableCaption,
   scanMarkdownTables,
@@ -352,7 +353,13 @@ export function parseManuscript(chapters: ManuscriptChapter[]): ManuscriptBlock[
       // bullets/tables/degraded pipe text); list-contained 4-space tables are
       // not marked as code by the shared line-context scan.
       if (tableScan.codeLines[i]) {
-        blocks.push({ kind: 'paragraph', text: normalizeTypography(line), chapter });
+        const codeContainer = normalizeTableContainer(lines[i]);
+        const codeText = codeContainer.quoted ? codeContainer.content.trim() : line;
+        blocks.push({
+          kind: codeContainer.quoted ? 'quote' : 'paragraph',
+          text: normalizeTypography(codeText),
+          chapter,
+        });
         leadBlock = false;
         continue;
       }

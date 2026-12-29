@@ -592,3 +592,66 @@ describe('PR #246 final review fixes', () => {
     expect(four.diagnostics.map((d) => d.code)).not.toContain('RAGGED_ROW');
   });
 });
+
+describe('PR #246 BLOCK-10: body horizontal < combined with ^', () => {
+  const invariant = (header: string[], rows: string[][], diagnostics?: any[]) => {
+    const grid = mergeCells(header, rows, diagnostics);
+    for (const row of grid.rows) expect(row.reduce((sum, c) => sum + c.colSpan, 0)).toBe(grid.columns);
+    for (let ri = 1; ri < grid.rows.length; ri += 1) {
+      let col = 0;
+      for (const cell of grid.rows[ri]) {
+        const start = col;
+        col += cell.colSpan;
+        if (cell.vMerge !== 'continue') continue;
+        let aboveCol = 0;
+        let above: { start: number; cell: (typeof grid.rows)[number][number] } | undefined;
+        for (const candidate of grid.rows[ri - 1]) {
+          const s = aboveCol;
+          aboveCol += candidate.colSpan;
+          if (start >= s && start < aboveCol) { above = { start: s, cell: candidate }; break; }
+        }
+        expect(above).toBeTruthy();
+        expect(start).toBe(above!.start);
+        expect(cell.colSpan).toBe(above!.cell.colSpan);
+        expect(['restart', 'continue']).toContain(above!.cell.vMerge);
+      }
+    }
+    return grid;
+  };
+
+  it('M1: body < crossing header < boundary + ^ remains an aligned full-width continue', () => {
+    const table = tableOf('| 甲 | 乙 | < |\n| --- | --- | --- |\n| 1 | < | ^ |\n| 2 | 3 | 4 |');
+    const grid = invariant(table.header, table.rows, table.diagnostics);
+    expect(grid.columns).toBe(3);
+    expect(grid.rows[0].map((c) => ({ t: c.text, cs: c.colSpan, vm: c.vMerge, rs: c.rowSpan }))).toEqual([
+      { t: '甲', cs: 1, vm: 'none', rs: 1 },
+      { t: '乙', cs: 2, vm: 'restart', rs: 2 },
+    ]);
+    expect(grid.rows[1].map((c) => ({ t: c.text, cs: c.colSpan, vm: c.vMerge }))).toEqual([
+      { t: '1', cs: 1, vm: 'none' },
+      { t: '', cs: 2, vm: 'continue' },
+    ]);
+    expect(grid.rows[2].map((c) => c.text)).toEqual(['2', '3', '4']);
+    expect(table.merges).toEqual([{ row: 0, col: 1, rowSpan: 2, colSpan: 2 }]);
+    expect(table.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+  });
+
+  it('M2: body < crossing into a header restart range + ^ splits cleanly and keeps 丙 column', () => {
+    const table = tableOf('| 甲 | 乙 | < | 丙 |\n| --- | --- | --- | --- |\n| 1 | < | ^ |\n| 2 | 3 | 4 | 5 |');
+    const grid = invariant(table.header, table.rows, table.diagnostics);
+    expect(grid.columns).toBe(4);
+    expect(grid.rows[0].map((c) => ({ t: c.text, cs: c.colSpan, vm: c.vMerge, rs: c.rowSpan }))).toEqual([
+      { t: '甲', cs: 1, vm: 'none', rs: 1 },
+      { t: '乙', cs: 2, vm: 'restart', rs: 2 },
+      { t: '丙', cs: 1, vm: 'none', rs: 1 },
+    ]);
+    expect(grid.rows[1].map((c) => ({ t: c.text, cs: c.colSpan, vm: c.vMerge }))).toEqual([
+      { t: '1', cs: 1, vm: 'none' },
+      { t: '', cs: 2, vm: 'continue' },
+      { t: '', cs: 1, vm: 'none' },
+    ]);
+    expect(grid.rows[2].map((c) => c.text)).toEqual(['2', '3', '4', '5']);
+    expect(table.merges).toEqual([{ row: 0, col: 1, rowSpan: 2, colSpan: 2 }]);
+    expect(table.diagnostics.map((d) => d.code)).toContain('RAGGED_ROW');
+  });
+});

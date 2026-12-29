@@ -441,11 +441,15 @@ function emptyMergeCell(): MergeCell {
 }
 
 /**
- * Raw-column aligned row builder (used when the raw row supplies at least as
- * many columns as the header). Consecutive continuation markers under a wide
- * restart cell collapse into one continuation spanning the restart width;
- * content cells written inside a continuation range are folded into the
- * restart cell and diagnosed instead of shifting columns.
+ * Raw-column aligned row builder (raw row supplies at least as many columns as
+ * the header grid). Columns are walked left to right against the previous
+ * row's ranges:
+ *  - a range that contains continuation tokens becomes one full-width
+ *    continuation at the range start; content tokens inside it are folded into
+ *    the restart cell with a diagnostic;
+ *  - content cells are clipped at the start of the next continuation range so
+ *    they never cross a vertical merge boundary; remaining raw columns beyond
+ *    the header grid are folded into the last content cell with a diagnostic.
  */
 function buildRawAlignedRow(
   specs: MergeSpec[],
@@ -459,39 +463,27 @@ function buildRawAlignedRow(
   for (const spec of specs) {
     for (let k = 0; k < spec.cell.colSpan; k += 1) tokens.push(spec);
   }
+  const rangeHasContinuation = ranges.map((range) => {
+    for (let col = range.start; col < Math.min(range.end, tokens.length); col += 1) {
+      if (tokens[col] && tokens[col].cell.vMerge === 'continue') return true;
+    }
+    return false;
+  });
   const outRow: MergeCell[] = [];
   const processed = new Set<MergeSpec>();
   let col = 0;
   while (col < columns) {
-    const range = findAboveRange(ranges, col);
-    if (!range) {
-      const spec = tokens[col];
-      if (!spec) {
-        outRow.push(emptyMergeCell());
-        col += 1;
-        continue;
-      }
-      processed.add(spec);
-      if (spec.cell.vMerge === 'continue') {
-        spec.cell.vMerge = 'none';
-        spec.cell.text = '';
-        if (diagnostics) {
-          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行上方没有可合并的单元格，已转为普通空单元格');
-        }
-      }
-      outRow.push(spec.cell);
-      col += spec.cell.colSpan;
-      continue;
-    }
-    const slice = tokens.slice(range.start, Math.min(range.end, columns));
-    const hasContinuation = slice.some((spec) => spec && spec.cell.vMerge === 'continue');
-    if (hasContinuation) {
+    const rangeIndex = ranges.findIndex((range) => col >= range.start && col < range.end);
+    const range = rangeIndex >= 0 ? ranges[rangeIndex] : undefined;
+    if (range && rangeHasContinuation[rangeIndex] && col === range.start) {
+      const end = Math.min(range.end, columns);
+      const slice = tokens.slice(range.start, end);
+      const contentSpecs = [...new Set(slice.filter((spec) => spec && spec.cell.vMerge !== 'continue'))];
+      const unprocessedContent = contentSpecs.filter((spec) => !processed.has(spec));
+      const folded = unprocessedContent.map((spec) => spec.cell.text.trim()).filter(Boolean);
       for (const spec of slice) if (spec) processed.add(spec);
       if (range.cell.vMerge === 'none') range.cell.vMerge = 'restart';
-      const allContinuation = slice.every((spec) => spec && spec.cell.vMerge === 'continue');
-      if (!allContinuation) {
-        const foldedSpecs = [...new Set(slice.filter((spec) => spec && spec.cell.vMerge !== 'continue'))];
-        const folded = foldedSpecs.map((spec) => spec.cell.text.trim()).filter(Boolean);
+      if (unprocessedContent.length > 0) {
         const top = findTopCell(resultRows, resultRows.length - 1, range.start) ?? range.cell;
         for (const text of folded) appendCellText(top, text);
         if (diagnostics) {
@@ -502,29 +494,57 @@ function buildRawAlignedRow(
           );
         }
       }
-      outRow.push({ text: '', colSpan: range.end - range.start, vMerge: 'continue', rowSpan: 1 });
-      col = range.end;
+      outRow.push({ text: '', colSpan: end - range.start, vMerge: 'continue', rowSpan: 1 });
+      col = end;
       continue;
     }
-    const spec = tokens[col];
-    if (!spec) {
+    const token = tokens[col];
+    if (!token) {
       outRow.push(emptyMergeCell());
       col += 1;
       continue;
     }
-    if (processed.has(spec)) {
+    if (token.cell.vMerge === 'continue') {
+      // Continuation token outside any continuation-capable above range.
+      token.cell.vMerge = 'none';
+      token.cell.text = '';
+      processed.add(token);
+      if (diagnostics) {
+        pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行上方没有可合并的单元格，已转为普通空单元格');
+      }
+      outRow.push({ text: '', colSpan: 1, vMerge: 'none', rowSpan: 1 });
       col += 1;
       continue;
     }
-    processed.add(spec);
-    if (spec.cell.vMerge === 'continue') {
-      spec.cell.vMerge = 'none';
-      spec.cell.text = '';
+    if (processed.has(token)) {
+      col += 1;
+      continue;
     }
-    outRow.push(spec.cell);
-    col += Math.max(1, spec.cell.colSpan);
+    let span = Math.max(1, token.cell.colSpan);
+    let nextContinuationStart = columns;
+    for (let ri = 0; ri < ranges.length; ri += 1) {
+      if (!rangeHasContinuation[ri]) continue;
+      if (ranges[ri].start > col && ranges[ri].start < col + span) {
+        nextContinuationStart = Math.min(nextContinuationStart, ranges[ri].start);
+      }
+    }
+    const clipped = nextContinuationStart - col;
+    if (clipped > 0 && clipped < span) {
+      span = clipped;
+      if (diagnostics) {
+        pushDiagnostic(
+          diagnostics,
+          'RAGGED_ROW',
+          `横向合并单元格跨过上方合并区边界，已按列拆分并重建合并格（${token.cell.text.trim()}）`,
+        );
+      }
+    }
+    span = Math.max(1, Math.min(span, columns - col));
+    token.cell.colSpan = span;
+    processed.add(token);
+    outRow.push(token.cell);
+    col += span;
   }
-  // Any remaining raw cells beyond the header grid are overflow columns.
   const leftovers = specs.filter((spec) => !processed.has(spec));
   if (leftovers.length) {
     const texts: string[] = [];
@@ -548,10 +568,11 @@ function buildRawAlignedRow(
 }
 
 /**
- * Sequential expansion builder (used when a row has fewer raw cells than the
- * header grid, e.g. a single continuation under a colspan-2 restart). Each
- * continuation expands to cover the full width of the above restart/continue
- * range and the following explicit cell starts after that range.
+ * Sequential expansion builder (raw row has fewer cells than the header grid).
+ * A continuation expands to the full width of the above range; if earlier
+ * content cells crossed that range's start, the crossing cell is split at the
+ * boundary (left part kept, right part discarded/folded) so the continuation
+ * always starts exactly at the above range start.
  */
 function buildSequentialRow(
   specs: MergeSpec[],
@@ -568,7 +589,7 @@ function buildSequentialRow(
     if (cell.vMerge !== 'continue') {
       if (col < columns) {
         outRow.push(cell);
-        col += cell.colSpan;
+        col += Math.max(1, cell.colSpan);
       } else {
         const target = [...outRow].reverse().find((item) => item.vMerge !== 'continue')
           ?? outRow[outRow.length - 1];
@@ -583,7 +604,7 @@ function buildSequentialRow(
       }
       continue;
     }
-    let above = findAboveRange(prevRanges, col);
+    const above = findAboveRange(prevRanges, col);
     if (!above) {
       cell.vMerge = 'none';
       cell.text = '';
@@ -595,37 +616,46 @@ function buildSequentialRow(
       continue;
     }
     if (col !== above.start) {
-      // Shifted marker inside an above merge range: fold cells already placed
-      // in that range back into the restart cell and rebuild from its start.
+      const cut = above.start;
       const folded: string[] = [];
-      while (outRow.length > 0) {
-        const last = outRow[outRow.length - 1];
-        const lastStart = col - last.colSpan;
-        if (lastStart < above.start) break;
-        outRow.pop();
-        if (last.text.trim()) folded.push(last.text.trim());
-        col = lastStart;
-      }
-      if (col > above.start) {
-        const last = outRow.pop();
-        if (last) {
-          if (last.text.trim()) folded.push(last.text.trim());
-          col -= last.colSpan;
+      const kept: MergeCell[] = [];
+      let cursor = 0;
+      for (const existing of outRow) {
+        const start = cursor;
+        const end = cursor + existing.colSpan;
+        cursor = end;
+        if (end <= cut) {
+          kept.push(existing);
+          continue;
+        }
+        if (start >= cut) {
+          if (existing.vMerge !== 'continue' && existing.text.trim()) folded.push(existing.text.trim());
+          continue;
+        }
+        // Cell crosses the merge boundary: keep its left part, drop the part
+        // inside the merge range (the text stays in the kept left part).
+        const left = cut - start;
+        if (left > 0) {
+          existing.colSpan = left;
+          kept.push(existing);
         }
       }
-      col = above.start;
+      outRow.length = 0;
+      outRow.push(...kept);
+      col = cut;
       if (folded.length) {
         const top = findTopCell(resultRows, resultRows.length - 1, above.start) ?? above.cell;
         for (const text of [...folded].reverse()) appendCellText(top, text);
-        if (diagnostics) {
-          pushDiagnostic(
-            diagnostics,
-            'RAGGED_ROW',
-            `合并续行与上方跨列错位，已按合并区起点重建并折叠多余单元格（${folded.join(' / ')}）`,
-          );
-        }
       }
-      above = findAboveRange(prevRanges, col) ?? above;
+      if (diagnostics) {
+        pushDiagnostic(
+          diagnostics,
+          'RAGGED_ROW',
+          folded.length
+            ? `合并续行与上方跨列错位，已按合并区起点重建并折叠多余单元格（${folded.join(' / ')}）`
+            : '合并续行与上方跨列错位，已按合并区起点重建并拆分跨界单元格',
+        );
+      }
     }
     const width = above.end - col;
     if (width <= 0) {
@@ -696,13 +726,92 @@ function normalizeMergedRow(
 }
 
 /**
+ * Final invariant pass: every row sums to `columns`; every continue cell starts
+ * at the same logical column and has the same colSpan as the cell directly
+ * above, and that above cell is restart/continue (never a plain cell). Any
+ * invalid marker is deterministically downgraded to an ordinary empty cell
+ * with a diagnostic instead of emitting dangling vMerge/continue XML.
+ */
+function enforceMergeInvariant(
+  rows: MergeCell[][],
+  columns: number,
+  diagnostics?: TableDiagnostic[],
+): MergeCell[][] {
+  const normalized = rows.map((row) => normalizeMergedRow(row, columns, diagnostics));
+  for (const cell of normalized[0] ?? []) {
+    if (cell.vMerge === 'continue') {
+      cell.vMerge = 'none';
+      cell.text = '';
+      if (diagnostics) {
+        pushDiagnostic(diagnostics, 'RAGGED_ROW', '表头中的合并续行标记无上方单元格，已转为普通空单元格');
+      }
+    }
+  }
+  for (let ri = 1; ri < normalized.length; ri += 1) {
+    const prevRanges = rowRanges(normalized[ri - 1]);
+    let cursor = 0;
+    for (const cell of normalized[ri]) {
+      const start = cursor;
+      cursor += cell.colSpan;
+      if (cell.vMerge !== 'continue') continue;
+      const above = findAboveRange(prevRanges, start);
+      if (!above || above.start !== start || above.end - above.start !== cell.colSpan) {
+        cell.vMerge = 'none';
+        cell.text = '';
+        if (diagnostics) {
+          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行与上方单元格不对齐，已降级为普通空单元格');
+        }
+        continue;
+      }
+      if (above.cell.vMerge === 'none') {
+        above.cell.vMerge = 'restart';
+        if (diagnostics) {
+          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行上方单元格未标记 restart，已按合并区补齐 restart');
+        }
+      }
+    }
+  }
+  // Compute vertical spans and downgrade restarts that have no continuation.
+  for (let ri = 0; ri < normalized.length; ri += 1) {
+    let startCol = 0;
+    for (const cell of normalized[ri]) {
+      const cellStart = startCol;
+      startCol += cell.colSpan;
+      if (cell.vMerge !== 'restart') continue;
+      let span = 1;
+      for (let rj = ri + 1; rj < normalized.length; rj += 1) {
+        let c = 0;
+        let target: MergeCell | undefined;
+        for (const candidate of normalized[rj]) {
+          if (cellStart >= c && cellStart < c + candidate.colSpan) {
+            target = candidate;
+            break;
+          }
+          c += candidate.colSpan;
+        }
+        if (target && target.vMerge === 'continue' && target.colSpan === cell.colSpan) span += 1;
+        else break;
+      }
+      cell.rowSpan = span;
+      if (span <= 1) {
+        cell.vMerge = 'none';
+        if (diagnostics) {
+          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并 restart 缺少下方续格，已恢复为普通单元格');
+        }
+      }
+    }
+  }
+  return normalized;
+}
+
+/**
  * Markdown 合并语法 → 显式网格：
  *  - 单元格内容为 `<`：与**左**侧单元格横向合并（colSpan 累加）；
  *  - 单元格内容为 `^`：与**上**方单元格纵向合并（vMerge continue），
  *    上一行对应格自动变成 restart；
  *  - 其余照常。
- * The resulting grid invariant: every row sums to `columns`, and every
- * continue cell starts at and spans exactly its above restart/continue range.
+ * Invariants: every row sums to `columns`; every continue starts at and spans
+ * exactly its above restart/continue range; no dangling continue survives.
  */
 export function mergeCells(
   header: string[],
@@ -728,63 +837,17 @@ export function mergeCells(
     headerRow.push(emptyMergeCell());
     headerCol += 1;
   }
-  const resultRows: MergeCell[][] = [headerRow];
+  const builtRows: MergeCell[][] = [headerRow];
   for (const cells of rows) {
     const specs = parseMergeSpecs(cells);
     const rawCount = specs.reduce((sum, spec) => sum + spec.cell.colSpan, 0);
-    const prevRow = resultRows[resultRows.length - 1];
+    const prevRow = builtRows[builtRows.length - 1];
     const built = rawCount >= columns
-      ? buildRawAlignedRow(specs, prevRow, columns, resultRows, diagnostics)
-      : buildSequentialRow(specs, prevRow, columns, resultRows, diagnostics);
-    const normalized = normalizeMergedRow(built, columns, diagnostics);
-    // Defensive alignment of continue cells against the row directly above.
-    const prevRanges = rowRanges(prevRow);
-    let cursor = 0;
-    for (const cell of normalized) {
-      const start = cursor;
-      cursor += cell.colSpan;
-      if (cell.vMerge !== 'continue') continue;
-      const above = findAboveRange(prevRanges, start);
-      if (!above) {
-        cell.vMerge = 'none';
-        cell.text = '';
-        if (diagnostics) {
-          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行上方没有可合并的单元格，已转为普通空单元格');
-        }
-      } else if (start !== above.start || cell.colSpan !== above.end - above.start) {
-        cell.colSpan = above.end - above.start;
-        if (diagnostics) {
-          pushDiagnostic(diagnostics, 'RAGGED_ROW', '合并续行宽度与上方跨列不一致，已按上方合并区宽度校正');
-        }
-      }
-    }
-    // Re-normalize after the defensive width correction.
-    resultRows.push(normalizeMergedRow(normalized, columns, diagnostics));
+      ? buildRawAlignedRow(specs, prevRow, columns, builtRows, diagnostics)
+      : buildSequentialRow(specs, prevRow, columns, builtRows, diagnostics);
+    builtRows.push(built);
   }
-  // Compute vertical spans for restart cells (preview rowSpan / IR merges).
-  for (let ri = 0; ri < resultRows.length; ri++) {
-    let startCol = 0;
-    for (const cell of resultRows[ri]) {
-      const cellStart = startCol;
-      startCol += cell.colSpan;
-      if (cell.vMerge !== 'restart') continue;
-      let span = 1;
-      for (let rj = ri + 1; rj < resultRows.length; rj += 1) {
-        let c = 0;
-        let match: MergeCell | undefined;
-        for (const candidate of resultRows[rj] ?? []) {
-          if (cellStart >= c && cellStart < c + candidate.colSpan) {
-            match = candidate;
-            break;
-          }
-          c += candidate.colSpan;
-        }
-        if (match && match.vMerge === 'continue' && match.colSpan === cell.colSpan) span += 1;
-        else break;
-      }
-      cell.rowSpan = span;
-    }
-  }
+  const resultRows = enforceMergeInvariant(builtRows, columns, diagnostics);
   return { columns, rows: resultRows };
 }
 
