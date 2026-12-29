@@ -153,11 +153,39 @@ export function leadingIndent(line: string): number {
   return width;
 }
 
-/** A standalone 4-space indented code line must not be parsed as a table. */
+/** A standalone 4-space indented code line (no list context). */
 export function isIndentedCodeLine(line: string): boolean {
   const text = String(line ?? '');
   if (!text.trim()) return false;
   return leadingIndent(text) >= 4;
+}
+
+/**
+ * Content indentation of a list item marker (`- ` → 2, `1. ` → 3, `10. ` → 4).
+ * Used to distinguish a list-contained 4-space GFM table from a standalone
+ * 4-space indented code block.
+ */
+function listItemContentIndent(line: string): number | null {
+  const raw = String(line ?? '');
+  const match = /^([ \t]*)((?:[-*+])|(?:\d{1,3}[.)]))([ \t]+)/.exec(raw);
+  if (!match) return null;
+  return leadingIndent(match[1]) + match[2].length + leadingIndent(match[3]);
+}
+
+/**
+ * Context-aware indented-code check: inside a list item, content indented to
+ * the list content indent (including 4 spaces for `- item` / `1. item`) is a
+ * normal list continuation (GFM allows a nested table there); only 4 columns
+ * *beyond* the list content indent (or 4 spaces with no list context) is code.
+ */
+function isIndentedCodeForTable(line: string, listContentIndent: number | null): boolean {
+  const raw = String(line ?? '');
+  if (!raw.trim()) return false;
+  const container = normalizeTableContainer(raw);
+  const indent = container.indent;
+  if (listContentIndent === null) return indent >= 4;
+  if (indent < listContentIndent) return indent >= 4;
+  return indent >= listContentIndent + 4;
 }
 
 /**
@@ -183,7 +211,7 @@ export function normalizeTableContainer(
   if (listMarker && listMarker[1].trimStart().startsWith('|')) {
     text = listMarker[1];
     listIndented = true;
-  } else if (opts.listContext && indent > 0 && indent <= 3) {
+  } else if (opts.listContext && indent > 0) {
     listIndented = true;
   }
   return { content: text, quoted, listIndented, indent };
@@ -282,7 +310,11 @@ export function inferAlign(
  *    上一行对应格自动变成 restart；
  *  - 其余照常。
  */
-export function mergeCells(header: string[], rows: string[][]): MergedTable {
+export function mergeCells(
+  header: string[],
+  rows: string[][],
+  diagnostics?: TableDiagnostic[],
+): MergedTable {
   const sourceSpecs = [header, ...rows].map((cells) => {
     const specs: Array<{ cell: MergeCell; continuation: boolean }> = [];
     for (const raw of cells) {
@@ -308,6 +340,12 @@ export function mergeCells(header: string[], rows: string[][]): MergedTable {
   const resultRows: MergeCell[][] = [];
   for (let ri = 0; ri < sourceSpecs.length; ri++) {
     const specs = sourceSpecs[ri];
+    const rawPositions: number[] = [];
+    let rawPos = 0;
+    for (const spec of specs) {
+      rawPositions.push(rawPos);
+      rawPos += spec.cell.colSpan;
+    }
     const outRow: MergeCell[] = [];
     let col = 0;
     for (let idx = 0; idx < specs.length; idx++) {
@@ -338,14 +376,25 @@ export function mergeCells(header: string[], rows: string[][]): MergedTable {
       if (aboveRange.cell.vMerge === 'none') aboveRange.cell.vMerge = 'restart';
       // Collapse consecutive continuation cells covering the same restart cell
       // into one continuation cell whose colSpan matches the horizontal span.
-      let span = cell.colSpan;
+      // Irregular rows that omit one or more `^` markers still get a full-width
+      // continuation (the next explicit cell starts after the merge region).
       const targetEnd = aboveRange.end;
+      let span = Math.max(cell.colSpan, targetEnd - col);
+      let consumedSpan = cell.colSpan;
       while (idx + 1 < specs.length) {
         const next = specs[idx + 1];
         if (next.cell.vMerge !== 'continue') break;
-        if (col + span >= targetEnd) break;
-        span += next.cell.colSpan;
+        if (rawPositions[idx + 1] >= targetEnd) break;
+        consumedSpan += next.cell.colSpan;
+        span = Math.max(span, consumedSpan, targetEnd - col);
         idx += 1;
+      }
+      if (diagnostics && consumedSpan < targetEnd - col) {
+        pushDiagnostic(
+          diagnostics,
+          'RAGGED_ROW',
+          `合并续行仅覆盖 ${consumedSpan} 列，已按上方跨列补齐到 ${targetEnd - col} 列`,
+        );
       }
       cell.colSpan = span;
       cell.vMerge = 'continue';
@@ -445,11 +494,19 @@ function repairRowWidth(
     line,
   );
   if (cells.length < columns) {
+    // A short row containing merge markers (^ / <) will be normalized by the
+    // merged-grid layout (a `^` can cover multiple missing logical columns);
+    // padding it early would add phantom cells after the merge expansion.
+    if (cells.some((cell) => cell.trim() === '^' || cell.trim() === '<')) return cells;
     return [...cells, ...Array.from({ length: columns - cells.length }, () => '')];
   }
   if (label === '分隔行') {
     // Separator cells carry no content: truncate extras instead of joining them.
     return cells.slice(0, columns);
+  }
+  if (columns <= 1) {
+    pushDiagnostic(diagnostics, 'UNESCAPED_PIPE', '表体行多出的单元格（可能有未转义 |）已合并到最后一列', line);
+    return [cells.join(' / ')];
   }
   // 多出来的格（常见于单元格里写了未转义 `|`）：并入最后一列，文字不丢，
   // 也不把裸 `|` 重新带回正文。
@@ -489,7 +546,7 @@ function previousNonBlankLine(lines: string[], start: number): string {
 }
 
 function isListItemLine(line: string): boolean {
-  return /^\s{0,3}(?:[-*+]|\d{1,3}[.)])[ \t]+\S/.test(String(line ?? ''));
+  return listItemContentIndent(line) !== null;
 }
 
 function nextSignificantIndex(lines: string[], from: number): number | null {
@@ -501,9 +558,14 @@ function nextSignificantIndex(lines: string[], from: number): number | null {
   return null;
 }
 
-function isDelimiterLineAt(lines: string[], index: number, listContext = false): boolean {
+function isDelimiterLineAt(
+  lines: string[],
+  index: number,
+  listContext = false,
+  listContentIndent: number | null = null,
+): boolean {
   const raw = lines[index];
-  if (raw === undefined || isIndentedCodeLine(raw)) return false;
+  if (raw === undefined || isIndentedCodeForTable(raw, listContentIndent)) return false;
   const container = normalizeTableContainer(raw, { listContext });
   const cells = splitTableRow(container.content);
   return Boolean(cells && isDelimiterRowCells(cells));
@@ -527,6 +589,7 @@ function consumeTableBody(
   opts: {
     usesOuterPipes: boolean;
     listContext: boolean;
+    listContentIndent: number | null;
     initialRows: string[][];
     initialLastConsumed: number;
   },
@@ -549,14 +612,15 @@ function consumeTableBody(
       }
       if (j >= lines.length) break;
       const nextRaw = lines[j];
-      if (isIndentedCodeLine(nextRaw)) break;
-      const nextContent = normalizeTableContainer(nextRaw, { listContext: opts.listContext }).content.trim();
+      if (isIndentedCodeForTable(nextRaw, opts.listContentIndent)) break;
+      const nextContext = opts.listContext || opts.listContentIndent !== null;
+      const nextContent = normalizeTableContainer(nextRaw, { listContext: nextContext }).content.trim();
       if (!nextContent.startsWith('|') || isFenceLine(nextContent)) break;
       // A blank line between two tables: if the next line is a header followed
       // by a separator row, it is a new table — do not swallow it as a row.
       const afterNextRaw = lines[j + 1];
-      const afterNext = afterNextRaw !== undefined && !isIndentedCodeLine(afterNextRaw)
-        ? normalizeTableContainer(afterNextRaw, { listContext: opts.listContext }).content.trim()
+      const afterNext = afterNextRaw !== undefined && !isIndentedCodeForTable(afterNextRaw, opts.listContentIndent)
+        ? normalizeTableContainer(afterNextRaw, { listContext: nextContext }).content.trim()
         : '';
       const nextCells = splitTableRow(nextContent);
       const afterCells = afterNext ? splitTableRow(afterNext) : null;
@@ -572,8 +636,10 @@ function consumeTableBody(
       i = j;
       continue;
     }
-    if (isFenceLine(trimmedRaw) || isIndentedCodeLine(raw)) break;
-    const containerLine = normalizeTableContainer(raw, { listContext: opts.listContext });
+    if (isFenceLine(trimmedRaw) || isIndentedCodeForTable(raw, opts.listContentIndent)) break;
+    const containerLine = normalizeTableContainer(raw, {
+      listContext: opts.listContext || opts.listContentIndent !== null,
+    });
     const content = containerLine.content.trim();
     if (!content || HEADING_LINE.test(content)) break;
     if (/^表\s*[：:]/.test(content.replace(/^[*_#\s]+/, ''))) break;
@@ -581,8 +647,16 @@ function consumeTableBody(
     // Table started with outer pipes: keep requiring leading pipe so a prose
     // sentence containing `a | b` right after the table is not swallowed.
     if (opts.usesOuterPipes && !content.startsWith('|')) break;
-    // No-outer-pipe tables must not swallow a following prose sentence with a pipe.
-    if (!opts.usesOuterPipes && /[。！？；]/.test(content)) break;
+    // Adjacent tables without a blank line: current line + next line being a
+    // fresh header + separator means a new table starts here.
+    const nextRawLine = lines[i + 1];
+    if (nextRawLine !== undefined && !isIndentedCodeForTable(nextRawLine, opts.listContentIndent)) {
+      const nextContainer = normalizeTableContainer(nextRawLine, {
+        listContext: opts.listContext || opts.listContentIndent !== null,
+      });
+      const nextCells = splitTableRow(nextContainer.content);
+      if (nextCells && isDelimiterRowCells(nextCells)) break;
+    }
     const rawCells = splitTableRow(containerLine.content);
     if (!rawCells) break;
     if (isDelimiterRowCells(rawCells)) break;
@@ -609,13 +683,18 @@ function consumeTableBody(
 export function parseTableBlock(lines: string[], start: number): TableBlock | null {
   const rawLine = lines[start];
   if (rawLine === undefined) return null;
-  if (isIndentedCodeLine(rawLine)) return null;
   const preContainer = normalizeTableContainer(rawLine);
-  if (preContainer.indent >= 4) return null;
   const prevLine = previousNonBlankLine(lines, start);
-  const headerListContext = preContainer.indent > 0
-    && preContainer.indent <= 3
-    && isListItemLine(prevLine);
+  const prevListContentIndent = listItemContentIndent(prevLine);
+  if (isIndentedCodeForTable(rawLine, prevListContentIndent)) return null;
+  const headerListContext = preContainer.listIndented
+    || (prevListContentIndent !== null
+      && preContainer.indent > 0
+      && preContainer.indent >= prevListContentIndent
+      && preContainer.indent < prevListContentIndent + 4)
+    || (preContainer.indent > 0 && preContainer.indent <= 3 && isListItemLine(prevLine));
+  const headerListContentIndent = listItemContentIndent(rawLine)
+    ?? (headerListContext ? (prevListContentIndent ?? preContainer.indent) : null);
   const container = normalizeTableContainer(rawLine, { listContext: headerListContext });
   const headerContent = container.content.trim();
   if (!headerContent || isStructuralText(headerContent) || isFenceLine(headerContent)) return null;
@@ -633,7 +712,12 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
   // single-line compressed parser).
   const nextSigIndex = nextSignificantIndex(lines, start + 1);
   const nextIsSeparator = nextSigIndex !== null
-    && isDelimiterLineAt(lines, nextSigIndex, headerListContext || container.listIndented);
+    && isDelimiterLineAt(
+      lines,
+      nextSigIndex,
+      headerListContext || container.listIndented,
+      headerListContentIndent,
+    );
 
   // ── 单行压缩表：`| 项 | 要求 |---|---|`（后面还可以跟多行表体）──────────
   if (!nextIsSeparator && headerContent.startsWith('|')) {
@@ -667,11 +751,12 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
       const body = consumeTableBody(lines, start + 1, columns, diagnostics, {
         usesOuterPipes: true,
         listContext: headerListContext || container.listIndented,
+        listContentIndent: headerListContentIndent,
         initialRows,
         initialLastConsumed: start,
       });
       const align = inferAlign(header, body.rows, explicit);
-      const merged = mergeCells(header, body.rows);
+      const merged = mergeCells(header, body.rows, diagnostics);
       return {
         header,
         align,
@@ -702,7 +787,7 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
     break;
   }
   if (separatorIndex >= lines.length) return null;
-  if (isIndentedCodeLine(lines[separatorIndex])) return null;
+  if (isIndentedCodeForTable(lines[separatorIndex], headerListContentIndent)) return null;
   const sepContainer = normalizeTableContainer(lines[separatorIndex], {
     listContext: headerListContext || container.listIndented,
   });
@@ -738,11 +823,12 @@ export function parseTableBlock(lines: string[], start: number): TableBlock | nu
   const body = consumeTableBody(lines, separatorIndex + 1, columns, diagnostics, {
     usesOuterPipes,
     listContext: headerListContext || container.listIndented,
+    listContentIndent: headerListContentIndent,
     initialRows: [],
     initialLastConsumed: separatorIndex,
   });
   const align = inferAlign(header, body.rows, explicit);
-  const merged = mergeCells(header, body.rows);
+  const merged = mergeCells(header, body.rows, diagnostics);
   if (columns === 1) pushDiagnostic(diagnostics, 'SINGLE_COLUMN', '这是单列表格', start + 1);
   return {
     header,
@@ -802,6 +888,7 @@ export function scanMarkdownTables(markdown: string): MarkdownTableScan {
   const consumed = new Set<number>();
   const fenced = new Set<number>();
   let fence: string | null = null;
+  let activeListIndent: number | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const fenceMatch = /^\s{0,3}(```+|~~~+)/.exec(line);
@@ -817,8 +904,17 @@ export function scanMarkdownTables(markdown: string): MarkdownTableScan {
         continue;
       }
     }
-    if (fence) fenced.add(i);
-    else if (isIndentedCodeLine(line) || normalizeTableContainer(line).indent >= 4) fenced.add(i);
+    if (fence) {
+      fenced.add(i);
+      continue;
+    }
+    const container = normalizeTableContainer(line);
+    const currentListIndent = listItemContentIndent(line);
+    if (currentListIndent !== null) activeListIndent = currentListIndent;
+    else if (String(line ?? '').trim() && activeListIndent !== null && container.indent < activeListIndent) {
+      activeListIndent = null;
+    }
+    if (isIndentedCodeForTable(line, activeListIndent)) fenced.add(i);
   }
 
   const usedCaptions = new Set<number>();

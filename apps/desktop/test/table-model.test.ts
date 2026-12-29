@@ -359,8 +359,14 @@ describe('PR #246 review fixes: parser edge cases', () => {
     expect(splitTableSegments(md).map((segment) => segment.kind)).toEqual(['markdown']);
   });
 
-  it('no-outer-pipe table does not swallow a following prose line containing a pipe', () => {
-    const table = tableOf('a | b\n--- | ---\n1 | 2\n这是正文 a | b 解释。');
+  it('no-outer-pipe table keeps body rows containing Chinese sentence punctuation', () => {
+    const table = tableOf('名称 | 说明\n--- | ---\n设备 | 第一句。\n数量 | 2');
+    expect(table.rows).toEqual([['设备', '第一句。'], ['数量', '2']]);
+    expect(table.next).toBe(4);
+  });
+
+  it('no-outer-pipe table does not swallow prose after a blank line containing a pipe', () => {
+    const table = tableOf('a | b\n--- | ---\n1 | 2\n\n这是正文 a | b 解释。');
     expect(table.rows).toEqual([['1', '2']]);
     expect(table.next).toBe(3);
   });
@@ -408,4 +414,76 @@ describe('PR #246 review fixes: parser edge cases', () => {
     expect(out).toContain('<!-- block:keep-me -->');
     expect(out).toContain('| 交换机 | 2 |');
   });
+
+describe('PR #246 review round 2 fixes', () => {
+  it('BLOCK-7: 4-space list-contained GFM tables are parsed (not rejected as indented code)', () => {
+    for (const prefix of ['- 清单', '1. 清单']) {
+      const md = [prefix, '    | 设备 | 数量 |', '    | --- | --- |', '    | 交换机 | 2 |'].join('\n');
+      const scan = scanMarkdownTables(md);
+      expect(scan.tables, prefix).toHaveLength(1);
+      expect(scan.degraded).toEqual([]);
+      expect(scan.tables[0].table.header).toEqual(['设备', '数量']);
+      expect(scan.tables[0].table.rows).toEqual([['交换机', '2']]);
+      expect(scan.tables[0].diagnostics.map((d) => d.code)).toContain('LIST_TABLE');
+      const blocks = parseManuscript([{ title: 't', markdown: md }]);
+      expect(blocks.filter((b) => b.kind === 'table')).toHaveLength(1);
+      expect(blocks.filter((b) => b.kind === 'paragraph' && b.text.includes('|'))).toEqual([]);
+      expect(splitTableSegments(md).some((segment) => segment.kind === 'table')).toBe(true);
+    }
+  });
+
+  it('BLOCK-7 negative: standalone 4-space indented code is still not a table', () => {
+    const md = ['    | a | b |', '    | --- | --- |', '    | 1 | 2 |'].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toEqual([]);
+    expect(scan.degraded).toEqual([]);
+    expect(splitTableSegments(md).map((segment) => segment.kind)).toEqual(['markdown']);
+  });
+
+  it('BLOCK-8: irregular 2D continuation expands to cover the restart colSpan with no phantom column', () => {
+    const md = [
+      '| A | < | 1 |',
+      '| --- | --- | --- |',
+      '| ^ | 2 |',
+      '| 3 | 4 | 5 |',
+    ].join('\n');
+    const table = tableOf(md);
+    const grid = mergeCells(table.header, table.rows, table.diagnostics);
+    expect(grid.columns).toBe(3);
+    expect(grid.rows[1].map((cell) => ({ text: cell.text, colSpan: cell.colSpan, vMerge: cell.vMerge }))).toEqual([
+      { text: '', colSpan: 2, vMerge: 'continue' },
+      { text: '2', colSpan: 1, vMerge: 'none' },
+    ]);
+    expect(grid.rows[1].reduce((sum, cell) => sum + cell.colSpan, 0)).toBe(3);
+    expect(grid.rows[0][0]).toMatchObject({ text: 'A', colSpan: 2, vMerge: 'restart', rowSpan: 2 });
+    expect(table.diagnostics.some((d) => d.code === 'RAGGED_ROW' && d.message.includes('合并续行'))).toBe(true);
+    expect(table.merges).toEqual([{ row: 0, col: 0, rowSpan: 2, colSpan: 2 }]);
+  });
+
+  it('non-blocking: single-column body row with extra cells folds into one cell', () => {
+    const table = tableOf('| 序号 |\n| --- |\n| 1 | 备注 |');
+    expect(table.header).toEqual(['序号']);
+    expect(table.rows).toEqual([['1 / 备注']]);
+    expect(table.merges).toEqual([]);
+    expect(table.diagnostics.map((d) => d.code)).toContain('UNESCAPED_PIPE');
+  });
+
+  it('non-blocking: adjacent tables without a blank line are not merged into one table', () => {
+    const md = [
+      '| a | b |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '| c | d |',
+      '| --- | --- |',
+      '| 3 | 4 |',
+    ].join('\n');
+    const scan = scanMarkdownTables(md);
+    expect(scan.tables).toHaveLength(2);
+    expect(scan.tables[0].table.rows).toEqual([['1', '2']]);
+    expect(scan.tables[1].table.rows).toEqual([['3', '4']]);
+    expect(scan.degraded).toEqual([]);
+    const blocks = parseManuscript([{ title: 't', markdown: md }]);
+    expect(blocks.filter((b) => b.kind === 'table')).toHaveLength(2);
+  });
+});
 });

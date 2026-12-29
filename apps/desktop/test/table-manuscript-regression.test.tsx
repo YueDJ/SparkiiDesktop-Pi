@@ -106,7 +106,7 @@ function textOfTags(xml: string): string {
 
 async function compile(markdown: string) {
   const r = await compileDocx([{ title: '技术方案', markdown }], [], '测试投标文件');
-  expect(r.ok).toBe(true);
+  expect(r.ok, r.error ?? r.code).toBe(true);
   return { r, xml: zipText(r.docx!, 'word/document.xml') };
 }
 
@@ -186,9 +186,12 @@ describe('预览（Wysiwyg）：共享 Table IR 渲染真表格', () => {
       FIXTURE_F,
       FIXTURE_MERGE,
       '表：二维合并\n| A | < | 1 |\n| --- | --- | --- |\n| ^ | ^ | 2 |\n| 3 | 4 | 5 |',
+      '表：二维合并不规则续行\n| A | < | 1 |\n| --- | --- | --- |\n| ^ | 2 |\n| 3 | 4 | 5 |',
       '表：压缩后接表体\n| a | b |---|---|\n| 1 | 2 |\n| 3 | 4 |',
       '中间正文。\n\n| 坏表 | 行 |\n| 无分隔行 | 行 |\n\n后记。',
       '表：对齐\n| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| A<br>B | C | D |',
+      '- 清单\n    | 设备 | 数量 |\n    | --- | --- |\n    | 交换机 | 2 |',
+      '名称 | 说明\n--- | ---\n设备 | 第一句。\n数量 | 2',
     ];
     const signature = (root: Element) => ({
       tables: root.querySelectorAll('table').length,
@@ -419,11 +422,24 @@ describe('PR #246 review fixes: preview/export edge cases', () => {
 describe('真实样本回归（fixtures 只读副本）', () => {
   const fixture = (name: string) => readFileSync(join(__dirname, 'fixtures/table-regression', name), 'utf8');
 
-  it('vivid-glow 02 quoted table: parses as table, exports real table, no raw pipes', async () => {
+  it('vivid-glow 02 quoted table: preview/parse/export table counts agree, no raw pipes', async () => {
     const text = fixture('real-vivid-02.md');
     const blocks = parseManuscript([{ title: '企业资质证明', markdown: text }]);
-    expect(blocks.filter((b) => b.kind === 'table')).toHaveLength(1);
-    const { xml } = await compile(text);
+    const parseTables = blocks.filter((b) => b.kind === 'table');
+    expect(parseTables).toHaveLength(1);
+    const preview = renderPreview(text);
+    const previewTables = preview.querySelectorAll('.bw-block-view table');
+    expect(previewTables).toHaveLength(parseTables.length);
+    expect(previewTables[0].querySelectorAll('tbody tr').length).toBeGreaterThanOrEqual(9);
+    expect(preview.textContent).not.toContain('> |');
+    cleanup();
+    const publicMd = render(<Markdown text={text} />).container;
+    expect(publicMd.querySelectorAll('table')).toHaveLength(parseTables.length);
+    cleanup();
+    const compileText = text.replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '');
+    const { xml } = await compile(compileText);
+    const bodyTables = tables(xml).filter((t) => !t.includes('此处填写'));
+    expect(bodyTables).toHaveLength(parseTables.length);
     const table = tableWith(xml, '应提交材料');
     expect(table).toContain('<w:tbl>');
     expect(tableRowCount(table)).toBeGreaterThanOrEqual(10);
@@ -434,16 +450,26 @@ describe('真实样本回归（fixtures 只读副本）', () => {
     expect(findings.map((f) => f.code)).not.toContain('NO_SOURCE');
   });
 
-  it('vivid-glow 05 quoted section: exports rows instead of dropping the table', async () => {
+  it('vivid-glow 05 quoted section: preview/parse/export agree and rows are complete', async () => {
     const text = fixture('real-vivid-05-quote.md');
+    const parseCount = parseManuscript([{ title: '项目报价', markdown: text }]).filter((b) => b.kind === 'table').length;
+    expect(parseCount).toBe(1);
+    const preview = renderPreview(text);
+    expect(preview.querySelectorAll('.bw-block-view table')).toHaveLength(parseCount);
+    expect(preview.querySelectorAll('.bw-block-view tbody tr')).toHaveLength(4);
+    cleanup();
+    const publicMd = render(<Markdown text={text} />).container;
+    expect(publicMd.querySelectorAll('table')).toHaveLength(parseCount);
+    cleanup();
     const { xml } = await compile(text);
+    expect(tables(xml).filter((t) => !t.includes('此处填写'))).toHaveLength(parseCount);
     const table = tableWith(xml, '软件与信息系统');
     expect(table).toContain('<w:tbl>');
     expect(tableRowCount(table)).toBe(5);
     expect(textOfTags(xml)).not.toContain('> |');
   });
 
-  it('silver-pebble 05: tight caption+table table has no NO_SOURCE/caption/malformed noise', () => {
+  it('silver-pebble 05: tight caption+table has no table noise and preview/parse/export table counts agree', async () => {
     const text = fixture('real-silver-05.md');
     const chapter = { title: '设备选型与技术方案', markdown: text };
     const findings = manuscriptHealthFindings([chapter]);
@@ -454,6 +480,20 @@ describe('真实样本回归（fixtures 只读副本）', () => {
     expect(codes).not.toContain('TABLE_RAW_PIPE');
     expect(codes).not.toContain('TABLE_DEGRADED');
     expect(noSourceFindings(chapter)).toEqual([]);
+    const parseTables = parseManuscript([chapter]).filter((b) => b.kind === 'table');
+    expect(parseTables.length).toBeGreaterThanOrEqual(5);
+    const preview = renderPreview(text);
+    expect(preview.querySelectorAll('.bw-block-view table')).toHaveLength(parseTables.length);
+    expect(preview.textContent).not.toContain('| --- |');
+    cleanup();
+    const publicMd = render(<Markdown text={text} />).container;
+    expect(publicMd.querySelectorAll('table')).toHaveLength(parseTables.length);
+    cleanup();
+    const compileText = text.replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '');
+    const { xml } = await compile(compileText);
+    const bodyTables = tables(xml).filter((t) => !t.includes('此处填写'));
+    expect(bodyTables).toHaveLength(parseTables.length);
+    for (const table of bodyTables) expect(tableRowCount(table)).toBeGreaterThanOrEqual(2);
     // Legacy first-line block classification would flag the caption+table paragraphs.
     const legacyProse = text
       .split(/\n\s*\n/)
@@ -462,21 +502,34 @@ describe('真实样本回归（fixtures 只读副本）', () => {
     expect(legacyProse.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('nimble-maple docx table: <br> becomes real cell line breaks, no literal <br>', async () => {
+  it('nimble-maple docx table: preview/parse/export agree; <br> becomes real breaks', async () => {
     const text = fixture('real-nimble-docx-table.md');
     const blocks = parseManuscript([{ title: '竞价须知', markdown: text }]);
-    const table = blocks.find((b) => b.kind === 'table');
-    expect(table?.kind).toBe('table');
-    if (table?.kind === 'table') {
+    const parseTables = blocks.filter((b) => b.kind === 'table');
+    expect(parseTables).toHaveLength(1);
+    const table = parseTables[0];
+    if (table.kind === 'table') {
       const cells = [table.header, ...table.rows].flat();
       expect(cells.some((cell) => cell.includes('\n'))).toBe(true);
       expect(cells.some((cell) => /<br/i.test(cell))).toBe(false);
     }
+    const preview = renderPreview(text);
+    const previewTables = preview.querySelectorAll('.bw-block-view table');
+    expect(previewTables).toHaveLength(parseTables.length);
+    expect(previewTables[0].querySelectorAll('tbody tr').length).toBeGreaterThanOrEqual(10);
+    expect(preview.textContent).not.toContain('<br>');
+    expect(preview.querySelectorAll('.bw-block-view td br').length).toBeGreaterThan(0);
+    cleanup();
+    const publicMd = render(<Markdown text={text} />).container;
+    expect(publicMd.querySelectorAll('table')).toHaveLength(parseTables.length);
+    cleanup();
     const { xml } = await compile(text);
+    expect(tables(xml).filter((t) => !t.includes('此处填写'))).toHaveLength(parseTables.length);
     const xmlTable = tableWith(xml, '最大报价次数');
     expect(xmlTable).toContain('<w:tbl>');
     expect(xmlTable).toContain('<w:br/>');
     expect(xmlTable).not.toContain('&lt;br');
+    expect(tableRowCount(xmlTable)).toBeGreaterThanOrEqual(10);
     const findings = manuscriptHealthFindings([{ title: '竞价须知', markdown: text }]);
     expect(findings.map((f) => f.code)).not.toContain('TABLE_MALFORMED');
   });
@@ -506,4 +559,82 @@ describe('真实样本回归（fixtures 只读副本）', () => {
       .filter((block) => (block.match(/\d[\d,]*(?:\.\d+)?\s*(?:台|套|个|只|路|对|万元|%)/g) ?? []).length >= 2);
     expect(legacy).toHaveLength(43);
   });
+
+describe('PR #246 review round 2 fixes: preview/export/health parity', () => {
+  const LIST4 = '- 清单\n    | 设备 | 数量 |\n    | --- | --- |\n    | 交换机 | 2 |';
+  const LIST4_ORDERED = '1. 清单\n    | 设备 | 数量 |\n    | --- | --- |\n    | 交换机 | 2 |';
+  const IRREGULAR_2D = '表：二维合并不规则续行\n| 合并表头 | < | 1 |\n| --- | --- | --- |\n| ^ | 2 |\n| 3 | 4 | 5 |';
+  const NO_OUTER_PUNCT = '名称 | 说明\n--- | ---\n设备 | 第一句。\n数量 | 2';
+
+  it('BLOCK-7: 4-space ordered/bullet list tables render as tables and export as w:tbl (no raw pipes)', async () => {
+    for (const md of [LIST4, LIST4_ORDERED]) {
+      const container = renderPreview(md);
+      const previewTables = container.querySelectorAll('.bw-block-view table');
+      expect(previewTables).toHaveLength(1);
+      expect(previewTables[0].querySelectorAll('tbody tr')).toHaveLength(1);
+      expect(container.textContent).toContain('交换机');
+      expect(container.textContent).not.toContain('| 设备 | 数量 |');
+      const blocks = parseManuscript([{ title: '技术方案', markdown: md }]);
+      expect(blocks.filter((b) => b.kind === 'table')).toHaveLength(1);
+      expect(blocks.filter((b) => b.kind === 'paragraph' && b.text.includes('|'))).toEqual([]);
+      expect(manuscriptHealthFindings([{ title: '技术方案', markdown: md }]).map((f) => f.code)).not.toContain('TABLE_RAW_PIPE');
+      const { xml } = await compile(md);
+      const tableXml = tableWith(xml, '设备');
+      expect(tableXml).toContain('<w:tbl>');
+      expect(tableRowCount(tableXml)).toBe(2);
+      const textNodes = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]);
+      expect(textNodes.some((node) => /^\s*\|/.test(node))).toBe(false);
+      cleanup();
+    }
+  });
+
+  it('BLOCK-8: irregular 2D continuation previews without overlap and docx continue has gridSpan=2', async () => {
+    const container = renderPreview(IRREGULAR_2D);
+    const table = container.querySelector('.bw-block-view table')!;
+    expect(table).toBeTruthy();
+    const header = table.querySelector('th[colspan="2"]') as HTMLTableCellElement;
+    expect(header?.getAttribute('rowspan')).toBe('2');
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    const firstBodyCells = [...table.querySelectorAll('tbody tr')[0].querySelectorAll('th,td')];
+    expect(firstBodyCells.map((cell) => (cell.textContent ?? '').trim())).toEqual(['2']);
+    expect(table.textContent).not.toMatch(/[<>^]/);
+    const { xml } = await compile(IRREGULAR_2D);
+    const tableXml = tableWith(xml, '合并表头');
+    expect(tableXml).toContain('<w:gridSpan w:val="2"/>');
+    expect(tableXml).toContain('<w:vMerge w:val="restart"/>');
+    const continueCells = [...tableXml.matchAll(/<w:tc>[\s\S]*?<w:vMerge w:val="continue"[\s\S]*?<\/w:tc>/g)].map((m) => m[0]);
+    expect(continueCells.length).toBeGreaterThan(0);
+    for (const cell of continueCells) expect(cell).toContain('<w:gridSpan w:val="2"/>');
+    expect(tableRowCount(tableXml)).toBe(3);
+  });
+
+  it('BLOCK-9: no-outer-pipe table body with Chinese punctuation stays one complete table', async () => {
+    const container = renderPreview(NO_OUTER_PUNCT);
+    const table = container.querySelector('.bw-block-view table')!;
+    expect(table).toBeTruthy();
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(table.textContent).toContain('第一句。');
+    expect(container.querySelector('.bw-table-degraded')).toBeNull();
+    expect(container.textContent).not.toContain('|');
+    expect(parseManuscript([{ title: 't', markdown: NO_OUTER_PUNCT }]).filter((b) => b.kind === 'table')).toHaveLength(1);
+    const { xml } = await compile(NO_OUTER_PUNCT);
+    const tableXml = tableWith(xml, '第一句。');
+    expect(tableXml).toContain('<w:tbl>');
+    expect(tableRowCount(tableXml)).toBe(3);
+    const textNodes = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]);
+    expect(textNodes.some((node) => /^\s*\|/.test(node))).toBe(false);
+  });
+
+  it('non-blocking: single-column extra cell and adjacent tables behave consistently', async () => {
+    const single = await compile('| 序号 |\n| --- |\n| 1 | 备注 |');
+    const singleTable = tableWith(single.xml, '序号');
+    expect(singleTable).toContain('1 / 备注');
+    expect((singleTable.match(/<w:gridCol/g) ?? []).length).toBe(1);
+    const adjacentMd = '| a | b |\n| --- | --- |\n| 1 | 2 |\n| c | d |\n| --- | --- |\n| 3 | 4 |';
+    const adjacent = await compile(adjacentMd);
+    const bodyTables = tables(adjacent.xml).filter((table) => !table.includes('此处填写'));
+    expect(bodyTables).toHaveLength(2);
+    expect(tableWith(adjacent.xml, '3')).toContain('<w:tbl>');
+  });
+});
 });
