@@ -335,7 +335,7 @@ describe('Settings knowledge pane platform management', () => {
     },
   );
 
-  it('falls back to the default pane when initialPane targets knowledge while managed', async () => {
+  it('lands on account with a readable explanation when initialPane targets knowledge while managed', async () => {
     const getSettings = vi.fn().mockResolvedValue({
       activeProviderId: 'deepseek',
       legacy: { supersededAt: '2026-12-12T08:00:00.000Z' },
@@ -348,7 +348,10 @@ describe('Settings knowledge pane platform management', () => {
       initialPane="knowledge"
     />);
     await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
-    expect(await screen.findByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '账号与平台' })).toBeTruthy();
+    const notice = screen.getByTestId('managed-knowledge-notice');
+    expect(notice.textContent).toContain('平台管理员');
+    expect(notice.textContent).toContain('知识与数据');
     expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
     expect(screen.queryByTestId('sparkiionto-base-url-input')).toBeNull();
     const text = document.body.textContent ?? '';
@@ -357,18 +360,19 @@ describe('Settings knowledge pane platform management', () => {
     expect(text).not.toContain('legacy');
   });
 
-  it('falls back to the default pane when paneRequest targets knowledge while managed', async () => {
-    const api = makeApi({ platformStatus: vi.fn().mockResolvedValue(status('live')) });
+  it('lands on account with an explanation when paneRequest targets knowledge while managed (including expired login)', async () => {
+    const api = makeApi({ platformStatus: vi.fn().mockResolvedValue(status('expired')) });
     const { rerender } = render(<SettingsView api={api} />);
     await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
     rerender(<SettingsView api={api} paneRequest={{ pane: 'knowledge', nonce: 1 }} />);
-    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '账号与平台' })).toBeTruthy();
+    expect(screen.getByTestId('managed-knowledge-notice').textContent).toContain('平台管理员');
     expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
     expect(screen.queryByTestId('legacy-connection-superseded')).toBeNull();
     expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
   });
 
-  it('falls back when an open knowledge pane becomes managed at runtime', async () => {
+  it('moves an open knowledge pane to account with an explanation when it becomes managed at runtime', async () => {
     let listener: ((payload: unknown) => void) | undefined;
     const api = makeApi({
       platformStatus: vi.fn().mockResolvedValue({ ...status('loggedOut'), managed: false }),
@@ -382,7 +386,8 @@ describe('Settings knowledge pane platform management', () => {
     expect(screen.getByRole('button', { name: '知识与数据' })).toBeTruthy();
     act(() => listener?.(status('live')));
     await waitFor(() => expect(screen.queryByRole('button', { name: '知识与数据' })).toBeNull());
-    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '账号与平台' })).toBeTruthy();
+    expect(screen.getByTestId('managed-knowledge-notice').textContent).toContain('平台管理员');
     expect(screen.queryByTestId('rag-base-url-input')).toBeNull();
     expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
   });

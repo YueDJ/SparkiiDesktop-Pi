@@ -54,34 +54,39 @@ describe('ApprovalInbox', () => {
     expect(result.current.claimed.has('p1')).toBe(false);
   });
 
-  it('decide optimistically removes and notifies on success', async () => {
+  it('keeps the proposal while deciding, removes it only after success, and notifies', async () => {
     const onDecided = vi.fn();
+    let finish: (() => void) | undefined;
     const api = makeApi({
       listPendingApprovals: async () => [proposal()],
-      decideApproval: async () => ({}),
+      decideApproval: () => new Promise<void>((resolve) => { finish = resolve; }),
     });
     const { result } = renderHook(() => useApprovalInbox(), { wrapper: wrapper(api) });
     await waitFor(() => expect(result.current.proposals.size).toBe(1));
     const off = result.current.onDecided(onDecided);
-    let res: Awaited<ReturnType<typeof result.current.decide>> | undefined;
-    await act(async () => { res = await result.current.decide('p1', true); });
-    expect(res).toEqual({ ok: true, status: 'approved' });
+    let pending: Promise<unknown> | undefined;
+    act(() => { pending = result.current.decide('p1', true); });
+    // 提交中不先删卡片：失败时就不需要“闪回来”。
+    expect(result.current.proposals.has('p1')).toBe(true);
+    await act(async () => { finish?.(); await pending; });
     expect(result.current.proposals.has('p1')).toBe(false);
     expect(onDecided).toHaveBeenCalled();
     off();
   });
 
-  it('decide refetches to roll back on failure', async () => {
+  it('keeps the proposal in place on failure and returns the error without a flash', async () => {
+    const listPendingApprovals = vi.fn(async () => [proposal()]);
     const api = makeApi({
-      listPendingApprovals: async () => [proposal()],
+      listPendingApprovals,
       decideApproval: async () => { throw new Error('NOT_PENDING'); },
     });
     const { result } = renderHook(() => useApprovalInbox(), { wrapper: wrapper(api) });
     await waitFor(() => expect(result.current.proposals.size).toBe(1));
     let res: Awaited<ReturnType<typeof result.current.decide>> | undefined;
     await act(async () => { res = await result.current.decide('p1', true); });
-    expect(res?.ok).toBe(false);
-    await waitFor(() => expect(result.current.proposals.has('p1')).toBe(true));
+    expect(res).toEqual({ ok: false, status: 'failed', error: { code: 'Error', message: 'NOT_PENDING' } });
+    expect(result.current.proposals.has('p1')).toBe(true);
+    expect(listPendingApprovals).toHaveBeenCalledTimes(1);
   });
 
   it('ApprovalCard claims on mount', async () => {
@@ -214,5 +219,80 @@ describe('ApprovalInbox', () => {
     await screen.findByTestId('approval-queue-item');
     await waitFor(() => expect(screen.getAllByTestId('approval-queue-item')).toHaveLength(1));
     expect(screen.getByText('没有待确认的事项')).toBeTruthy();
+  });
+});
+
+describe('B-10 ApprovalCard pending / failure / retry', () => {
+  const cardProposal = () => proposal({
+    capability: 'fs.write',
+    resourceKind: 'path',
+    risk: 'write',
+    memoryEligible: null,
+  });
+
+  it('disables actions, shows pending copy, prevents double submit, and reports aria-expanded', async () => {
+    let finish: (() => void) | undefined;
+    const onDecide = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<ApprovalCard proposal={cardProposal() as never} onDecide={onDecide} />);
+
+    const details = screen.getByRole('button', { name: /技术细节/ });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('approval-queue-payload')).toBeTruthy();
+
+    const reject = screen.getByRole('button', { name: '拒绝' });
+    fireEvent.click(reject);
+    fireEvent.click(reject);
+    expect(onDecide).toHaveBeenCalledTimes(1);
+    expect((reject as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/提交中/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /仅本次|允许|拒绝/ }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => { finish?.(); });
+    await waitFor(() => expect(screen.queryByText(/提交中/)).toBeNull());
+    expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the card in place, shows a readable error plus retry, and succeeds on retry', async () => {
+    const decideApproval = vi.fn()
+      .mockRejectedValueOnce(new Error('平台暂时不可用'))
+      .mockResolvedValueOnce({});
+    const api = makeApi({
+      listPendingApprovals: async () => [cardProposal()],
+      decideApproval,
+    });
+    function InboxCards() {
+      const { proposals } = useApprovalInbox();
+      return <>{[...proposals.values()].map((item) => <ApprovalCard key={item.id} proposal={item as never} claimOnMount />)}</>;
+    }
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <InboxCards />
+      </ApprovalInboxProvider>,
+    );
+    await screen.findByTestId('approval-queue-item');
+
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    const alert = await screen.findByTestId('approval-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('审批未提交');
+    expect(alert.textContent).toContain('平台暂时不可用');
+    // 卡片原位保留，没有被乐观删掉再闪回来。
+    expect(screen.getByTestId('approval-queue-item')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('approval-retry'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId('approval-queue-item')).toBeNull());
+  });
+
+  it('shows a readable error when onDecide resolves with { ok: false }', async () => {
+    const onDecide = vi.fn().mockResolvedValue({ ok: false, status: 'expired', error: { code: 'EXPIRED', message: '审批已过期' } });
+    render(<ApprovalCard proposal={cardProposal() as never} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    const alert = await screen.findByTestId('approval-error');
+    expect(alert.textContent).toContain('审批未提交');
+    expect(alert.textContent).toContain('审批已过期');
+    expect(screen.getByTestId('approval-queue-item')).toBeTruthy();
   });
 });

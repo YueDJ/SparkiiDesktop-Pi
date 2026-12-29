@@ -59,8 +59,8 @@ describe('settings — memory pane', () => {
     await waitFor(() => expect(screen.getAllByText('用户要求先给结论').length).toBeGreaterThan(0));
   });
 
-  it('损坏项目的修复草稿、空重建和覆盖修复按各自工作区隔离且需确认', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  it('损坏项目的修复草稿、空重建和覆盖修复按各自工作区隔离且走应用内确认', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const repairProjectMemory = vi.fn().mockResolvedValue({ ok: true });
     const scopes = ['/ws/a', '/ws/b'].map((workspacePath, index) => ({
       scope: `project:proj_${index}`, kind: 'project', label: `项目 ${index}`, projectId: `proj_${index}`,
@@ -76,33 +76,75 @@ describe('settings — memory pane', () => {
     };
     render(<SettingsView api={api as never} initialPane="memory" />);
     await waitFor(() => expect(screen.getAllByText('该项目的记忆内容无法读取，已暂停使用。确认后可重新整理。')).toHaveLength(2));
+
     fireEvent.click(screen.getAllByRole('button', { name: '重新整理' })[0]);
-    expect(confirm).toHaveBeenCalled();
+    const clearDialog = await screen.findByRole('dialog', { name: '重新整理项目记忆' });
+    expect(clearDialog.textContent).toContain('清空该项目的现有记忆');
+    expect(repairProjectMemory).not.toHaveBeenCalled();
+    // 取消零副作用，卡片留原处。
+    fireEvent.click(screen.getByTestId('confirm-modal-cancel'));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(repairProjectMemory).not.toHaveBeenCalled();
 
-    confirm.mockReturnValue(true);
     fireEvent.click(screen.getAllByRole('button', { name: '重新整理' })[0]);
+    await screen.findByRole('dialog', { name: '重新整理项目记忆' });
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(repairProjectMemory).toHaveBeenCalledWith('/ws/a', 'empty'));
     await screen.findByText('已重新整理');
     repairProjectMemory.mockClear();
-    confirm.mockClear();
 
     const areas = screen.getAllByLabelText('修复内容');
     fireEvent.change(areas[1], { target: { value: 'B 的修复内容' } });
-    confirm.mockReturnValue(false);
     fireEvent.click(screen.getAllByRole('button', { name: '按提供内容修复' })[1]);
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('覆盖'));
+    const overwriteDialog = await screen.findByRole('dialog', { name: '覆盖项目记忆' });
+    expect(overwriteDialog.textContent).toContain('覆盖');
+    expect(screen.getByTestId('confirm-modal-confirm').textContent).toBe('覆盖');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(repairProjectMemory).not.toHaveBeenCalled();
 
     fireEvent.change(areas[0], { target: { value: 'A 的修复草稿' } });
-    confirm.mockReturnValue(true);
     fireEvent.click(screen.getAllByRole('button', { name: '按提供内容修复' })[0]);
+    await screen.findByRole('dialog', { name: '覆盖项目记忆' });
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(repairProjectMemory).toHaveBeenCalledWith('/ws/a', 'replace', 'A 的修复草稿'));
     expect(repairProjectMemory).toHaveBeenCalledTimes(1);
     await screen.findByText('已按提供内容修复');
     expect(screen.getAllByLabelText('修复内容').map((area) => (area as HTMLTextAreaElement).value)).toEqual([
       'A 的修复草稿', 'B 的修复内容',
     ]);
+    expect(nativeConfirm).not.toHaveBeenCalled();
+  });
+
+  it('删除记忆走应用内确认，取消不调用 deleteMemory', async () => {
+    const deleteMemory = vi.fn().mockResolvedValue({ ok: true, removed: [] });
+    const nativeConfirm = vi.spyOn(window, 'confirm');
+    const api = {
+      ...makeApi(),
+      listMemories: vi.fn().mockResolvedValue({
+        scopes: [{ scope: 'user', kind: 'user', label: '用户记忆', entries: [{
+          id: 'mem_1', text: '用户要求先给结论', status: 'active', pinned: false,
+          importance: 2, createdAt: Date.now(), updatedAt: Date.now(), source: null,
+          supersededBy: null, pendingOp: null, scope: 'user',
+          usage: { lastAccessedAt: null, accessCount: 1 }, sourceDeleted: false,
+        }] }],
+        pending: [], agents: [{ id: 'general', name: '通用' }], projects: [],
+        settings: SETTINGS, ftsAvailable: true, warnings: [],
+      }),
+      deleteMemory,
+    };
+    render(<SettingsView api={api as never} initialPane="memory" />);
+    await screen.findByText('用户要求先给结论');
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const dialog = await screen.findByRole('dialog', { name: '删除记忆' });
+    expect(dialog.textContent).toContain('删除这条记忆？');
+    fireEvent.click(screen.getByTestId('confirm-modal-cancel'));
+    expect(deleteMemory).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await screen.findByRole('dialog', { name: '删除记忆' });
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'));
+    await waitFor(() => expect(deleteMemory).toHaveBeenCalledWith('mem_1', { mode: 'normal' }));
+    expect(nativeConfirm).not.toHaveBeenCalled();
   });
 
   it('面板开着时收到 pending_added 事件：当场重新拉取，新候选立刻出现在待确认区', async () => {

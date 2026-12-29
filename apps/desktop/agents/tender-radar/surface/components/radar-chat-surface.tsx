@@ -299,6 +299,8 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [provider, setProvider] = useState<string>('deepseek');
+  const platformManagedRef = useRef(false);
+  platformManagedRef.current = provider === 'sparkii-gateway';
   const [supportsImages, setSupportsImages] = useState<Record<string, boolean>>({});
   const [visionWarning, setVisionWarning] = useState<string | null>(null);
   const [modelCompatibility, setModelCompatibility] = useState<Record<string, ModelCompatibilityInfo>>({});
@@ -570,7 +572,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         // （见 packages/agent-host/src/pi-sdk-runtime.ts）。不接它，发送就彻底静默了。
         setBusy(false);
         setStopping(false);
-        setSendNotice(noticeForPromptError(typeof p?.message === 'string' ? p.message : ''));
+        setSendNotice(noticeForPromptError(typeof p?.message === 'string' ? p.message : '', { platformManaged: platformManagedRef.current }));
         setBlockedForModel(false);
         return;
       }
@@ -686,7 +688,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         // 预检拒绝（如知识库未配置）要绑在发送位置说清，而不是只丢进错误中心。
         setUnsent(true);
         setSendNotice(
-          noticeForPromptResult(res)
+          noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
           ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' },
         );
         reportError(String(res?.error ?? '发送失败'), { source: agent.name });
@@ -704,7 +706,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       return { ok: true };
     }).catch((e: any) => {
       setUnsent(true);
-      setSendNotice(noticeForPromptError(String(e?.message ?? e)));
+      setSendNotice(noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' }));
       setBlockedForModel(false);
       reportError(String(e?.message ?? e), { source: agent.name });
       setBusy(false);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { SettingsView } from '../src/shell/SettingsView.js';
 
 afterEach(cleanup);
@@ -150,8 +150,8 @@ describe('SettingsView skills pane', () => {
     expect(screen.getByText('其中的命令仍要审批。')).toBeTruthy();
   });
 
-  it('imports a chosen folder after preview confirm', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('imports a chosen folder only after the in-app confirm modal is accepted', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const api = skillsApi({
       previewUserSkill: vi.fn().mockResolvedValue({
         ok: true,
@@ -166,14 +166,17 @@ describe('SettingsView skills pane', () => {
     fireEvent.click(screen.getByText('导入文件夹'));
     await waitFor(() => expect(api.chooseSkillFolder).toHaveBeenCalled());
     await waitFor(() => expect(api.previewUserSkill).toHaveBeenCalledWith('/tmp/summarize'));
+    const dialog = await screen.findByRole('dialog', { name: '导入技能' });
+    expect(dialog.textContent).toContain('summarize');
+    expect(dialog.textContent).toContain('其中的命令仍要审批。');
+    expect(api.importUserSkill).not.toHaveBeenCalled();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(api.importUserSkill).toHaveBeenCalledWith({ sourceDir: '/tmp/summarize' }));
     expect(api.importUserSkill).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0]?.[0]).toContain('summarize');
-    expect(confirm.mock.calls[0]?.[0]).toContain('其中的命令仍要审批。');
   });
 
   it('confirms a skill pack import with pack wording', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = skillsApi({
       chooseSkillFolder: vi.fn().mockResolvedValue({ path: '/tmp/superpowers' }),
       previewUserSkill: vi.fn().mockResolvedValue({
@@ -195,14 +198,15 @@ describe('SettingsView skills pane', () => {
     fireEvent.click(screen.getByText('技能'));
     await screen.findByText(/仅用于/);
     fireEvent.click(screen.getByText('导入文件夹'));
+    const dialog = await screen.findByRole('dialog', { name: '导入技能包' });
+    expect(dialog.textContent).toContain('技能包');
+    expect(dialog.textContent).toContain('superpowers');
+    expect(dialog.textContent).toContain('2 个技能');
+    fireEvent.click(within(dialog).getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(api.importUserSkill).toHaveBeenCalledWith({ sourceDir: '/tmp/superpowers' }));
-    expect(confirm.mock.calls[0]?.[0]).toContain('技能包');
-    expect(confirm.mock.calls[0]?.[0]).toContain('superpowers');
-    expect(confirm.mock.calls[0]?.[0]).toContain('2 个技能');
   });
 
   it('does not import when preview fails on pack destNames', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = skillsApi({
       previewUserSkill: vi.fn().mockResolvedValue({
         ok: false,
@@ -217,11 +221,11 @@ describe('SettingsView skills pane', () => {
     fireEvent.click(screen.getByText('导入文件夹'));
     await waitFor(() => expect(api.previewUserSkill).toHaveBeenCalledWith('/tmp/summarize'));
     expect(api.importUserSkill).not.toHaveBeenCalled();
-    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('asks for overwrite when import returns exists', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('asks for overwrite in-app when import returns exists', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const importUserSkill = vi.fn()
       .mockResolvedValueOnce({ ok: false, reason: 'exists', name: 'summarize' })
       .mockResolvedValueOnce({ ok: true, name: 'summarize' });
@@ -231,13 +235,19 @@ describe('SettingsView skills pane', () => {
     fireEvent.click(screen.getByText('技能'));
     await screen.findByText(/仅用于/);
     fireEvent.click(screen.getByText('导入文件夹'));
+    const importDialog = await screen.findByRole('dialog', { name: '导入技能' });
+    fireEvent.click(within(importDialog).getByTestId('confirm-modal-confirm'));
+    const overwriteDialog = await screen.findByRole('dialog', { name: '覆盖同名技能' });
+    expect(overwriteDialog.textContent).toContain('已存在');
+    expect(overwriteDialog.textContent).toContain('要覆盖吗');
+    fireEvent.click(within(overwriteDialog).getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(importUserSkill).toHaveBeenCalledTimes(2));
     expect(importUserSkill).toHaveBeenNthCalledWith(1, { sourceDir: '/tmp/summarize' });
     expect(importUserSkill).toHaveBeenNthCalledWith(2, { sourceDir: '/tmp/summarize', overwrite: true });
+    expect(nativeConfirm).not.toHaveBeenCalled();
   });
 
-  it('uninstalls a destName after confirm', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('uninstalls a destName after in-app confirm', async () => {
     const uninstallUserSkill = vi.fn().mockResolvedValue({ ok: true });
     const api = skillsApi({
       listUserSkills: vi.fn().mockResolvedValue({
@@ -251,7 +261,36 @@ describe('SettingsView skills pane', () => {
     fireEvent.click(screen.getByText('技能'));
     await screen.findByText('summarize');
     fireEvent.click(screen.getByText('卸载'));
+    const dialog = await screen.findByRole('dialog', { name: '卸载技能' });
+    expect(dialog.textContent).toContain('卸载技能「summarize」？');
+    expect(uninstallUserSkill).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('confirm-modal-confirm'));
     await waitFor(() => expect(uninstallUserSkill).toHaveBeenCalledWith({ name: 'summarize' }));
+  });
+
+  it('cancels import and uninstall without side effects (cancel / Esc)', async () => {
+    const api = skillsApi({
+      listUserSkills: vi.fn().mockResolvedValue({
+        agent: { id: 'writer', name: '写作助手' },
+        skills: [{ name: 'summarize', description: 'Summarize text.', hasScripts: false, warnings: [] }],
+      }),
+    });
+    render(<SettingsView api={api} />);
+    await screen.findByText('已加载本机配置');
+    fireEvent.click(screen.getByText('技能'));
+    await screen.findByText('summarize');
+
+    fireEvent.click(screen.getByText('导入文件夹'));
+    await screen.findByRole('dialog', { name: '导入技能' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.importUserSkill).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('卸载'));
+    const dialog = await screen.findByRole('dialog', { name: '卸载技能' });
+    fireEvent.click(within(dialog).getByTestId('confirm-modal-cancel'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.uninstallUserSkill).not.toHaveBeenCalled();
   });
 
   it('opens the skills folder', async () => {

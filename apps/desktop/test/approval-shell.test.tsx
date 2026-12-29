@@ -34,7 +34,7 @@ function makeApi() {
     allocateAutoWorkspace: vi.fn().mockResolvedValue({ workspacePath: 'C:/ws' }),
     chooseWorkspace: vi.fn().mockResolvedValue({}),
     getRuntimePool: vi.fn().mockResolvedValue({ maxAgents: 4, active: 0, queued: 0, slots: [], queue: [] }),
-    decideApproval: vi.fn().mockReturnValue(new Promise(() => {})),
+    decideApproval: vi.fn().mockResolvedValue({}),
     queryAudit: vi.fn().mockResolvedValue([]),
   };
   (window as any).sparkii = api;
@@ -114,7 +114,7 @@ describe('App approval shell', () => {
     act(() => { channels['approval'](highProposal()); });
     const panel = screen.getByRole('dialog', { name: '需要你确认' });
     fireEvent.click(within(panel).getByText('允许'));
-    expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull());
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
   });
 
@@ -128,6 +128,6 @@ describe('App approval shell', () => {
     expect(screen.queryByRole('dialog', { name: '永久删除 B' })).toBeNull();
     fireEvent.click(screen.getByText('允许'));
     fireEvent.click(screen.getByText('再次确认允许'));
-    expect(screen.getByRole('dialog', { name: '永久删除 B' })).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: '永久删除 B' })).toBeTruthy();
   });
 });

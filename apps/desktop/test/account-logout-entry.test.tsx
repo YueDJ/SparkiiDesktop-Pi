@@ -61,11 +61,15 @@ describe('账号抽屉的退出登录入口', () => {
     // 必须是文字按钮（不是图标按钮）：owner 要一眼看见「退出登录」四个字。
     expect(button.textContent).toContain('退出登录');
     expect(button.querySelector('svg')).toBeNull();
-    // 比「管理知识与数据」（secondary）更弱的一档，且与主行动作同排。
+    // 退出登录用 ghost 一档，且与平台身份区的动作同排。
     expect(button.className).toContain('ui-btn--ghost');
-    const actions = within(dialog).getByRole('button', { name: '管理知识与数据' }).parentElement as HTMLElement;
-    expect(actions.contains(button)).toBe(true);
-    expect(within(actions).getByRole('button', { name: '管理知识与数据' }).className).toContain('ui-btn--secondary');
+    const actions = button.parentElement as HTMLElement;
+    expect(within(actions).getByTestId('platform-logout')).toBe(button);
+    // 托管态不提供「管理知识与数据」死入口，改成平台管理员统一管理的说明。
+    expect(within(dialog).queryByRole('button', { name: '管理知识与数据' })).toBeNull();
+    const note = within(dialog).getByTestId('platform-managed-note');
+    expect(note.textContent).toContain('平台管理员');
+    expect(note.textContent).toContain('知识与数据');
 
     // 按钮下方一行小字说明退出后的代价。
     expect(within(dialog).getByTestId('platform-logout-note').textContent).toContain('退出后知识库与招标雷达需重新登录');

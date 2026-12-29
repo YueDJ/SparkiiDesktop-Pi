@@ -103,22 +103,22 @@ export function ApprovalInboxProvider({ api, children }: { api: SparkiiApi; chil
     note?: string,
     scope?: 'once' | 'session' | 'trust-dir',
   ): Promise<ApprovalDecisionResult> => {
-    setProposals((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
-    });
     try {
       await api.decideApproval(id, approved, note, scope);
+      // 只有决定真正落盘成功才把卡片从列表移走；失败时保留原位，由卡片显示错误与重试。
+      setProposals((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
       for (const cb of decidedCbs.current) cb();
       return { ok: true, status: approved ? 'approved' : 'denied' };
     } catch (e) {
-      await refresh();
       const err = e as Error;
       return { ok: false, status: 'failed', error: { code: err.name, message: err.message } };
     }
-  }, [api, refresh]);
+  }, [api]);
 
   const value = useMemo<InboxValue>(() => ({
     proposals,

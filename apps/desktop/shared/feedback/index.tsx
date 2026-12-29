@@ -404,6 +404,7 @@ export function ConfirmModal({
   cancelLabel = '取消',
   busy = false,
   confirmDisabled = false,
+  danger = false,
   onConfirm,
   onClose,
   onCancel,
@@ -415,6 +416,8 @@ export function ConfirmModal({
   cancelLabel?: string;
   busy?: boolean;
   confirmDisabled?: boolean;
+  /** Destructive confirmation gets the danger button treatment. */
+  danger?: boolean;
   onConfirm(): void;
   onClose(): void;
   /** Optional distinct action for the visible cancel button (X/Esc/backdrop still call onClose). */
@@ -439,9 +442,27 @@ export function ConfirmModal({
     const body = document.body;
     const previousOverflow = body.style.overflow;
     body.style.overflow = 'hidden';
-    const target = dialogRef.current?.querySelector<HTMLElement>('[data-autofocus], button:not([disabled])');
+    const target = dialogRef.current?.querySelector<HTMLElement>('[data-autofocus]')
+      ?? dialogRef.current?.querySelector<HTMLElement>('button:not([disabled])');
     target?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        const focusables = Array.from(
+          dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [],
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key !== 'Escape') return;
       // IME composition Escape cancels the candidate, it must not close/drop the draft.
       if (isComposing(event) || event.keyCode === 229) return;
@@ -504,7 +525,7 @@ export function ConfirmModal({
           >{cancelLabel}</button>
           <button
             type="button"
-            className="bw-btn bw-btn-primary"
+            className={`bw-btn ${danger ? 'bw-btn-danger' : 'bw-btn-primary'}`}
             data-testid={`${testId}-confirm`}
             disabled={busy || confirmDisabled}
             onClick={onConfirm}
@@ -513,4 +534,41 @@ export function ConfirmModal({
       </div>
     </div>
   );
+}
+
+export interface ConfirmModalOptions {
+  title: string;
+  children?: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  testId?: string;
+}
+
+/** Promise-shaped in-app confirmation so async flows can keep a single modal implementation. */
+export function useConfirmModal() {
+  const [request, setRequest] = useState<(ConfirmModalOptions & { resolve(ok: boolean): void }) | null>(null);
+  const ask = useCallback((options: ConfirmModalOptions) => new Promise<boolean>((resolve) => {
+    setRequest({ ...options, resolve });
+  }), []);
+  const settle = (ok: boolean) => {
+    if (!request) return;
+    const current = request;
+    setRequest(null);
+    current.resolve(ok);
+  };
+  const modal = request ? (
+    <ConfirmModal
+      title={request.title}
+      confirmLabel={request.confirmLabel}
+      cancelLabel={request.cancelLabel}
+      danger={request.danger}
+      testId={request.testId}
+      onConfirm={() => settle(true)}
+      onClose={() => settle(false)}
+    >
+      {request.children}
+    </ConfirmModal>
+  ) : null;
+  return { ask, modal };
 }

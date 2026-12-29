@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, SettingsPageHeader, SettingsSection, useErrors } from '@sparkii/ui';
+import { useConfirmModal } from '../../shared/feedback/index.js';
 
 export type UserSkillRow = {
   name: string;
@@ -46,6 +47,7 @@ export function SettingsSkillsPane({ api }: { api?: SkillsPaneApi }) {
   const [agent, setAgent] = useState<{ id: string; name: string } | null>(null);
   const [skills, setSkills] = useState<UserSkillRow[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const confirm = useConfirmModal();
 
   const refresh = async () => {
     if (!api?.listUserSkills) {
@@ -79,15 +81,31 @@ export function SettingsSkillsPane({ api }: { api?: SkillsPaneApi }) {
         reportError(reasonMessage(preview.reason, preview.diagnostics), { source: '系统设置' });
         return;
       }
-      const scriptsHint = preview.skill.hasScripts ? '\n其中的命令仍要审批。' : '';
       const packHint = preview.skill.kind === 'pack' && preview.skill.skillCount
         ? `（${preview.skill.skillCount} 个技能）`
         : '';
       const label = preview.skill.kind === 'pack' ? '技能包' : '技能';
-      if (!window.confirm(`导入${label}「${preview.skill.name}」${packHint}？\n${preview.skill.description}${scriptsHint}`)) return;
+      const confirmed = await confirm.ask({
+        title: `导入${label}`,
+        confirmLabel: '导入',
+        children: (
+          <>
+            <p>{`导入${label}「${preview.skill.name}」${packHint}？`}</p>
+            <p>{preview.skill.description}</p>
+            {preview.skill.hasScripts ? <p>其中的命令仍要审批。</p> : null}
+          </>
+        ),
+      });
+      if (!confirmed) return;
       let result = await api.importUserSkill({ sourceDir: chosen.path });
       if (!result.ok && result.reason === 'exists') {
-        if (!window.confirm(`技能「${result.name ?? preview.skill.name}」已存在，要覆盖吗？`)) return;
+        const overwrite = await confirm.ask({
+          title: '覆盖同名技能',
+          confirmLabel: '覆盖',
+          danger: true,
+          children: <p>{`技能「${result.name ?? preview.skill.name}」已存在，要覆盖吗？`}</p>,
+        });
+        if (!overwrite) return;
         result = await api.importUserSkill({ sourceDir: chosen.path, overwrite: true });
       }
       if (!result.ok) {
@@ -102,7 +120,13 @@ export function SettingsSkillsPane({ api }: { api?: SkillsPaneApi }) {
 
   const uninstall = async (name: string) => {
     if (!api?.uninstallUserSkill) return;
-    if (!window.confirm(`卸载技能「${name}」？`)) return;
+    const confirmed = await confirm.ask({
+      title: '卸载技能',
+      confirmLabel: '卸载',
+      danger: true,
+      children: <p>{`卸载技能「${name}」？`}</p>,
+    });
+    if (!confirmed) return;
     try {
       const result = await api.uninstallUserSkill({ name });
       if (!result.ok) {
@@ -169,6 +193,7 @@ export function SettingsSkillsPane({ api }: { api?: SkillsPaneApi }) {
           ))}
         </div>
       </SettingsSection>
+      {confirm.modal}
     </>
   );
 }

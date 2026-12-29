@@ -78,6 +78,7 @@ const GATE_COPY: Record<string, { code: TenderRadarErrorCode; copy: string }> = 
   TARGET_DENIED: { code: 'FORBIDDEN', copy: '这条商机不是团队商机，或你已无权操作它，请刷新列表后重新选择。' },
   TARGET_CHANGED: { code: 'CONFLICT', copy: '这条团队商机在校验过程中被改动了，请刷新后重试。' },
   TARGET_CATALOG_UNAVAILABLE: { code: 'SERVICE_UNAVAILABLE', copy: '本机的团队商机列表读不出来，请到 设置 → 知识与数据 检查后重试。' },
+  // 托管态由平台管理员统一管理知识与数据：同码的文案在 errorCode 里按 managed 切换。
   ROLE_DENIED: { code: 'FORBIDDEN', copy: '当前账号没有操作团队商机的权限，请联系管理员或换用有权限的账号。' },
   ROLE_UNAVAILABLE: { code: 'SERVICE_UNAVAILABLE', copy: '暂时无法确认当前账号的权限，请稍后重试。' },
   ANALYSIS_UNAVAILABLE: { code: 'NOT_FOUND', copy: '这条团队商机还没有可用的团队详评。' },
@@ -112,7 +113,12 @@ interface ErrorCurrentFields {
   contactCurrent?: unknown;
   allowedNextStages?: string[];
 }
-function errorCode(error: string, status = 0, message?: string, detail: ErrorCurrentFields = {}, requestId?: string): TenderRadarError {
+const managedErrors = new WeakSet<object>();
+const MANAGED_CATALOG_UNAVAILABLE_COPY = '本机的团队商机列表读不出来，请联系平台管理员在平台侧检查后重试。';
+/** 最近一次初始化的连接器是否由平台托管（describeFailure 对无码错误的兜底）。 */
+let platformManagedRuntime = false;
+
+function errorCode(error: string, status = 0, message?: string, detail: ErrorCurrentFields = {}, requestId?: string, platformManaged = false): TenderRadarError {
   const id = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined;
   const known: Record<string, ConstructorParameters<typeof TenderRadarError>[0]> = {
     AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED', FORBIDDEN: 'FORBIDDEN', NOT_FOUND: 'NOT_FOUND', CONFLICT: 'CONFLICT',
@@ -134,7 +140,10 @@ function errorCode(error: string, status = 0, message?: string, detail: ErrorCur
   };
   const base = { status: status || undefined, ...(id ? { requestId: id } : {}), ...fields };
   const gate = GATE_COPY[error];
-  if (gate) return new TenderRadarError(gate.code, gate.copy, base);
+  if (gate) {
+    const copy = error === 'TARGET_CATALOG_UNAVAILABLE' && platformManaged ? MANAGED_CATALOG_UNAVAILABLE_COPY : gate.copy;
+    return new TenderRadarError(gate.code, copy, base);
+  }
   if (error === 'CONNECTOR_DENIED') {
     // Main preserves the original preflight/config failure text now; surface it instead of "未知错误".
     const supplied = typeof message === 'string' ? message.trim() : '';
@@ -177,7 +186,13 @@ const OFFLINE_CAUSE = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ENETUNREAC
 export class ConnectorTransport implements TenderRadarTransport {
   /** 主进程的超时时限（来自连接器配置）。只用来把“多久超时”写进文案，不参与任何判断。 */
   timeoutMs?: number;
+  /** 平台托管标记（由 RadarApi.initialize 根据连接器配置写入）。 */
+  platformManaged = false;
   constructor(private readonly api: TenderRadarPlatformApi = platformApi()) {}
+  private markManaged<T extends TenderRadarError>(error: T): T {
+    if (this.platformManaged) managedErrors.add(error);
+    return error;
+  }
   /** 超时是配置项：告诉用户“多久没回”比“网络屢断”更接近事实。 */
   setTimeoutMs(timeoutMs?: number): void {
     if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) this.timeoutMs = timeoutMs;
@@ -242,29 +257,34 @@ export class ConnectorTransport implements TenderRadarTransport {
           accountCurrent: detail.accountCurrent,
           contactCurrent: detail.contactCurrent,
           allowedNextStages: detail.allowedNextStages,
-        }, requestId);
+        }, requestId, this.platformManaged);
       }
       return { status: response.status, headers: response.headers ?? {}, data: response.data as T };
     } catch (error) {
-      if (error instanceof TenderRadarError) throw error;
+      if (error instanceof TenderRadarError) throw this.markManaged(error);
       const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
       // 超时 / abort 是两件不同的事：主进程超时时把信号 abort 掉，回到渲染层就只剩 AbortError。
       // 用户主动取消已经在上面走 CANCELLED 分支，这里剩下的就是超时。
-      if (signal?.aborted) throw new TenderRadarError('CANCELLED', '请求已取消', { cause: error });
+      if (signal?.aborted) throw this.markManaged(new TenderRadarError('CANCELLED', '请求已取消', { cause: error }));
       if (isAbortLike(error, message.trim())) {
-        throw new TenderRadarError('TIMEOUT', this.timeoutCopy(), { retryable: true, cause: error });
+        throw this.markManaged(new TenderRadarError('TIMEOUT', this.timeoutCopy(), { retryable: true, cause: error }));
       }
       if (OFFLINE_CAUSE.test(message)) {
-        throw new TenderRadarError('TRANSPORT_ERROR', '没有连上招标雷达平台', { retryable: true, cause: error });
+        throw this.markManaged(new TenderRadarError('TRANSPORT_ERROR', '没有连上招标雷达平台', { retryable: true, cause: error }));
       }
       // 其余都是“我们不知道发生了什么”：不要冒充网络，也不要透传英文嗂噪。
-      throw new TenderRadarError('INTERNAL_ERROR', message || 'unknown transport failure', { cause: error });
+      throw this.markManaged(new TenderRadarError('INTERNAL_ERROR', message || 'unknown transport failure', { cause: error }));
     } finally {
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
   }
   subscribe<T>(request: TenderRadarTransportRequest, options?: { signal?: AbortSignal; lastEventId?: string }): AsyncIterable<TenderRadarSseEvent<T>> {
     const api = this.api;
+    const platformManaged = this.platformManaged;
+    const markManaged = <E extends TenderRadarError>(error: E): E => {
+      if (platformManaged) managedErrors.add(error);
+      return error;
+    };
     return {
       async *[Symbol.asyncIterator]() {
         if (typeof api.connectorSubscribe !== 'function' || typeof api.on !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '事件订阅暂不可用');
@@ -291,13 +311,13 @@ export class ConnectorTransport implements TenderRadarTransport {
             const error = typeof response.error === 'string'
               ? { message: response.error, code: 'CONNECTOR_ERROR', status: undefined, current: undefined, opportunityCurrent: undefined, accountCurrent: undefined, contactCurrent: undefined, allowedNextStages: undefined }
               : response.error;
-            throw errorCode(error.code, error.status, error.message, {
+            throw markManaged(errorCode(error.code, error.status, error.message, {
               current: error.current,
               opportunityCurrent: error.opportunityCurrent,
               accountCurrent: error.accountCurrent,
               contactCurrent: error.contactCurrent,
               allowedNextStages: error.allowedNextStages,
-            });
+            }, undefined, platformManaged));
           }
           subscriptionId = response.subscriptionId;
           for (const event of earlyEvents.splice(0)) {
@@ -350,6 +370,7 @@ export class RadarApi {
     this.error = null;
     if (injectedMock ?? (this.injectedTransport instanceof TenderRadarMockTransport ? this.injectedTransport : undefined)) {
       const transport = injectedMock ?? this.injectedTransport!;
+      platformManagedRuntime = false;
       this.mode = 'mock'; this.configured = true; this.config = { ok: true, configured: true, mode: 'mock' }; this.client = new TenderRadarClient({ transport, maxRetries: 0 }); return 'mock';
     }
     if (typeof this.api.connectorGetConfig !== 'function') throw new TenderRadarError('SERVICE_UNAVAILABLE', '连接器配置暂不可用');
@@ -357,10 +378,13 @@ export class RadarApi {
     // RR1: an account-switched/stale initialize must not mutate the shared RadarApi mode/config.
     if (isStale?.()) return this.mode ?? (config.ok && config.mode === 'mock' ? 'mock' : 'live');
     if (!config.ok || !config.configured) {
+      platformManagedRuntime = config.ok && config.managed === true;
       this.mode = null; this.configured = false; this.config = config.ok ? config : null;
       throw new TenderRadarError('SERVICE_UNAVAILABLE', config.ok ? '招标雷达尚未配置' : typeof config.error === 'string' ? config.error : config.error.message);
     }
+    platformManagedRuntime = config.managed === true;
     this.mode = config.mode === 'mock' ? 'mock' : 'live'; this.configured = true; this.config = config;
+    if (this.wire) this.wire.platformManaged = config.managed === true;
     // 超时是连接器配置项：给传输层，超时文案才能写出“多少秒”。
     this.wire?.setTimeoutMs(config.timeoutMs);
     // 平台托管的连接没有 mock/live 之分：界面只关心能不能取数据。
@@ -386,6 +410,7 @@ const TOKEN_COPY: Record<string, string> = {
   CONNECTOR_DENIED: '当前操作被安全策略拦截，请稍后重试。',
   CONNECTOR_ERROR: '服务返回了无法识别的结果，请稍后重试。',
 };
+const MANAGED_UNHANDLED_COPY = '这次操作没有完成，请重试；如果一直失败，请联系平台管理员在平台侧查看平台连接。';
 /**
  * 每个已知码一句人话。TRANSPORT_ERROR 只留给“真的没拿到响应（断网 / 连不上）”这一类，
  * 它不再是未知错误的垃圾桶（那个桶现在叫 INTERNAL_ERROR，文案不暗示网络）。
@@ -476,7 +501,10 @@ function serverSideCopy(error: TenderRadarError): string {
  * - 5xx / 鉴权 / 权限 / 额度 / 校验 → 按码说，不冒充传输问题；
  * - `INTERNAL_ERROR`（包括不认识的码、空码、运行时嗂噪）→ “未知错误 + 诊断 id”，文案里不出现“网络”。
  */
-export function describeFailure(error: unknown): FailureCopy {
+export function describeFailure(error: unknown, options: { platformManaged?: boolean } = {}): FailureCopy {
+  const platformManaged = options.platformManaged === true
+    || (error instanceof TenderRadarError && managedErrors.has(error))
+    || (options.platformManaged === undefined && platformManagedRuntime);
   const code = error instanceof TenderRadarError ? error.code : undefined;
   const status = error instanceof TenderRadarError ? error.status : undefined;
   const current = error instanceof TenderRadarError ? error.current : undefined;
@@ -532,6 +560,7 @@ export function describeFailure(error: unknown): FailureCopy {
   }
   // 未知 / 空码：有诊断 id，没有“网络”。
   if (!code) {
+    if (raw === 'unhandled' && platformManaged) return { message: MANAGED_UNHANDLED_COPY, retryable: false, ...currentPart };
     const token = TOKEN_COPY[raw];
     if (token) return { message: token, retryable: false, ...currentPart };
     return unknown();
@@ -541,8 +570,8 @@ export function describeFailure(error: unknown): FailureCopy {
 }
 
 /** `describeFailure` 的兼容包装：界面只需要那一句话的地方用它。 */
-export function describeError(error: unknown): string {
-  return describeFailure(error).message;
+export function describeError(error: unknown, options: { platformManaged?: boolean } = {}): string {
+  return describeFailure(error, options).message;
 }
 export { TenderRadarError };
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Tender } from '@sparkii/connectors';
 import { isComposing } from '@sparkii/ui';
 import { Icon } from './icons.js';
+import { useDialog } from './radar-forms.js';
 import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 import {
   archiveListMeta, bandLabel, daysLeft, formatWhen, isArchivedTeam, isPrivate,
@@ -190,6 +191,19 @@ export function RadarList({
   const scrollRef = useRef<HTMLDivElement>(null);
   // 筛选项全部收进抽屉（用户拍的板）：列表上方只留搜索 + 范围 + 排序 + 一个「筛选 N」。
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterButtonRef = useRef<HTMLButtonElement | null>(null);
+  const filterWasOpenRef = useRef(false);
+  const closeFilters = () => setFiltersOpen(false);
+  const filterDrawerRef = useDialog(filtersOpen, closeFilters);
+  useEffect(() => {
+    if (filtersOpen) {
+      filterWasOpenRef.current = true;
+      return;
+    }
+    if (!filterWasOpenRef.current) return;
+    filterWasOpenRef.current = false;
+    filterButtonRef.current?.focus();
+  }, [filtersOpen]);
   const [removedOpen, setRemovedOpen] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
   const [tableHeight, setTableHeight] = useState(600);
@@ -313,6 +327,7 @@ export function RadarList({
               : <span className="muted" data-testid="lifecycle-disabled-note">当前平台不支持归档筛选</span>}
         <select className="sort-select" aria-label="商机排序" disabled={searchMode} title={searchMode ? '搜索态按平台顺序展示，暂不支持本地排序' : undefined} value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
         <button
+          ref={filterButtonRef}
           type="button"
           className={`btn small filter-toggle${activeFilters.length ? ' is-active' : ''}`}
           aria-expanded={filtersOpen}
@@ -336,15 +351,15 @@ export function RadarList({
       ) : null}
       {filtersOpen ? (
         <>
-          <div className="filter-drawer-backdrop" onClick={() => setFiltersOpen(false)} />
-          <div className="filter-drawer" role="dialog" aria-label="筛选商机" data-testid="radar-filter-drawer">
+          <div className="filter-drawer-backdrop" onClick={closeFilters} />
+          <div ref={filterDrawerRef} className="filter-drawer" role="dialog" aria-modal="true" aria-label="筛选商机" data-testid="radar-filter-drawer">
             <div className="filter-drawer-head">
               <b>筛选</b>
-              <button type="button" className="icon-btn" aria-label="关闭筛选" onClick={() => setFiltersOpen(false)}><Icon name="close" size={12} /></button>
+              <button type="button" className="icon-btn" aria-label="关闭筛选" onClick={closeFilters}><Icon name="close" size={12} /></button>
             </div>
             {!advancedSearchEnabled ? null : <>
               <label className="filter-field">采购人
-                <input aria-label="采购人" value={filters.buyer ?? ''} onChange={(event) => patch({ buyer: event.target.value })} placeholder="采购人名称" />
+                <input data-autofocus aria-label="采购人" value={filters.buyer ?? ''} onChange={(event) => patch({ buyer: event.target.value })} placeholder="采购人名称" />
               </label>
               <label className="filter-field">截止日期从
                 <input type="date" aria-label="截止日期从" value={filters.deadlineFrom ?? ''} onChange={(event) => patch({ deadlineFrom: event.target.value })} />
@@ -354,7 +369,7 @@ export function RadarList({
               </label>
             </>}
             <label className="filter-field">品类
-              <select aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
+              <select data-autofocus={advancedSearchEnabled ? undefined : true} aria-label="品类筛选" value={filters.category} onChange={(event) => patch({ category: event.target.value })}><option value="all">全部品类</option>{categories.map((value) => <option key={value}>{value}</option>)}</select>
             </label>
             <label className="filter-field">地区
               <select aria-label="地区筛选" value={filters.region} onChange={(event) => patch({ region: event.target.value })}><option value="all">全部地区</option>{regions.map((value) => <option key={value}>{value}</option>)}</select>
@@ -370,7 +385,7 @@ export function RadarList({
             <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
             <div className="filter-drawer-actions">
               <button type="button" className="btn small" onClick={reset}>重置</button>
-              <button type="button" className="btn primary small" onClick={() => setFiltersOpen(false)}>完成</button>
+              <button type="button" className="btn primary small" onClick={closeFilters}>完成</button>
             </div>
           </div>
         </>
