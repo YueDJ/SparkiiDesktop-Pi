@@ -305,7 +305,7 @@ function normalizeToolArguments(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
+function normalizeSessionEntry(raw: unknown, out: ChatEntry[], fallbackSourceId?: string): void {
   const record = asRecord(raw);
   const type = String(record.type ?? '');
   if (type === 'message') {
@@ -323,7 +323,9 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
         : typeof record.timestamp === 'string' && Number.isFinite(Date.parse(record.timestamp))
           ? Date.parse(record.timestamp)
           : undefined;
-    const sourceEntryId = typeof record.id === 'string' && record.id ? record.id : undefined;
+    const sourceEntryId = typeof record.id === 'string' && record.id
+      ? record.id
+      : fallbackSourceId;
     if (role === 'user') {
       pushMessage(out, 'user', text);
       return;
@@ -481,10 +483,11 @@ export function normalizeSessionEntries(entries: unknown[]): ChatEntry[] {
     }
   }
   const out: ChatEntry[] = [];
-  for (const entry of entries) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
     const rec = asRecord(entry);
     if (typeof rec.id === 'string' && omittedIds.has(rec.id)) continue;
-    normalizeSessionEntry(entry, out);
+    normalizeSessionEntry(entry, out, `seq:${index}`);
   }
   return withoutRecoveredFailures(out);
 }
@@ -503,7 +506,8 @@ export function normalizeHistoricalSessionEntries(entries: unknown[]): ChatEntry
 export function normalizeMessages(messages: unknown[]): ChatEntry[] {
   const out: ChatEntry[] = [];
   let n = 0;
-  for (const message of messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
     const record = asRecord(message);
     const role = record.role === 'user' ? 'user' : record.role === 'assistant' ? 'assistant' : null;
     const provider = typeof record.provider === 'string' ? record.provider : undefined;
@@ -521,7 +525,9 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
         ...(role === 'assistant' && typeof record.problemCode === 'string' ? { problemCode: record.problemCode } : {}),
         ...(role === 'assistant' && typeof record.traceId === 'string' ? { traceId: record.traceId } : {}),
         ...(role === 'assistant' && typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? { timestamp: record.timestamp } : {}),
-        ...(role === 'assistant' && typeof record.id === 'string' && record.id ? { sourceEntryId: record.id } : {}),
+        ...(role === 'assistant' && typeof record.id === 'string' && record.id
+          ? { sourceEntryId: record.id }
+          : role === 'assistant' ? { sourceEntryId: `seq-msg:${index}` } : {}),
       });
     }
   }
