@@ -179,6 +179,7 @@ export interface ErrorPage {
   totalGroups: number;
   unreadGroups: number;
   hasMore: boolean;
+  nextOffset?: number;
 }
 
 export interface OpenChatSessionResult {

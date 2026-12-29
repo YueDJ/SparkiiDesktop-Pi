@@ -58,7 +58,7 @@ function makeControlledStore(initial: ErrorRecord[]) {
 }
 
 function Harness() {
-  const { records, unreadCount, totalGroups, hasMore, loadMore, reportError, clearAll, markAllRead } = useErrors();
+  const { records, unreadCount, totalGroups, hasMore, loadMore, reportError, clearOne, clearAll, markAllRead } = useErrors();
   return (
     <div>
       <span data-testid="rows">{records.length}</span>
@@ -69,9 +69,55 @@ function Harness() {
       <button onClick={() => reportError('同一故障', { source: 'ui', id: 'X' })}>报错</button>
       <button onClick={markAllRead}>已读</button>
       <button onClick={loadMore}>加载更多</button>
+      <button onClick={() => clearOne('id-10')}>删id-10</button>
+      <button onClick={() => clearOne('id-550')}>删id-550</button>
       <button onClick={clearAll}>清空</button>
     </div>
   );
+}
+
+function makePagedServer(initial: ErrorRecord[]) {
+  let current = [...initial];
+  let listener: ((rec: ErrorRecord) => void) | undefined;
+  const loadPage = vi.fn(async ({ limit = 500, offset = 0 } = {}): Promise<ErrorPage> => {
+    const items = current.slice(offset, offset + limit);
+    const nextOffset = offset + items.length;
+    return {
+      items,
+      totalGroups: current.length,
+      unreadGroups: current.filter((r) => !r.read).length,
+      hasMore: nextOffset < current.length,
+      nextOffset,
+    };
+  });
+  const store: ErrorStoreAdapter = {
+    loadPage,
+    append: vi.fn(async (rec) => ({ ...rec, read: false, id: rec.id || 'appended' })),
+    clearOne: vi.fn(async (id) => { current = current.filter((r) => r.id !== id); }),
+    clearAll: vi.fn(async () => { current = []; }),
+    markAllRead: vi.fn(async () => { current = current.map((r) => ({ ...r, read: true })); }),
+    subscribe: (handler) => {
+      listener = handler;
+      return () => { listener = undefined; };
+    },
+  };
+  return {
+    store,
+    loadPage,
+    set: (rows: ErrorRecord[]) => { current = rows; },
+    update: (index: number, over: Partial<ErrorRecord>) => {
+      const next = { ...current[index]!, ...over };
+      current = current.map((item, i) => (i === index ? next : item));
+      return next;
+    },
+    emit: async (rec: ErrorRecord) => {
+      await act(async () => {
+        listener?.(rec);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    },
+  };
 }
 
 async function renderReady(store: ErrorStoreAdapter) {
@@ -185,6 +231,174 @@ describe('ErrorProvider optimistic ↔ authoritative reconciliation (BLOCK-2)', 
     });
     expect(screen.getByTestId('rows').textContent).toBe('1');
     expect(screen.getByTestId('unread').textContent).toBe('1');
+  });
+
+  it('hidden READ off-page recurrence keeps unread 599 and new problem updates to 601/600; clearAll resets', async () => {
+    const base = Date.now() - 5000;
+    const rows = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    rows[550] = { ...rows[550]!, read: true };
+    const srv = makePagedServer(rows);
+    render(<ErrorProvider store={srv.store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    // 页外已读组冷却内重现（read 仍 true）：不能把 hidden unread 瞎减。
+    const readRecurrence = srv.update(550, { occurrences: 2, read: true, lastSeen: base + 9000 });
+    await srv.emit(readRecurrence);
+    expect(screen.getByTestId('rows').textContent).toBe('501');
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    // 新问题：未读 +1、总数 +1，不虚增 hidden 部分。
+    const newIssue = record({
+      id: 'id-new',
+      fingerprint: 'f'.repeat(64),
+      problemCode: 'E-FFFFFFFFFFFF',
+      message: '新问题',
+      read: false,
+      occurrences: 1,
+      createdAt: base + 9999,
+      firstSeen: base + 9999,
+      lastSeen: base + 9999,
+    });
+    srv.set([newIssue, ...rows.map((row) => (row.id === 'id-550' ? readRecurrence : row))]);
+    await srv.emit(newIssue);
+    expect(screen.getByTestId('rows').textContent).toBe('502');
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('601');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    fireEvent.click(screen.getByText('清空'));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('rows').textContent).toBe('0');
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('0');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+  });
+
+  it('hidden READ off-page group cooling to unread increases unread to 600 then loadMore shows all 600', async () => {
+    const base = Date.now() - 5000;
+    const rows = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    rows[550] = { ...rows[550]!, read: true };
+    const srv = makePagedServer(rows);
+    render(<ErrorProvider store={srv.store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    const cooled = srv.update(550, { occurrences: 2, read: false, lastSeen: base + 9000 });
+    await srv.emit(cooled);
+    expect(screen.getByTestId('rows').textContent).toBe('501');
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    await act(async () => { fireEvent.click(screen.getByText('加载更多')); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('600'));
+    expect(srv.loadPage).toHaveBeenLastCalledWith({ limit: 500, offset: 500 });
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+    const ids = screen.getByTestId('ids').textContent!.split(',').map((part) => part.split(':')[0]);
+    expect(ids).toHaveLength(600);
+    expect(new Set(ids).size).toBe(600);
+  });
+
+  it('clearOne on a loaded row adjusts offset so loadMore keeps all remaining 599 including id-500', async () => {
+    const base = Date.now() - 5000;
+    const rows = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    const srv = makePagedServer(rows);
+    render(<ErrorProvider store={srv.store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    fireEvent.click(screen.getByText('删id-10'));
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('499'));
+    await waitFor(() => expect(screen.getByTestId('total').textContent).toBe('599'));
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    await act(async () => { fireEvent.click(screen.getByText('加载更多')); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('599'));
+    expect(srv.loadPage).toHaveBeenLastCalledWith({ limit: 500, offset: 499 });
+    expect(screen.getByTestId('total').textContent).toBe('599');
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+    const ids = screen.getByTestId('ids').textContent!.split(',').map((part) => part.split(':')[0]);
+    expect(ids).toHaveLength(599);
+    expect(new Set(ids).size).toBe(599);
+    expect(ids).toContain('id-500');
+    expect(ids).not.toContain('id-10');
+  });
+
+  it('clearOne on an off-page merged group then loadMore still loses no server groups', async () => {
+    const base = Date.now() - 5000;
+    const rows = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    const srv = makePagedServer(rows);
+    render(<ErrorProvider store={srv.store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    const merged = srv.update(550, { occurrences: 2, read: false, lastSeen: base + 9000 });
+    await srv.emit(merged);
+    expect(screen.getByTestId('rows').textContent).toBe('501');
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    fireEvent.click(screen.getByText('删id-550'));
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    await waitFor(() => expect(screen.getByTestId('total').textContent).toBe('599'));
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('hasMore').textContent).toBe('1');
+
+    await act(async () => { fireEvent.click(screen.getByText('加载更多')); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('599'));
+    expect(screen.getByTestId('total').textContent).toBe('599');
+    expect(screen.getByTestId('unread').textContent).toBe('599');
+    expect(screen.getByTestId('hasMore').textContent).toBe('0');
+    const ids = screen.getByTestId('ids').textContent!.split(',').map((part) => part.split(':')[0]);
+    expect(ids).toHaveLength(599);
+    expect(new Set(ids).size).toBe(599);
+    expect(ids).toContain('id-500');
+    expect(ids).not.toContain('id-550');
   });
 
   it('markAllRead does not double totalGroups; 600 groups paged keeps total 600 and off-page notifier does not double count', async () => {

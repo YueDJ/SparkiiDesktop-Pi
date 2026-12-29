@@ -265,6 +265,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const hiddenUnreadRef = useRef(0);
   const hiddenTotalRef = useRef(0);
   const nextOffsetRef = useRef(0);
+  const reconcileSeqRef = useRef(0);
 
   /** 统一发布：未读/总数 = 分页页外隐藏部分 + 当前已加载去重列表重算，避免增量 ±1 漂移。 */
   const publish = useCallback((
@@ -282,18 +283,44 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     setTotalGroups(total);
   }, []);
 
+  /** 以服务端权威 total/unreadGroups 重算页外 hidden 部分；请求序号防止旧响应覆盖新计数。 */
+  const reconcileHiddenCounts = useCallback(() => {
+    const seq = ++reconcileSeqRef.current;
+    let request: Promise<ErrorPage>;
+    try {
+      request = store.loadPage({ limit: 1, offset: 0 });
+    } catch {
+      return;
+    }
+    request.then((page) => {
+      if (seq !== reconcileSeqRef.current) return;
+      const loaded = recordsRef.current;
+      const total = Number(page.totalGroups);
+      const unread = Number(page.unreadGroups);
+      if (!Number.isFinite(total) || !Number.isFinite(unread)) return;
+      const hiddenUnread = Math.max(0, unread - countUnread(loaded));
+      const hiddenTotal = Math.max(0, total - loaded.length);
+      publish(loaded, { unread: hiddenUnread, total: hiddenTotal });
+    }).catch(() => {});
+  }, [store, publish]);
+
   const applyServerRecord = useCallback((incoming: ErrorRecord, opts: { announce?: boolean } = {}) => {
     const loadedBefore = recordsRef.current;
     const wasLoaded = loadedBefore.some((r) => groupKey(r) === groupKey(incoming)
       || (incoming.clientRequestId !== undefined && r.clientRequestId === incoming.clientRequestId));
     const outcome = mergeIncoming(loadedBefore, incoming);
-    // 页外旧组的重现更新（occurrences>1 且此前不在已加载页）：已计入 hidden*，插入已加载列表时先扣一，
-    // 避免 hidden + loaded 双算。全新组（occurrences=1）不扣。分页 offset 独立维护，不受这次并入影响。
-    if (!wasLoaded && (incoming.occurrences ?? 1) > 1 && hiddenTotalRef.current > 0) {
-      hiddenTotalRef.current = Math.max(0, hiddenTotalRef.current - 1);
-      if (hiddenUnreadRef.current > 0) hiddenUnreadRef.current = Math.max(0, hiddenUnreadRef.current - 1);
+    // 页外组未加载时：先做无歧义的乐观扣减（仅有旧组且所有页外组都未读、新状态仍未读才扣），
+    // 随后永远以服务端 total/unreadGroups 对账，避免页外已读组重现/冷却转未读被本地瞎减。
+    const hiddenTotalBefore = hiddenTotalRef.current;
+    const hiddenUnreadBefore = hiddenUnreadRef.current;
+    if (!wasLoaded && (incoming.occurrences ?? 1) > 1 && hiddenTotalBefore > 0) {
+      hiddenTotalRef.current = Math.max(0, hiddenTotalBefore - 1);
+      if (!incoming.read && hiddenUnreadBefore >= hiddenTotalBefore && hiddenUnreadRef.current > 0) {
+        hiddenUnreadRef.current = Math.max(0, hiddenUnreadRef.current - 1);
+      }
     }
     publish(outcome.records);
+    if (!wasLoaded && hiddenTotalBefore > 0) reconcileHiddenCounts();
     setToast((cur) => {
       const matches = cur && (
         cur.id === incoming.id
@@ -312,7 +339,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
       if ((opts.announce ?? true) && !incoming.read && (outcome.added || wasRead)) return incoming;
       return cur;
     });
-  }, [publish]);
+  }, [publish, reconcileHiddenCounts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -334,7 +361,11 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     };
     store.loadPage({ limit: 500 }).then(applyLoaded).catch(() => {});
     const off = store.subscribe?.((record) => applyServerRecord(record, { announce: true }));
-    return () => { cancelled = true; off?.(); };
+    return () => {
+      cancelled = true;
+      reconcileSeqRef.current += 1;
+      off?.();
+    };
   }, [store, applyServerRecord, publish]);
 
   const reportError = useCallback((message: string, opts?: { source?: string; id?: string; errorCode?: string; component?: string }) => {
@@ -362,6 +393,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         tempIds: [optimistic.id, optimistic.clientRequestId!],
       });
       publish(outcome.records);
+      if (hiddenTotalRef.current > 0) reconcileHiddenCounts();
       setToast((cur) => {
         const matches = cur && (cur.id === optimistic.id || cur.id === authoritative.id
           || cur.clientRequestId === optimistic.clientRequestId);
@@ -375,7 +407,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         return authoritative;
       });
     }).catch(() => {});
-  }, [store, publish]);
+  }, [store, publish, reconcileHiddenCounts]);
 
   const dismissToast = useCallback((id: string) => {
     setToast((cur) => (cur?.id === id ? null : cur));
@@ -384,11 +416,19 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const clearOne = useCallback((id: string) => {
     const target = recordsRef.current.find((r) => r.id === id);
     if (!target) return;
+    // 服务端删除一行会让已消费前缀后的行整体前移 1：同步回退 offset；若删的是页外并入组，
+    // 最多多取 1 条重复由 mergeIncoming 去重吸收。
+    if (nextOffsetRef.current > 0) nextOffsetRef.current -= 1;
     publish(recordsRef.current.filter((r) => r.id !== id));
-    store.clearOne(id).catch(() => {});
-  }, [store, publish]);
+    store.clearOne(id).then(() => {
+      if (hiddenTotalRef.current > 0) reconcileHiddenCounts();
+    }).catch(() => {
+      if (hiddenTotalRef.current > 0 || hiddenUnreadRef.current > 0) reconcileHiddenCounts();
+    });
+  }, [store, publish, reconcileHiddenCounts]);
 
   const clearAll = useCallback(() => {
+    reconcileSeqRef.current += 1;
     nextOffsetRef.current = 0;
     publish([], { unread: 0, total: 0 });
     setHasMore(false);
@@ -401,6 +441,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     // offset 必须用服务端已消费前缀，而不是本地 records 长度（页外组 notifier 并入会让两者分叉）。
     const offset = nextOffsetRef.current;
     store.loadPage({ limit: 500, offset }).then((page) => {
+      reconcileSeqRef.current += 1;
       const items = Array.isArray(page.items) ? page.items : [];
       const nextOffset = typeof page.nextOffset === 'number' && Number.isFinite(page.nextOffset)
         ? page.nextOffset
