@@ -99,16 +99,23 @@ export function createSessionApprovalMemory(): SessionApprovalMemory {
 }
 
 /**
- * Production lifecycle binding: grant revocations invalidate session approval
- * memory, except `replaced` (a new prompt for the same session keeps the
- * session-scoped approval across turns). Session deletion also calls
- * clearSession explicitly for sessions without an active grant.
+ * Production lifecycle binding.
+ *
+ * Session approval memory is scoped to the chat session, NOT to a single prompt/turn task grant:
+ * per-turn `session-ended` / `runtime-released` / `replaced` / `workspace-changed` / user abort /
+ * grant expiry must preserve it so “本会话允许普通 Shell/此工具” actually holds across turns in the
+ * same session. It is cleared only by explicit session lifecycle deletion / all-grant revocation
+ * IPC (`clearSession`) or by process restart (memory is process-local, never persisted).
  */
 export function bindApprovalMemoryToGrantRevocations(
   registry: TaskGrantRegistry,
   memory: SessionApprovalMemory,
 ): () => void {
+  // Current TaskGrantRegistry only emits per-turn task revoke reasons. Keep the binding for
+  // explicit future session-close reasons; never clear on task/turn lifecycle events.
   return registry.onRevokeWithSession((_taskId, reason, sessionId) => {
-    if (sessionId && reason !== 'replaced') memory.clearSession(sessionId);
+    if (sessionId && (reason === 'session-closed' || reason === 'session-deleted')) {
+      memory.clearSession(sessionId);
+    }
   });
 }

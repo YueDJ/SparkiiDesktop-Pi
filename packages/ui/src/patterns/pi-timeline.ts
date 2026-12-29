@@ -45,6 +45,10 @@ export type ChatEntry =
       /** 模型/流失败原因（assistant stopReason=error/aborted 或空响应）。 */
       errorMessage?: string;
       stopReason?: string;
+      /** Pi 消息时间戳；用于稳定识别/持久化已关闭的失败条。 */
+      timestamp?: number;
+      /** Pi JSONL 原始条目 id；无时间戳时用于区分同文案的不同失败事件（不存原文）。 */
+      sourceEntryId?: string;
       errorId?: string;
       problemCode?: string;
       traceId?: string;
@@ -241,7 +245,7 @@ function pushMessage(
   text: string,
   thinking?: string,
   provider?: string,
-  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string; timestamp?: number; sourceEntryId?: string },
 ) {
   if (!text && !thinking && !extra?.errorMessage) return;
   out.push({
@@ -252,6 +256,8 @@ function pushMessage(
     ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
     ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
     ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
+    ...(role === 'assistant' && extra?.timestamp !== undefined ? { timestamp: extra.timestamp } : {}),
+    ...(role === 'assistant' && extra?.sourceEntryId ? { sourceEntryId: extra.sourceEntryId } : {}),
   });
 }
 
@@ -299,7 +305,7 @@ function normalizeToolArguments(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
+function normalizeSessionEntry(raw: unknown, out: ChatEntry[], fallbackSourceId?: string): void {
   const record = asRecord(raw);
   const type = String(record.type ?? '');
   if (type === 'message') {
@@ -310,17 +316,30 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
     const rawText = typeof message.text === 'string' ? message.text : contentText(content);
     const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
     const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(content);
+    const messageTimestamp = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+      ? message.timestamp
+      : typeof record.timestamp === 'number' && Number.isFinite(record.timestamp)
+        ? record.timestamp
+        : typeof record.timestamp === 'string' && Number.isFinite(Date.parse(record.timestamp))
+          ? Date.parse(record.timestamp)
+          : undefined;
+    const sourceEntryId = typeof record.id === 'string' && record.id
+      ? record.id
+      : fallbackSourceId;
     if (role === 'user') {
       pushMessage(out, 'user', text);
       return;
     }
     if (role === 'assistant') {
       const failure = assistantFailureOf(message, text, thinking);
+      const failedAssistant = Boolean(failure.errorMessage) || failure.stopReason === 'error';
       pushMessage(out, 'assistant', text, thinking, provider, {
         ...(failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
         ...(failure.stopReason ? { stopReason: failure.stopReason } : {}),
         ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
         ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
+        ...(messageTimestamp !== undefined ? { timestamp: messageTimestamp } : {}),
+        ...(failedAssistant && sourceEntryId ? { sourceEntryId } : {}),
       });
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -406,13 +425,16 @@ function failedAssistantEntry(entry: ChatEntry): Extract<ChatEntry, { kind: 'mes
   return Boolean(entry.errorMessage) || entry.stopReason === 'error' ? entry : undefined;
 }
 
-/** 同一轮用户消息内，失败 assistant 之后已有成功 assistant 回复 → 该失败已恢复，不应当作终态错误。 */
+/**
+ * 失败 assistant 之后已有成功 assistant 回复 → 该失败已恢复，不应当作终态错误。
+ * 手动重试会追加一条新的 user 消息（重试同一输入），因此恢复扫描必须跨后续 user 消息继续寻找成功回复；
+ * 否则“失败 → 用户重试 → 成功”的历史在重开/切换后仍会留下永久错误条。
+ */
 export function isRecoveredAssistantFailure(entries: readonly ChatEntry[], index: number): boolean {
   const entry = entries[index];
   if (!entry || !failedAssistantEntry(entry)) return false;
   for (let i = index + 1; i < entries.length; i++) {
     const next = entries[i]!;
-    if (next.kind === 'message' && next.role === 'user') return false;
     if (next.kind === 'message' && next.role === 'assistant' && !failedAssistantEntry(next)
       && next.stopReason !== 'aborted') {
       return true;
@@ -421,7 +443,7 @@ export function isRecoveredAssistantFailure(entries: readonly ChatEntry[], index
   return false;
 }
 
-/** 清理当前轮已恢复的失败尝试：空失败条直接移除，带部分正文的去掉错误元数据（保留已生成内容）。 */
+/** 清理当前轮已恢复的失败尝试：整条移除失败的 assistant 条目，与重开投影移除已恢复失败保持一致。 */
 function clearTurnFailures(entries: ChatEntry[]): ChatEntry[] {
   let lastUserIdx = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -432,12 +454,8 @@ function clearTurnFailures(entries: ChatEntry[]): ChatEntry[] {
   const out: ChatEntry[] = [];
   for (let i = 0; i < entries.length; i++) {
     const item = entries[i]!;
-    const failed = failedAssistantEntry(item);
-    if (i > lastUserIdx && failed) {
+    if (i > lastUserIdx && failedAssistantEntry(item)) {
       changed = true;
-      if (!failed.text.trim() && !(failed.thinking ?? '').trim()) continue;
-      const { errorMessage: _errorMessage, stopReason: _stopReason, errorId: _errorId, problemCode: _problemCode, traceId: _traceId, ...rest } = failed;
-      out.push(rest);
       continue;
     }
     out.push(item);
@@ -466,10 +484,11 @@ export function normalizeSessionEntries(entries: unknown[]): ChatEntry[] {
     }
   }
   const out: ChatEntry[] = [];
-  for (const entry of entries) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
     const rec = asRecord(entry);
     if (typeof rec.id === 'string' && omittedIds.has(rec.id)) continue;
-    normalizeSessionEntry(entry, out);
+    normalizeSessionEntry(entry, out, `seq:${index}`);
   }
   return withoutRecoveredFailures(out);
 }
@@ -488,7 +507,8 @@ export function normalizeHistoricalSessionEntries(entries: unknown[]): ChatEntry
 export function normalizeMessages(messages: unknown[]): ChatEntry[] {
   const out: ChatEntry[] = [];
   let n = 0;
-  for (const message of messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
     const record = asRecord(message);
     const role = record.role === 'user' ? 'user' : record.role === 'assistant' ? 'assistant' : null;
     const provider = typeof record.provider === 'string' ? record.provider : undefined;
@@ -505,6 +525,10 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
         ...(role === 'assistant' && typeof record.errorId === 'string' ? { errorId: record.errorId } : {}),
         ...(role === 'assistant' && typeof record.problemCode === 'string' ? { problemCode: record.problemCode } : {}),
         ...(role === 'assistant' && typeof record.traceId === 'string' ? { traceId: record.traceId } : {}),
+        ...(role === 'assistant' && typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? { timestamp: record.timestamp } : {}),
+        ...(role === 'assistant' && (failure.errorMessage || record.stopReason === 'error')
+          ? { sourceEntryId: typeof record.id === 'string' && record.id ? record.id : `seq-msg:${index}` }
+          : {}),
       });
     }
   }
@@ -525,11 +549,14 @@ function streamingSlotIndex(entries: ChatEntry[]): number {
 
 function messageText(message: Record<string, unknown>, final = true): {
   text: string; thinking?: string; provider?: string; errorMessage?: string; stopReason?: string;
-  errorId?: string; problemCode?: string; traceId?: string;
+  errorId?: string; problemCode?: string; traceId?: string; timestamp?: number;
 } {
   const text = typeof message.text === 'string' ? message.text : contentText(message.content);
   const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(message.content);
   const failure = assistantFailureOf(message, text, thinking, final);
+  const timestamp = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+    ? message.timestamp
+    : undefined;
   return {
     text,
     thinking,
@@ -539,6 +566,7 @@ function messageText(message: Record<string, unknown>, final = true): {
     ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
     ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
     ...(typeof message.traceId === 'string' ? { traceId: message.traceId } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
   };
 }
 
@@ -549,13 +577,18 @@ function appendUniqueMessage(
   rawText: string,
   thinking?: string,
   provider?: string,
-  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string; timestamp?: number; sourceEntryId?: string },
 ): ChatEntry[] {
   const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
   if (!text && !thinking && !extra?.errorMessage) return entries;
   const last = entries[entries.length - 1];
   if (last?.kind === 'message' && last.role === role && last.text === text
-    && (last.errorMessage ?? '') === (extra?.errorMessage ?? '')) return entries;
+    && (last.errorMessage ?? '') === (extra?.errorMessage ?? '')) {
+    if (role === 'assistant' && extra?.sourceEntryId && !last.sourceEntryId) {
+      return [...entries.slice(0, -1), { ...last, sourceEntryId: extra.sourceEntryId }];
+    }
+    return entries;
+  }
   return [...entries, {
     kind: 'message', id: id('m'), role, text, thinking, streaming: false,
     ...(role === 'assistant' && provider ? { provider } : {}),
@@ -564,11 +597,13 @@ function appendUniqueMessage(
     ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
     ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
     ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
+    ...(role === 'assistant' && extra?.timestamp !== undefined ? { timestamp: extra.timestamp } : {}),
+    ...(role === 'assistant' && extra?.sourceEntryId ? { sourceEntryId: extra.sourceEntryId } : {}),
   }];
 }
 
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
-  const { text: rawText, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message, !streaming);
+  const { text: rawText, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId, timestamp } = messageText(message, !streaming);
   const text = stripDoneSentinelsForProvider(rawText, provider);
   const hasText = Boolean(text.trim() || (thinking ?? '').trim());
   const hasToolCall = assistantHasToolCall(message.content);
@@ -582,6 +617,7 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
     ...(errorId ? { errorId } : {}),
     ...(problemCode ? { problemCode } : {}),
     ...(traceId ? { traceId } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
   };
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
@@ -591,8 +627,8 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
       ...(provider ? { provider } : {}),
       ...extras,
     }];
-    // 极端流式：没有 streaming 槽（无 message_start/update）直接成功 message_end，也要清掉当前轮失败条。
-    return !failure && (hasText || hasToolCall) ? clearTurnFailures(appended) : appended;
+    // 极端流式：没有 streaming 槽（无 message_start/update）直接成功 message_end，同步清掉已恢复失败历史（与重开投影一致）。
+    return !failure && (hasText || hasToolCall) ? withoutRecoveredFailures(appended) : appended;
   }
   const next = [...entries];
   if (!hasContent) {
@@ -602,8 +638,8 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
   const slot = next[idx] as MessageEntry;
   const { errorMessage: _oldError, stopReason: _oldStop, errorId: _oldErrorId, problemCode: _oldProblem, traceId: _oldTrace, ...baseSlot } = slot;
   next[idx] = { ...baseSlot, text, thinking, streaming, ...(provider ? { provider } : {}), ...extras };
-  // 成功正文/工具调用到达：同一轮里此前的失败尝试已恢复，清掉常驻错误条。
-  return !failure && (hasText || hasToolCall) ? clearTurnFailures(next) : next;
+  // 成功正文/工具调用到达：此前的失败尝试已恢复，直接同步清理数据面（含跨 user 手动重试），与重开投影一致。
+  return !failure && (hasText || hasToolCall) ? withoutRecoveredFailures(next) : next;
 }
 
 function findToolByCallId(entries: ChatEntry[], toolCallId: string | undefined, toolName: string): number {
@@ -649,15 +685,18 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
         normalizeSessionEntry(entry, out);
         return out.length ? [...entries, ...out] : entries;
       }
-      const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message);
+      const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId, timestamp } = messageText(message);
+      const sourceEntryId = typeof entry.id === 'string' && entry.id ? entry.id : undefined;
       const next = appendUniqueMessage(entries, role, text, thinking, provider, {
         ...(errorMessage ? { errorMessage } : {}),
         ...(stopReason ? { stopReason } : {}),
         ...(errorId ? { errorId } : {}),
         ...(problemCode ? { problemCode } : {}),
         ...(traceId ? { traceId } : {}),
+        ...(timestamp !== undefined ? { timestamp } : {}),
+        ...(sourceEntryId ? { sourceEntryId } : {}),
       });
-      return role === 'assistant' && !errorMessage && stopReason !== 'aborted' ? clearTurnFailures(next) : next;
+      return role === 'assistant' && !errorMessage && stopReason !== 'aborted' ? withoutRecoveredFailures(next) : next;
     }
     const out: ChatEntry[] = [];
     normalizeSessionEntry(entry, out);

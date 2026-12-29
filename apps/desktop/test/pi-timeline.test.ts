@@ -105,6 +105,24 @@ describe('recovered failed attempts do not leave permanent error bars after reop
     expect(assistantErrors[0]).toMatchObject({ errorMessage: '400 Bad Request' });
   });
 
+  it('manual retry (a new user message) followed by success removes the old failure from history', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } },
+      // 手动重试走 send(text)，Pi 会追加一条新的 user 消息，而不是在同一 user turn 内重试。
+      { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: 'FAIL_ONCE_RECOVERED_OK' }], stopReason: 'stop' } },
+    ]);
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === 'FAIL_ONCE_RECOVERED_OK')).toBe(true);
+    // 末尾真正未恢复的失败仍保留错误条。
+    const terminal = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '失败' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } },
+    ]);
+    expect(terminal.some((e) => e.kind === 'message' && e.errorMessage === '400 Bad Request')).toBe(true);
+  });
+
   it('live context-overflow recovery clears the failed attempt before and after success', () => {
     let entries = applyChatEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
     entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'context_length_exceeded' } });
