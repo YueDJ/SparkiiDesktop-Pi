@@ -19,9 +19,9 @@ import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/
 import { RadarOpportunityDetail } from '../agents/tender-radar/surface/components/radar-opportunity-detail.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
 import { Ticker } from '../agents/tender-radar/surface/components/radar-ticker.js';
-import { applyOpportunityWriteToTender } from '../agents/tender-radar/surface/conflict.js';
+import { applyClaimOwner, applyOpportunityWriteToTender, clearReleasedOwner } from '../agents/tender-radar/surface/conflict.js';
 import type { BidImporter } from '../agents/tender-radar/surface/bid-import.js';
-import { DEFAULT_FILTERS, deadlineShort, writeConfirmCopy, type Opportunity } from '../agents/tender-radar/surface/model.js';
+import { DEFAULT_FILTERS, deadlineShort, followersOf, ownerDisplay, writeConfirmCopy, type Opportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 import type { RadarCapabilitySnapshotLike } from '../agents/tender-radar/surface/capability-gates.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
@@ -833,6 +833,7 @@ describe('评审 BLOCK 补丁 · B3/B4/B6 + 非阻塞建议', () => {
       expect(row.stage).toBe('won');
       expect(row.claim?.userId).toBe('u2');
       expect(row.claim?.userName).toBe('李四');
+      expect(ownerDisplay(row as unknown as Opportunity).value).toBe('李四');
     }
   });
 
@@ -879,4 +880,81 @@ describe('评审 BLOCK 补丁 · B3/B4/B6 + 非阻塞建议', () => {
   });
 
 
+});
+
+describe('D3 残留 · active claim 优先于 legacy followUp owner', () => {
+  it('active claim wins over stale followUp.ownerName; applyClaimOwner syncs followUp; release clears owner; no-claim fallback kept', () => {
+    const stale = { ...TENDER, followUp: { status: 'lost', ownerUserId: 'u0', ownerName: '旧管理员', updatedAt: '2026-12-24T10:00:00+08:00' } } as unknown as Opportunity;
+    expect(ownerDisplay(stale).value).toBe('旧管理员');
+    const withClaim = { ...stale, claim: { userId: 'u1', userName: '当前用户', claimedAt: '2026-12-24T20:00:00+08:00' } } as unknown as Opportunity;
+    expect(ownerDisplay(withClaim)).toMatchObject({ value: '当前用户' });
+    expect(followersOf(withClaim, []).find((row) => row.key === 'claim')?.value).toBe('当前用户');
+    expect(ownerDisplay({ ...withClaim, archiveState: 'archived' } as unknown as Opportunity).value).toBe('当前用户');
+
+    const claimResult = { userId: 'u1', userName: '当前用户', claimedAt: '2026-12-24T20:00:00+08:00', revision: 502, contentVersion: 1, attachmentsVersion: 1, archiveState: 'active', archivedAt: null, archiveReason: null } as never;
+    const synced = applyClaimOwner(stale as never, claimResult) as unknown as Opportunity;
+    expect((synced as unknown as { followUp?: { ownerName?: string; ownerUserId?: string } }).followUp).toMatchObject({ ownerName: '当前用户', ownerUserId: 'u1' });
+    expect(ownerDisplay(synced).value).toBe('当前用户');
+
+    const released = clearReleasedOwner(synced as never) as unknown as Opportunity;
+    expect((released as unknown as { followUp?: { ownerName?: string; ownerUserId?: string } }).followUp?.ownerName).toBeUndefined();
+    expect(ownerDisplay(released).value).toBe('未认领');
+
+    // No active claim: legacy followUp fallback (and missing-name handling) unchanged.
+    const legacy = { ...TENDER, followUp: { status: 'following', ownerUserId: 'u0', ownerName: '旧管理员', updatedAt: '2026-12-24T10:00:00+08:00' } } as unknown as Opportunity;
+    expect(ownerDisplay(legacy).value).toBe('旧管理员');
+    const onlyId = { ...TENDER, followUp: { status: 'following', ownerUserId: 'user-1234567890abcdef', updatedAt: '2026-12-24T10:00:00+08:00' } } as unknown as Opportunity;
+    expect(ownerDisplay(onlyId).value).toBe('某成员');
+  });
+
+  it('surface claim → release → reclaim keeps 认领人 consistent despite stale legacy followUp.ownerName', async () => {
+    const f = createFixture();
+    const staleFollowUp = { status: 'lost', ownerUserId: 'u0', ownerName: '旧管理员', updatedAt: '2026-12-24T10:00:00+08:00' };
+    const baseline = { ...TENDER, claim: undefined, stage: 'lead', paused: false, followUp: staleFollowUp };
+    let claimCalls = 0;
+    let releaseCalls = 0;
+    baseRoutes(f.transport, (request) => {
+      if (request.path === '/v1/tenders' && request.method === 'GET') return json({ items: [baseline], page: { hasMore: false } });
+      if (request.path === '/v1/tenders/tender_1' && request.method === 'GET') {
+        // Platform keeps legacy followUp stale even after claim/release (reproducible residue).
+        return json({ ...baseline, attachments: [], versions: [] });
+      }
+      if (request.path === '/v1/tenders/tender_1/claim' && request.method === 'POST') {
+        claimCalls += 1;
+        return json({ userId: 'u1', userName: '张三', claimedAt: '2026-12-24T20:00:00+08:00', revision: 500 + claimCalls });
+      }
+      if (request.path === '/v1/tenders/tender_1/claim' && request.method === 'DELETE') {
+        releaseCalls += 1;
+        return json({ released: true, revision: 510 + releaseCalls });
+      }
+      return undefined;
+    });
+    f.renderSurface();
+    fireEvent.click(await screen.findByTestId('tender-row-tender_1'));
+    await screen.findByTestId('who-follows');
+    const claimRow = () => document.querySelector('[data-who="claim"]') as HTMLElement;
+    expect(claimRow().textContent).toContain('旧管理员');
+
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    let dialog = await screen.findByRole('dialog', { name: '认领并跟进' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认认领' }));
+    await waitFor(() => expect(f.transport.filtered('POST', '/v1/tenders/tender_1/claim')).toHaveLength(1));
+    await waitFor(() => expect(claimRow().textContent).toContain('张三'));
+    expect(claimRow().textContent).not.toContain('旧管理员');
+
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    dialog = await screen.findByRole('dialog', { name: '取消认领' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认取消' }));
+    await waitFor(() => expect(f.transport.filtered('DELETE', '/v1/tenders/tender_1/claim')).toHaveLength(1));
+    await waitFor(() => expect(claimRow().textContent).toContain('未认领'));
+    expect(claimRow().textContent).not.toContain('旧管理员');
+    expect(claimRow().textContent).not.toContain('张三');
+
+    fireEvent.click(screen.getByTestId('claim-toggle'));
+    dialog = await screen.findByRole('dialog', { name: '认领并跟进' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认认领' }));
+    await waitFor(() => expect(f.transport.filtered('POST', '/v1/tenders/tender_1/claim')).toHaveLength(2));
+    await waitFor(() => expect(claimRow().textContent).toContain('张三'));
+    expect(claimRow().textContent).not.toContain('旧管理员');
+  });
 });

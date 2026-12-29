@@ -1,4 +1,4 @@
-import type { AccountMatch, OpportunityWriteResult, Stage, Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
+import type { AccountMatch, OpportunityWriteResult, Stage, Tender, TenderClaim, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
 
 const STAGE_VALUES = new Set(['lead', 'following', 'bidding', 'submitted', 'won', 'lost']);
 const isStage = (value: unknown): value is Stage => typeof value === 'string' && STAGE_VALUES.has(value);
@@ -211,6 +211,24 @@ export function mergeConflictCurrentIntoTender(item: Tender, current: TenderConf
 }
 
 /**
+ * Claim success write-back: active claim is the source of truth for the current owner.
+ * Sync the legacy followUp owner display fields from the claim response so a stale
+ * historical ownerName (old /status residue) can never shadow the new claimer.
+ */
+export function applyClaimOwner(item: Tender, claim: TenderClaim): Tender {
+  const next: Tender = { ...item, claim };
+  if (next.followUp) {
+    const followUp = { ...next.followUp };
+    const userId = typeof claim.userId === 'string' ? claim.userId.trim() : '';
+    const userName = typeof claim.userName === 'string' ? claim.userName.trim() : '';
+    if (userId) followUp.ownerUserId = userId; else delete followUp.ownerUserId;
+    if (userName) followUp.ownerName = userName; else delete followUp.ownerName;
+    next.followUp = followUp;
+  }
+  return next;
+}
+
+/**
  * Release (DELETE /tenders/:id/claim) success removes the local owner facts immediately:
  * claim is deleted and followUp.ownerName/ownerUserId are cleared; other followUp facts stay.
  * Kept separate from applyWriteLifecycle so missing additive fields elsewhere remain non-overwriting.
@@ -283,8 +301,11 @@ export function applyOpportunityWriteToTender(item: Tender, result: OpportunityW
     status: result.status,
     updatedAt: result.updatedAt || previousFollow?.updatedAt || item.updatedAt,
     ...(result.ownerId ? { ownerUserId: result.ownerId } : {}),
-    ...(result.ownerId && result.ownerName ? { ownerName: result.ownerName } : {}),
   } as NonNullable<Tender['followUp']>;
+  if (result.ownerId) {
+    if (result.ownerName) followUp.ownerName = result.ownerName;
+    else if (previousFollow?.ownerUserId !== result.ownerId) delete followUp.ownerName;
+  }
   if (!result.ownerId) {
     delete (followUp as Partial<typeof followUp>).ownerUserId;
     delete (followUp as Partial<typeof followUp>).ownerName;
