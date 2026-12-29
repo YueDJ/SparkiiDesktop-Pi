@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from 'react';
 import type { ReviewDecision, ReviewItem } from '../../../../shared/contract-review/domain.js';
 import {
   decisionFor,
@@ -31,6 +32,23 @@ export function FindingList(props: FindingListProps) {
   const { items, decisions, counts, filter, onFilterChange, selectedId, onSelect } = props;
   const filtered = filterFindings(items, decisions, filter);
   const groups = groupFindings(filtered);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusTab = (index: number) => {
+    const next = FILTERS[index];
+    if (!next) return;
+    onFilterChange(next.id);
+    tabRefs.current[index]?.focus();
+  };
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % FILTERS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + FILTERS.length) % FILTERS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = FILTERS.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    focusTab(nextIndex);
+  };
   const countFor = (id: FindingFilter): number => {
     if (id === 'all') return counts.total;
     if (id === 'mustFix') return counts.mustFix;
@@ -42,22 +60,27 @@ export function FindingList(props: FindingListProps) {
   return (
     <section className="cr-pane cr-findings-pane" data-testid="finding-list" aria-label="发现列表">
       <div className="cr-pane-head cr-finding-tabs" role="tablist" aria-label="筛选发现">
-        {FILTERS.map((f) => (
+        {FILTERS.map((f, index) => (
           <button
             key={f.id}
+            ref={(node) => { tabRefs.current[index] = node; }}
             type="button"
             role="tab"
+            id={`finding-tab-${f.id}`}
             aria-selected={filter === f.id}
+            aria-controls="finding-tabpanel"
             aria-label={f.label}
+            tabIndex={filter === f.id ? 0 : -1}
             data-testid={f.testId}
             className={`cr-ftab ${filter === f.id ? 'on' : ''} ${f.tone ? `cr-ftab--${f.tone}` : ''}`}
             onClick={() => onFilterChange(f.id)}
+            onKeyDown={(event) => onTabKeyDown(event, index)}
           >
             {f.label} <span className="cr-ftab-count">{countFor(f.id)}</span>
           </button>
         ))}
       </div>
-      <div className="cr-flist" role="tabpanel">
+      <div className="cr-flist" role="tabpanel" id="finding-tabpanel" aria-labelledby={`finding-tab-${filter}`} tabIndex={0}>
         {groups.length === 0 ? (
           <div className="cr-empty" data-testid="finding-list-empty">
             {filter === 'needsLegal' ? '暂无标记需法务确认的发现' : '当前筛选下暂无发现'}

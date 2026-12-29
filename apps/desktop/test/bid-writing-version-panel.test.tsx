@@ -15,6 +15,7 @@
  * 两条都要求：卸载后迟到的失败不写状态、也不留 unhandled rejection。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import VersionPanel from '../agents/bid-writing/surface/version-panel.js';
 
@@ -127,7 +128,7 @@ describe('版本历史列表', () => {
 });
 
 describe('恢复这一版', () => {
-  it('asks for confirmation and then restores exactly that version', async () => {
+  it('uses the in-app ConfirmModal (no window.confirm) and restores exactly that version', async () => {
     makeStore(history());
     const confirm = vi.fn(() => true);
     vi.stubGlobal('confirm', confirm);
@@ -137,23 +138,43 @@ describe('恢复这一版', () => {
     await screen.findByTestId('version-preview');
     fireEvent.click(screen.getByTestId('version-restore'));
 
+    const modal = await screen.findByTestId('version-restore-confirm');
+    expect(modal.getAttribute('role')).toBe('dialog');
+    expect(modal.textContent).toContain('把当前稿恢复到 v1？');
+    expect(modal.textContent).toContain('当前内容会先存成一条新版本（历史不会被覆盖），恢复后的正文再存一条新版本。');
+    expect(onRestore).not.toHaveBeenCalled();
+    const confirmButton = screen.getByTestId('version-restore-confirm-confirm');
+    expect(confirmButton.textContent).toContain('确认恢复');
+    fireEvent.click(confirmButton);
+
     await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0]).toContain('v1');
+    await waitFor(() => expect(screen.queryByTestId('version-restore-confirm')).toBeNull());
     expect(onRestore.mock.calls[0][0]).toMatchObject({ version: 1 });
+    expect(confirm).not.toHaveBeenCalled();
   });
 
-  it('does nothing when the confirmation is dismissed', async () => {
+  it('does nothing when the confirmation is dismissed (button, Esc or backdrop) and keeps the panel open', async () => {
     makeStore(history());
-    vi.stubGlobal('confirm', vi.fn(() => false));
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
     const { onRestore } = renderPanel();
 
     fireEvent.click(await screen.findByTestId('version-row-2'));
     await screen.findByTestId('version-preview');
     fireEvent.click(screen.getByTestId('version-restore'));
+    await screen.findByTestId('version-restore-confirm');
+    fireEvent.click(screen.getByTestId('version-restore-confirm-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('version-restore-confirm')).toBeNull());
+    expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
 
-    await waitFor(() => expect(screen.getByTestId('version-restore')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('version-restore'));
+    await screen.findByTestId('version-restore-confirm');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('version-restore-confirm')).toBeNull());
+    // Esc 只关确认框，不关版本历史面板。
+    expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
     expect(onRestore).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
   });
 });
 
@@ -374,15 +395,15 @@ describe('恢复失败', () => {
     const rejections = watchUnhandledRejections();
     try {
       makeStore(history());
-      vi.stubGlobal('confirm', vi.fn(() => true));
       const onRestore = vi.fn(async () => { throw new Error('EBUSY: 目标文件被占用'); });
       renderPanel(onRestore);
 
       fireEvent.click(await screen.findByTestId('version-row-1'));
       await screen.findByTestId('version-preview');
       fireEvent.click(screen.getByTestId('version-restore'));
+      fireEvent.click(await screen.findByTestId('version-restore-confirm-confirm'));
 
-      // 红：失败后按钮一直是 disabled 的「正在恢复…」。
+      // 失败后按钮仍是 disabled 的「正在恢复…」。
       await waitFor(() => expect(screen.getByTestId('version-restore').textContent).toContain('恢复这一版'));
       expect(screen.getByTestId('version-restore').hasAttribute('disabled')).toBe(false);
 
@@ -394,6 +415,7 @@ describe('恢复失败', () => {
       // 同一个按钮就是重试入口：下一次成功，错误必须消失。
       onRestore.mockResolvedValueOnce(true);
       fireEvent.click(screen.getByTestId('version-restore'));
+      fireEvent.click(await screen.findByTestId('version-restore-confirm-confirm'));
       await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(2));
       await waitFor(() => expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('true'));
 
@@ -408,7 +430,6 @@ describe('恢复失败', () => {
     const rejections = watchUnhandledRejections();
     try {
       makeStore(history());
-      vi.stubGlobal('confirm', vi.fn(() => true));
       let fail!: (reason: unknown) => void;
       const onRestore = vi.fn(() => new Promise<boolean>((_resolve, reject) => { fail = reject; }));
       const { unmount } = render(
@@ -417,6 +438,7 @@ describe('恢复失败', () => {
       fireEvent.click(await screen.findByTestId('version-row-1'));
       await screen.findByTestId('version-preview');
       fireEvent.click(screen.getByTestId('version-restore'));
+      fireEvent.click(await screen.findByTestId('version-restore-confirm-confirm'));
       await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
       unmount();
       fail(new Error('面板已关闭'));
@@ -425,5 +447,89 @@ describe('恢复失败', () => {
     } finally {
       rejections.stop();
     }
+  });
+});
+
+function PanelHarness({ onRestore = vi.fn(async () => true), onClose }: { onRestore?: (v: any) => Promise<boolean>; onClose?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>版本 v2</button>
+      {open && (
+        <VersionPanel
+          sessionId="s1"
+          chapters={CHAPTERS}
+          currentVersion={2}
+          onRestore={onRestore}
+          onClose={() => { setOpen(false); onClose?.(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+describe('B-12 版本历史弹窗可访问性与恢复守卫', () => {
+  it('Esc 关闭、遮罩关闭，关闭后焦点还给触发按钮', async () => {
+    makeStore(history());
+    render(<PanelHarness />);
+    const trigger = screen.getByRole('button', { name: '版本 v2' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    await screen.findByRole('dialog', { name: '版本历史' });
+    await screen.findAllByTestId(/^version-row-/);
+    const close = screen.getByRole('button', { name: '关闭' });
+    expect(document.activeElement).toBe(close);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '版本历史' })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    await screen.findByRole('dialog', { name: '版本历史' });
+    fireEvent.click(screen.getByTestId('version-backdrop'));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '版本历史' })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('Tab 焦点在面板内循环（首尾互跳）', async () => {
+    makeStore(history());
+    renderPanel();
+    await screen.findAllByTestId(/^version-row-/);
+    const close = screen.getByRole('button', { name: '关闭' });
+    const last = screen.getByTestId('version-restore');
+    close.focus();
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+  });
+
+  it('恢复中禁止 Esc/遮罩/关闭按钮，并显示「正在恢复…」；失败错误留在面板内', async () => {
+    makeStore(history());
+    let finish!: (value: boolean) => void;
+    const onRestore = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const { onClose } = renderPanel(onRestore);
+    fireEvent.click(await screen.findByTestId('version-row-1'));
+    await screen.findByTestId('version-preview');
+    fireEvent.click(screen.getByTestId('version-restore'));
+    fireEvent.click(await screen.findByTestId('version-restore-confirm-confirm'));
+    await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('version-restoring').textContent).toContain('正在恢复…');
+    expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('version-restore') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('version-backdrop'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
+
+    finish(false);
+    await waitFor(() => expect(screen.getByTestId('version-panel-error').textContent).toContain('恢复该版本失败'));
+    expect(screen.getByTestId('version-panel-error').getAttribute('data-empty')).toBe('false');
+    expect(screen.getByRole('dialog', { name: '版本历史' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });

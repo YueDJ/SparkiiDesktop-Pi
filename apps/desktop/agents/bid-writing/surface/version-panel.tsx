@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadIndex, restoreFile, type VersionMeta } from './version-store.js';
-import { StatusSlot } from '../../../shared/feedback/index.js';
+import { ConfirmModal, StatusSlot } from '../../../shared/feedback/index.js';
 import { runWithLoading, withDetail } from '../../../shared/run-with-loading.js';
 
 /** 索引读失败时的文案：说发生了什么 + 下一步做什么（`docs/design/evidence-rules.md`）。 */
@@ -62,12 +62,71 @@ export default function VersionPanel({
   const [indexReload, setIndexReload] = useState(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   // 面板是否还挂着：恢复走完前用户可能已经把它关了，那时一个状态都不许写。
   const aliveRef = useRef(true);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const restoringRef = useRef(false);
+  restoringRef.current = restoring;
+  const confirmingRef = useRef(false);
+  confirmingRef.current = confirming;
+
   useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
+  }, []);
+
+  // 打开聚焦关闭按钮；Esc 关闭（恢复中/确认中不越权）；Tab 焦点圈在面板（或确认框）内；
+  // 卸载时把焦点还给触发按钮（顶栏「版本 vX」）。
+  useEffect(() => {
+    previousFocusRef.current = (document.activeElement as HTMLElement | null) ?? null;
+    closeBtnRef.current?.focus();
+    const focusables = (root: Element | null) => {
+      if (!root) return [] as HTMLElement[];
+      return Array.from(root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 确认框打开时由 ConfirmModal 自己处理 Esc（只关确认框）。
+        if (confirmingRef.current) return;
+        if (restoringRef.current) return;
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const root = confirmingRef.current
+        ? document.querySelector('[data-testid="version-restore-confirm"]')
+        : dialogRef.current;
+      const nodes = focusables(root);
+      if (nodes.length === 0) return;
+      const first = nodes[0]!;
+      const last = nodes[nodes.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !root?.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      const back = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (back && back.isConnected && typeof back.focus === 'function') {
+        try { back.focus(); } catch { /* noop */ }
+      }
+    };
   }, []);
 
   /**
@@ -135,17 +194,10 @@ export default function VersionPanel({
     chapters.find((c) => c.file === file) ?? { id: file, title: file }
   ), [chapters]);
 
-  const restore = useCallback(() => {
-    if (!current) return;
-    // 确认放在守卫之外（恢复不是「发消息」，不该被「先确认项目信息」拦住），
-    // 但绝不静默换稿：用户得先看到要回到哪一版。
-    const ok = window.confirm(
-      `把当前稿恢复到 v${current.version}？\n\n当前内容会先存成一条新版本（历史不会被覆盖），恢复后的正文再存一条新版本。`,
-    );
-    if (!ok) return;
+  const restore = useCallback((target: VersionMeta) => {
     setRestoring(true);
     setError('');
-    void runWithLoading(() => onRestore(current), {
+    void runWithLoading(() => onRestore(target), {
       isCancelled: () => !aliveRef.current,
       // 回调返回 false 也是失败（写盘被拒），只不一定是异常。
       onValue: (done) => {
@@ -160,21 +212,44 @@ export default function VersionPanel({
       onError: (detail) => setError(withDetail(RESTORE_FAILED, detail)),
       onSettled: () => setRestoring(false),
     });
-  }, [current, onRestore]);
+  }, [onRestore]);
+
+  const requestRestore = useCallback(() => {
+    if (!current || restoring) return;
+    // 确认放在守卫之外（恢复不是「发消息」，不该被「先确认项目信息」拦住），
+    // 但绝不静默换稿：用户得先看到要回到哪一版。走应用内 ConfirmModal，不用原生 confirm。
+    setError('');
+    setConfirming(true);
+  }, [current, restoring]);
 
   return (
-    <div className="bw-version-backdrop" role="presentation" onClick={onClose}>
+    <>
+    <div
+      className="bw-version-backdrop"
+      role="presentation"
+      data-testid="version-backdrop"
+      onClick={() => { if (!restoringRef.current && !confirmingRef.current) onClose(); }}
+    >
       <div
         className="bw-version-panel"
         role="dialog"
         aria-modal="true"
         aria-label="版本历史"
+        aria-busy={restoring || undefined}
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bw-version-head">
           <b>版本历史</b>
           <span className="bw-hint">每次保存都会留一版；恢复不会覆盖历史</span>
-          <button type="button" className="bw-btn bw-btn-small" onClick={onClose}>关闭</button>
+          {restoring && <span className="bw-hint" role="status" data-testid="version-restoring">正在恢复…</span>}
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="bw-btn bw-btn-small"
+            disabled={restoring}
+            onClick={() => { if (!restoringRef.current) onClose(); }}
+          >关闭</button>
         </div>
         <div className="bw-version-body">
           <ul className="bw-version-list">
@@ -257,7 +332,7 @@ export default function VersionPanel({
                 className="bw-btn bw-btn-primary"
                 data-testid="version-restore"
                 disabled={!current || restoring}
-                onClick={() => void restore()}
+                onClick={requestRestore}
               >
                 {restoring ? '正在恢复…' : `恢复这一版（v${current?.version ?? ''}）`}
               </button>
@@ -266,5 +341,24 @@ export default function VersionPanel({
         </div>
       </div>
     </div>
+    {confirming && current ? (
+      <ConfirmModal
+        title="恢复历史版本"
+        confirmLabel="确认恢复"
+        cancelLabel="取消"
+        testId="version-restore-confirm"
+        onClose={() => setConfirming(false)}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          const target = current;
+          setConfirming(false);
+          restore(target);
+        }}
+      >
+        <p>把当前稿恢复到 v{current.version}？</p>
+        <p>当前内容会先存成一条新版本（历史不会被覆盖），恢复后的正文再存一条新版本。</p>
+      </ConfirmModal>
+    ) : null}
+    </>
   );
 }

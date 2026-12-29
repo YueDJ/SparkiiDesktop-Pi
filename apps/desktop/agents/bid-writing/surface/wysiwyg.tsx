@@ -429,6 +429,20 @@ export default function WysiwygEditor({
     <div className="bw-wysiwyg">
       <div className="bw-wysiwyg-bar">
         <span className="bw-wysiwyg-hint">{editing ? '编辑整章 Markdown' : '点击正文进入源码编辑'}</span>
+        {!editing && (
+          <button
+            type="button"
+            className="bw-btn bw-btn-small"
+            data-testid="wysiwyg-edit-body"
+            onClick={() => beginEdit(fallbackEditId ?? undefined)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                beginEdit(fallbackEditId ?? undefined);
+              }
+            }}
+          >编辑正文</button>
+        )}
         {/* 渠道 2 之外的固定一行摘要：明细进弹窗（失败清单 JSON + 复制）。 */}
         {!editing && failures.length > 0 && onOpenFigureFailures && (
           <button

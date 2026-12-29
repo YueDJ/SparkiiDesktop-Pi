@@ -3555,21 +3555,23 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
     const listWizard = wizardOpen ? (
       <div className="bw-wizard">
         <div className="bw-wizard-steps">
-          <span className={wizardStep === 1 ? 'active' : ''}>① 基本信息</span>
-          <span className={wizardStep === 2 ? 'active' : ''}>② 项目资料</span>
-          <span className={wizardStep === 3 ? 'active' : ''}>③ 知识库</span>
+          <span className={wizardStep === 1 ? 'active' : ''} aria-current={wizardStep === 1 ? 'step' : undefined}>① 基本信息</span>
+          <span className={wizardStep === 2 ? 'active' : ''} aria-current={wizardStep === 2 ? 'step' : undefined}>② 项目资料</span>
+          <span className={wizardStep === 3 ? 'active' : ''} aria-current={wizardStep === 3 ? 'step' : undefined}>③ 知识库</span>
         </div>
         {wizardStep === 1 && (
           <>
-            <label>项目名称（必填）</label>
+            <label htmlFor="bw-wizard-name">项目名称（必填）</label>
             <input
+              id="bw-wizard-name"
               value={draftName}
               aria-invalid={Boolean(wizardError)}
+              aria-describedby={wizardError ? 'bw-wizard-name-error' : undefined}
               onChange={(e) => { setDraftName(e.target.value); if (wizardError) setWizardError(''); }}
               onKeyDown={(e) => { if (e.key === 'Enter') void nextWizardStep(); }}
               placeholder="如：智慧园区智能化项目 · 投标文件"
             />
-            {wizardError && <div className="bw-field-error" role="alert">{wizardError}</div>}
+            {wizardError && <div id="bw-wizard-name-error" className="bw-field-error" role="alert">{wizardError}</div>}
           </>
         )}
         {wizardStep === 2 && (
@@ -3776,7 +3778,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           onClick={() => void exportProject()}
         >导出 Word</button>
       </div>
-      {/* 会话加载失败：独立成一态（带重挨），不把空壳当成「项目就是这样」。
+      {/* 会话加载失败：独立成一态（带重试），不把空壳当成「项目就是这样」。
           这是持久的失败态而非瞬时提示，占一行是它该占的位置。 */}
       {sessionLoadError && (
         <div className="bw-status bw-status-error bw-session-load-error" role="alert" data-testid="session-load-error">
@@ -3786,7 +3788,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
             className="bw-btn bw-btn-small"
             data-testid="session-load-retry"
             onClick={() => setSessionReload((value) => value + 1)}
-          >重挨</button>
+          >重试</button>
           <button type="button" className="bw-btn bw-btn-small" onClick={openProjectList}>← 项目列表</button>
         </div>
       )}
@@ -3965,8 +3967,9 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
               </div>
             </div>
             <div className="bw-setup-col bw-setup-wide">
-              <div className="bw-col-title">补充需求 / 写作要求（选填）</div>
+              <label className="bw-col-title" htmlFor="bw-setup-req">补充需求 / 写作要求（选填）</label>
               <textarea
+                id="bw-setup-req"
                 className="bw-setup-req"
                 value={setupReq}
                 onChange={(e) => setSetupReq(e.target.value)}
@@ -4064,6 +4067,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           <div className="bw-col-title bw-conv-title">资料检索</div>
           <div className="bw-outline-search">
             <input
+              aria-label="搜索项目资料"
               value={materialQuery}
               onChange={(e) => setMaterialQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void searchMaterials(); }}
@@ -4082,6 +4086,7 @@ export default function BidWritingSurface(props: AgentSurfaceProps & { draft?: b
           </div>
           <div className="bw-outline-search">
             <input
+              aria-label="搜索对话"
               value={convQuery}
               onChange={(e) => setConvQuery(e.target.value)}
               placeholder="搜索对话…"

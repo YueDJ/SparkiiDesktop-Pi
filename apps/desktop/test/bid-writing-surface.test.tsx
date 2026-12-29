@@ -1707,6 +1707,9 @@ describe('会话加载失败', () => {
       expect(error.textContent).not.toContain('未知错误');
       expect(screen.queryByText(/还没有大纲/)).toBeNull();
 
+      // 重试按钮文案必须是「重试」，不是录入错字。
+      expect(screen.getByTestId('session-load-retry').textContent).toBe('重试');
+
       // 重试 = 真的再走一遍加载。
       api.workspaceRead.mockImplementation(readOk);
       fireEvent.click(screen.getByTestId('session-load-retry'));
@@ -1805,5 +1808,42 @@ describe('新增章节写盘失败', () => {
     // 章节文件没落地，就不许在 project.json 里留一个指向它的条目。
     expect(api.workspaceWrite.mock.calls.some((c: any[]) => c[0].path === 'project.json')).toBe(false);
     expect(screen.queryAllByTestId(/^chapter-status-/).length).toBe(2);
+  });
+});
+
+describe('C-04 标书表单标签程序化关联', () => {
+  it('新建向导：项目名称可通过 label 找到，错误 aria-describedby 关联，步骤条 aria-current=step', async () => {
+    const api = makeApi({ sessions: [], project: null });
+    (window as any).sparkii = api;
+    renderSurface(api);
+    fireEvent.click(await screen.findByText('＋ 新建项目'));
+
+    const nameInput = screen.getByLabelText('项目名称（必填）') as HTMLInputElement;
+    expect(nameInput).toBeTruthy();
+    const currentStep = document.querySelector('[aria-current="step"]');
+    expect(currentStep?.textContent).toContain('基本信息');
+
+    fireEvent.click(screen.getByText('下一步'));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/项目名称/);
+    expect(alert.id).toBeTruthy();
+    expect(nameInput.getAttribute('aria-describedby')).toContain(alert.id);
+
+    fireEvent.change(nameInput, { target: { value: '无障碍标书' } });
+    fireEvent.click(screen.getByText('下一步'));
+    expect(await screen.findByText(/项目私有资料/)).toBeTruthy();
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toContain('项目资料');
+  });
+
+  it('准备阶段补充需求与资料/对话搜索框都有程序化名称', async () => {
+    const api = makeApi({ sessions: [], project: projectFixture({ status: 'setup' }) });
+    (window as any).sparkii = api;
+    renderSurface(api, 's1');
+    await screen.findByText(/准备阶段 · 尚未开始写作/);
+
+    const req = screen.getByLabelText('补充需求 / 写作要求（选填）') as HTMLTextAreaElement;
+    expect(req.tagName).toBe('TEXTAREA');
+    expect(screen.getByLabelText('搜索项目资料').getAttribute('placeholder')).toBe('搜索项目资料…');
+    expect(screen.getByLabelText('搜索对话').getAttribute('placeholder')).toBe('搜索对话…');
   });
 });

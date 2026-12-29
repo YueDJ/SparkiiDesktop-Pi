@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChatMessage, Markdown } from '@sparkii/ui';
 import { StandardChatSurface, type StandardChatProps } from '../../../src/surface/standard-chat.js';
-import { KnowledgeDatasetPicker } from '../../../src/surface/KnowledgeDatasetPicker.js';
+import {
+  KnowledgeDatasetPicker,
+  loadRagDatasets,
+  type RagDatasetLoadState,
+} from '../../../src/surface/KnowledgeDatasetPicker.js';
 import {
   KnowledgeAnswerBubble,
   parseKnowledgeTurn,
@@ -35,6 +39,8 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
   const sessionKey = sessionId ?? `draft:${agent.id}`;
   const [bySession, setBySession] = useState<Record<string, KnowledgeSelection>>({});
   const [resolvedDefault, setResolvedDefault] = useState<KnowledgeSelection | null>(null);
+  const [datasetLoad, setDatasetLoad] = useState<RagDatasetLoadState>({ status: 'loading' });
+  const [datasetReload, setDatasetReload] = useState(0);
   const [openDocState, setOpenDocState] = useState<{
     entryId: string;
     docKey: string;
@@ -85,22 +91,28 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
     })();
   }, [sessionId, session.entries, title, api]);
 
+  // 知识库列表只在这里读一次：默认选库与顶栏选库器共享同一份三态结果（loading/ok/error）。
   useEffect(() => {
     let cancelled = false;
+    setDatasetLoad({ status: 'loading' });
     void Promise.all([
-      api.listRagDatasets?.() ?? Promise.resolve({ ok: false as const }),
-      api.getSettings?.() ?? Promise.resolve({}),
+      loadRagDatasets(api),
+      Promise.resolve(api.getSettings?.()).catch(() => ({})),
     ]).then(([listed, settings]) => {
       if (cancelled) return;
-      const datasets = listed && typeof listed === 'object' && 'ok' in listed && listed.ok
-        ? (listed.datasets ?? [])
-        : [];
+      setDatasetLoad(listed);
+      const datasets = listed.status === 'ok' ? listed.datasets : [];
       setResolvedDefault(defaultSelection(agent.id, settings, datasets));
-    }).catch(() => {
-      if (!cancelled) setResolvedDefault({ mode: 'ids', datasetIds: [] });
+    }).catch((reason: unknown) => {
+      if (cancelled) return;
+      const detail = reason instanceof Error && reason.message
+        ? reason.message
+        : (reason ? String(reason) : '');
+      setDatasetLoad({ status: 'error', error: detail || '知识库服务未连接' });
+      setResolvedDefault({ mode: 'ids', datasetIds: [] });
     });
     return () => { cancelled = true; };
-  }, [api, agent.id]);
+  }, [api, agent.id, datasetReload]);
 
   // 重挂载/打开历史会话时从主进程回读该会话保存的选库，避免 picker 回落默认库后
   // 追问把会话 selection 改写错库。
@@ -157,6 +169,8 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
         <KnowledgeDatasetPicker
           api={api}
           value={selection}
+          state={datasetLoad}
+          onRetry={() => setDatasetReload((value) => value + 1)}
           onChange={(next) => {
             setBySession((prev) => ({ ...prev, [sessionKey]: next }));
             void api.setSessionKnowledge?.(sessionKey, next);
@@ -169,6 +183,15 @@ export default function KnowledgeQaSurface(props: StandardChatProps) {
         const saved = sessionId && !bySession[key] ? await readSavedSelection(sessionId) : null;
         const current = bySession[key] ?? saved ?? resolvedDefault;
         if (!current || (current.mode === 'ids' && current.datasetIds.length === 0)) {
+          if (datasetLoad.status === 'error') {
+            throw new Error(`知识库平台不可用：知识库列表读取失败（${datasetLoad.error}），请稍后重试或检查平台连接`);
+          }
+          if (datasetLoad.status === 'loading') {
+            throw new Error('知识库列表尚未读取完成，请稍后重试');
+          }
+          if (datasetLoad.datasets.length === 0) {
+            throw new Error('暂无可用知识库，请先在设置 → 知识与数据中连接或创建知识库');
+          }
           throw new Error('请选择知识库');
         }
         const result = await api.setSessionKnowledge?.(key, current);
