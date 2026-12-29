@@ -332,13 +332,14 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[], fallbackSourceId?
     }
     if (role === 'assistant') {
       const failure = assistantFailureOf(message, text, thinking);
+      const failedAssistant = Boolean(failure.errorMessage) || failure.stopReason === 'error';
       pushMessage(out, 'assistant', text, thinking, provider, {
         ...(failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
         ...(failure.stopReason ? { stopReason: failure.stopReason } : {}),
         ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
         ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
         ...(messageTimestamp !== undefined ? { timestamp: messageTimestamp } : {}),
-        ...(sourceEntryId ? { sourceEntryId } : {}),
+        ...(failedAssistant && sourceEntryId ? { sourceEntryId } : {}),
       });
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -525,9 +526,9 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
         ...(role === 'assistant' && typeof record.problemCode === 'string' ? { problemCode: record.problemCode } : {}),
         ...(role === 'assistant' && typeof record.traceId === 'string' ? { traceId: record.traceId } : {}),
         ...(role === 'assistant' && typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? { timestamp: record.timestamp } : {}),
-        ...(role === 'assistant' && typeof record.id === 'string' && record.id
-          ? { sourceEntryId: record.id }
-          : role === 'assistant' ? { sourceEntryId: `seq-msg:${index}` } : {}),
+        ...(role === 'assistant' && (failure.errorMessage || record.stopReason === 'error')
+          ? { sourceEntryId: typeof record.id === 'string' && record.id ? record.id : `seq-msg:${index}` }
+          : {}),
       });
     }
   }
