@@ -27,6 +27,10 @@ import {
 export interface Block {
   id: string;
   content: string;
+  /** Raw text before the first block anchor (first block only). */
+  lead?: string;
+  /** Original anchor literal when parsed from an anchored file. */
+  anchor?: string;
 }
 
 export interface MergeOutcome {
@@ -40,7 +44,12 @@ export interface MergeOutcome {
  * 这里只做形状适配（三方合并只关心 id + content），不再自己写锚点正则。
  */
 export function parseBlocks(text: string): Block[] {
-  return parseSharedBlocks(text).map((block) => ({ id: block.id, content: block.content }));
+  return parseSharedBlocks(text).map((block, index) => ({
+    id: block.id,
+    content: block.content,
+    ...(index === 0 && block.lead !== undefined ? { lead: block.lead } : {}),
+    ...(block.anchor !== undefined ? { anchor: block.anchor } : {}),
+  }));
 }
 
 export function serializeBlocks(blocks: Block[]): string {
@@ -62,8 +71,9 @@ function byId(blocks: Block[]): Map<string, string> {
  * the AI changed (other blocks may be omitted).
  */
 export function threeWayMerge(base: string, current: string, patch: string): MergeOutcome {
+  const currentBlocks = parseBlocks(current);
   const baseMap = byId(parseBlocks(base));
-  const curMap = byId(parseBlocks(current));
+  const curMap = byId(currentBlocks);
   const patchMap = byId(parseBlocks(patch));
   const conflicts: string[] = [];
   const applied: string[] = [];
@@ -98,11 +108,15 @@ export function threeWayMerge(base: string, current: string, patch: string): Mer
   }
 
   // Preserve original order: current order first, then any new patched blocks.
-  const order: string[] = parseBlocks(current).map((b) => b.id);
+  const order: string[] = currentBlocks.map((b) => b.id);
   for (const id of patchMap.keys()) if (!order.includes(id)) order.push(id);
 
   const mergedBlocks: Block[] = order
     .filter((id) => result.has(id))
     .map((id) => ({ id, content: result.get(id)! }));
+  // Content before the first anchor is part of the author file: keep it when
+  // the merged block list is serialized with synthetic anchors.
+  const lead = currentBlocks[0]?.lead;
+  if (lead && mergedBlocks.length > 0) mergedBlocks[0] = { ...mergedBlocks[0], lead };
   return { merged: serializeBlocks(mergedBlocks), conflicts, applied };
 }

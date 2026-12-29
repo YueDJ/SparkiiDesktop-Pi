@@ -19,7 +19,10 @@ import {
   serializeBlocks,
   stripRepeatedChapterHeading,
 } from '../shared/manuscript/parse.js';
-import { parseBlocks as legacyParseBlocks } from '../agents/bid-writing/surface/block-merge.js';
+import {
+  parseBlocks as legacyParseBlocks,
+  serializeBlocks as legacySerializeBlocks,
+} from '../agents/bid-writing/surface/block-merge.js';
 
 /** 仓库根（`__dirname` = `apps/desktop/test`）。 */
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -93,9 +96,13 @@ describe('块边界 parse/serialize', () => {
     ]);
   });
 
-  it('块边界与三方合并的旧入口逐项一致（只吃同一份边界）', () => {
+  it('块边界与三方合并的旧入口逐项一致（只吃同一份边界，且保留 lead/anchor 元数据）', () => {
     const shared = parseBlocks(LF).map(({ id, content }) => ({ id, content }));
-    expect(shared).toEqual(legacyParseBlocks(LF));
+    const legacy = legacyParseBlocks(LF);
+    expect(legacy.map(({ id, content }) => ({ id, content }))).toEqual(shared);
+    expect(legacy[0]?.lead).toBe(LF.slice(0, LF.indexOf('<!-- block:blk-5-1 -->')));
+    expect(legacy[0]?.anchor).toBe('<!-- block:blk-5-1 -->');
+    expect(legacySerializeBlocks(legacy)).toBe(LF);
   });
 
   it('mutate：改一个块的内容，锚点与周边空白变体逐字保持', () => {
