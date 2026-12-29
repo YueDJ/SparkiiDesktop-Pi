@@ -83,6 +83,19 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
 }
 
 /**
+ * Anchor parsing stores text before the first block anchor in `lead` (it is
+ * not part of any anchor block's content). Preview renders it as its own
+ * leading block so older files whose first anchor is not on line 1 never lose
+ * their opening paragraphs/tables.
+ */
+function withLeadingBlock(blocks: Block[]): Block[] {
+  if (blocks.length === 0) return blocks;
+  const lead = blocks[0]?.lead;
+  if (!lead || !lead.trim()) return blocks;
+  return [{ id: `lead:${blocks[0].id}`, content: lead }, ...blocks];
+}
+
+/**
  * Shared Table IR → real HTML table. Merges render as rowSpan/colSpan (no
  * literal `<`/`^`), cell `<br>` renders as a real line break, and the wrapper
  * owns horizontal scrolling so wide tables never blow out the editor.
@@ -363,15 +376,17 @@ export default function WysiwygEditor({
   const editing = controlled ? Boolean(editingChapterId) : localEditing;
   const blocks: Block[] = useMemo(() => {
     const parsed = parseBlocks(value);
-    const raw = parsed.length ? parsed : [{ id: 'blk-1', content: value }];
-    return mergeSplitTableBlocks(raw);
+    if (!parsed.length) return [{ id: 'blk-1', content: value }];
+    return withLeadingBlock(mergeSplitTableBlocks(parsed));
   }, [value]);
 
   const chapterBlocks = useMemo(
     () => (chapters ?? []).map((doc) => {
       const parsed = parseBlocks(doc.markdown);
-      const raw = parsed.length ? parsed : [{ id: 'blk-1', content: doc.markdown }] as Block[];
-      return { doc, blocks: mergeSplitTableBlocks(raw) };
+      const raw = parsed.length
+        ? withLeadingBlock(mergeSplitTableBlocks(parsed))
+        : [{ id: 'blk-1', content: doc.markdown }] as Block[];
+      return { doc, blocks: raw };
     }),
     [chapters],
   );
