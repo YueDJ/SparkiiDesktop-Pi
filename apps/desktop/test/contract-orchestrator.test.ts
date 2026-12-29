@@ -458,7 +458,11 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
       snapshot: snapshot2,
       document: docFromText(amountText, 'b.txt'),
     }, baseDeps({
-      sendPrompt: async () => { failCalls++; return '{"items": "invalid"}'; },
+      // 报告 §2 实证：组七两次输出同一处缺引号语法错误 `"legalBasisStatus:"not_found"`。
+      sendPrompt: async () => {
+        failCalls++;
+        return '{"items":[{"ruleId":"ip-002","checkpointRef":"ip-002-cp1","quote":"x","legalBasisStatus:"not_found","knowledgeRefIds":[]}]}';
+      },
     }));
     expect(failCalls).toBe(2);
     expect(failed).not.toBeNull();
@@ -634,5 +638,7 @@ describe('contract orchestrator: full pipeline, budget, evidence, template, part
     expect(parseGroupModelOutput('no json')).toBeNull();
     expect(parseGroupModelOutput('{"items":[{"quote":"q"}]}')).toBeNull();
     expect(parseGroupModelOutput('{"items":[{]')).toBeNull();
+    // 缺引号 seam（生产组七失败原文）：严格 JSON.parse 整组判失败返回 null。
+    expect(parseGroupModelOutput('{"items":[{"ruleId":"ip-002","quote":"x","legalBasisStatus:"not_found"}]}')).toBeNull();
   });
 });

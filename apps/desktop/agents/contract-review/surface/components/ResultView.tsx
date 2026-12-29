@@ -19,6 +19,7 @@ import {
   filterFindings,
   formatDateTime,
   formatElements,
+  isNeutralKnowledgeNotice,
   resultKnowledgeNotice,
   type FindingFilter,
 } from '../state/contract-view-state.js';
@@ -381,6 +382,10 @@ export function ResultView(props: ResultViewProps) {
     : `当前结果基于${sourceVersion}；重新审核会按最新配置新建记录，旧结果与决策保留。`;
 
   const unlocatedCount = items.filter((item) => item.unlocated === true || !item.quote.trim()).length;
+  const resultStatus = review.status ?? review.meta?.status ?? result.status;
+  const failedGroups = (review.progress?.groups ?? []).filter((group) => group.state === 'failed');
+  const failedGroupCount = Math.max(failedGroups.length, result.diagnostics?.failedGroups ?? 0);
+  const partial = resultStatus === 'partial' || result.status === 'partial' || failedGroupCount > 0;
   const selectedPending = selectedItem ? pending?.pointId === selectedItem.reviewPointId : false;
   const selectedError = selectedItem ? decisionErrors[selectedItem.reviewPointId] ?? null : null;
   const selectedDecision = selectedItem ? decisionFor(selectedItem, decisions).decision : null;
@@ -392,7 +397,7 @@ export function ResultView(props: ResultViewProps) {
           <button type="button" className="cr-btn cr-btn--sm cr-btn--ghost" data-testid="result-back" onClick={onBack}>← 工作台</button>
           <span className="cr-sep" />
           <b className="cr-fname">{fileName}</b>
-          <span className="cr-chip cr-chip--ok"><span className="cr-dot" />审核完成</span>
+          <span className={`cr-chip ${partial ? 'cr-chip--warn' : 'cr-chip--ok'}`}><span className="cr-dot" />{partial ? '部分完成' : '审核完成'}</span>
           <span className="cr-fb-meta">{formatDateTime(review.meta?.updatedAt ?? result.generatedAt)} · {sourceVersion}</span>
         </div>
         <div className="cr-fb-right">
@@ -461,13 +466,34 @@ export function ResultView(props: ResultViewProps) {
             ))}
           </div>
           <TemplateSummary check={result.templateCheck} />
+          {partial ? (
+            <div className="cr-inline-note cr-warn-text" role="status" data-testid="result-partial-notice">
+              <b>部分完成：{failedGroupCount} 个分组未完成。</b>
+              {failedGroups.length > 0 ? (
+                <ul>
+                  {failedGroups.map((group) => (
+                    <li key={group.id}>{group.title}：{group.error ?? '未完成'}</li>
+                  ))}
+                </ul>
+              ) : (
+                <span>有 {failedGroupCount} 个分组失败（分组详情暂不可用）。</span>
+              )}
+              <span>这些分组的规则未完成审核，导出不包含缺失部分；请人工核对，不要视为全量完成。</span>
+            </div>
+          ) : null}
           {unlocatedCount > 0 ? (
             <div className="cr-inline-note cr-warn-text" data-testid="result-unlocated-notice">
               有 {unlocatedCount} 条发现原文未定位（未生成原文引用），审核不视为干净通过，请人工核对合同原文；导出时不会对其应用原文替换。
             </div>
           ) : null}
           {knowledgeNotice ? (
-            <div className="cr-inline-note cr-warn-text" data-testid="result-knowledge-notice">{knowledgeNotice}</div>
+            <div
+              className={`cr-inline-note${isNeutralKnowledgeNotice(knowledgeNotice) ? '' : ' cr-warn-text'}`}
+              data-testid="result-knowledge-notice"
+              data-tone={isNeutralKnowledgeNotice(knowledgeNotice) ? 'neutral' : 'warn'}
+            >{knowledgeNotice}{(knowledgeNotice === '企业未绑定知识库' || knowledgeNotice === '未绑定知识库')
+              ? '（当前企业配置未启用知识库，本次仅使用企业清单与法规库）'
+              : ''}</div>
           ) : null}
           {lawMismatch || lawUpdate ? (
             <div className="cr-inline-note cr-warn-text" data-testid="result-law-notice">
@@ -529,7 +555,7 @@ export function ResultView(props: ResultViewProps) {
 
       <footer className="cr-statusbar" data-testid="contract-status-bar">
         <span>
-          合同审核 · 审核结果 · 发现 {counts.total} 处（必改 {counts.mustFix} · 建议争取 {counts.negotiate} · 需确认 {counts.lowConfirm} · 需法务 {counts.needsLegal}）
+          合同审核 · {partial ? '部分完成' : '审核结果'} · 发现 {counts.total} 处（必改 {counts.mustFix} · 建议争取 {counts.negotiate} · 需确认 {counts.lowConfirm} · 需法务 {counts.needsLegal}）
         </span>
         <span className="cr-statusbar-right" data-testid="result-status-right">
           {exportStatus ? exportStatus : `${sourceVersion} · ${result.input?.checklistLabel ?? '通用内置清单'} · ${formatDateTime(result.generatedAt)}`}
@@ -544,6 +570,7 @@ export function ResultView(props: ResultViewProps) {
           fileName={fileName}
           result={result}
           decisions={decisions}
+          failedGroups={failedGroups}
           onClose={() => setShowExport(false)}
           onStatusMessage={setExportStatus}
         />

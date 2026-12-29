@@ -31,6 +31,8 @@ import { suggestExportFileName, validateExportFileName } from '../../../../share
 import { summarizeDecisions } from '../../../../shared/contract-review/decisions.js';
 import { isAnchorDegraded } from '../../../../shared/contract-review/export/model.js';
 import type { ReviewListItem } from './types.js';
+import { formatDateTime } from '../../../../shared/contract-review/datetime.js';
+export { formatDateTime };
 
 export { validateExportFileName };
 
@@ -373,16 +375,6 @@ function verdictReasonText(reason: string | undefined): string {
   }
 }
 
-export function formatDateTime(value: string | undefined | null): string {
-  if (!value) return '—';
-  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(value);
-  if (match) return `${match[1]} ${match[2]}`;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 export function configSourceLabel(state: ContractConfigViewState): string {
   const version = state.active?.configVersion;
   if (state.configSummary?.source === 'enterprise' && typeof version === 'number') return `企业配置 v${version}`;
@@ -537,6 +529,13 @@ export function knowledgeNotice(state: ContractConfigViewState): string | null {
   if ((knowledge.datasetIds?.length ?? 0) === 0) return '企业未绑定知识库';
   if ((knowledge.datasets?.length ?? 0) === 0 && (knowledge.datasetIds?.length ?? 0) > 0) return '知识库信息暂不可用';
   return null;
+}
+
+/** 有意空配置（未绑定知识库/知识库未启用）是中性说明，不应当成告警；无权限/检索失败才是告警。 */
+export function isNeutralKnowledgeNotice(notice: string | null | undefined): boolean {
+  return notice === '企业未绑定知识库'
+    || notice === '未绑定知识库'
+    || notice === '企业知识库未启用（本次仅使用本地清单与法规库）';
 }
 
 export function resultKnowledgeNotice(result: ReviewResultPackage): string | null {
@@ -720,6 +719,7 @@ export function stageSummary(progress: ContractProgress | null | undefined): {
   running: boolean;
   cancelled: boolean;
   failed: boolean;
+  partial: boolean;
   completed: boolean;
 } {
   const stages = deriveStages(progress);
@@ -727,16 +727,20 @@ export function stageSummary(progress: ContractProgress | null | undefined): {
   const firstOpen = stages.findIndex((s) => s.state === 'active' || s.state === 'failed' || s.state === 'pending');
   const doneAll = stages.every((s) => s.state === 'done');
   const currentIndex = doneAll ? stages.length : Math.max(1, firstOpen + 1);
-  const active = stages.find((s) => s.state === 'active') ?? stages[Math.min(stages.length - 1, Math.max(0, firstOpen))];
+  // 全部完成时不得再把 firstOpen=-1 夹成 0（那会把阶段名取成「解析合同」）。
+  const active = doneAll
+    ? undefined
+    : (stages.find((s) => s.state === 'active') ?? stages[Math.min(stages.length - 1, Math.max(0, firstOpen))]);
   const status = progress?.status ?? 'running';
   return {
     stages,
     percent: doneAll ? 100 : percent,
     currentIndex,
-    currentLabel: active?.label ?? stages[stages.length - 1]?.label ?? '解析合同',
+    currentLabel: doneAll ? '完成' : (active?.label ?? stages[stages.length - 1]?.label ?? '解析合同'),
     running: status === 'running',
     cancelled: status === 'cancelled',
     failed: status === 'failed',
+    partial: status === 'partial',
     completed: status === 'completed' || status === 'partial',
   };
 }

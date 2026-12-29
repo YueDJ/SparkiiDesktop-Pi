@@ -306,6 +306,56 @@
   cursor: pointer;
 }
 
+/* 导出结果合并面板：素材待替换 + 格式/体检共用同一个浮层，避免右下角多个浮层堆叠遮挡正文。 */
+.bw-export-result-panel {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.bw-export-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bw-export-result-close {
+  font-size: var(--bw-font-md);
+  line-height: 1;
+  padding: 2px 6px;
+}
+.bw-export-result-section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.bw-export-result-section.bw-export-pending {
+  border: 1px dashed var(--bw-border-strong);
+  border-radius: var(--bw-r-control);
+  background: var(--bw-surface-2);
+  padding: 6px 8px;
+}
+
+/* 导出进行中：阶段 + 已用时（首次 Word 转换器冷启动较慢时不静默挂死）。 */
+.bw-export-progress {
+  align-items: center;
+}
+.bw-export-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 2px solid var(--bw-border-strong);
+  border-top-color: var(--bw-primary);
+  border-radius: 50%;
+  animation: bw-spin .8s linear infinite;
+}
+@keyframes bw-spin {
+  to { transform: rotate(360deg); }
+}
+.bw-export-timeout {
+  align-items: center;
+}
+
 .bw-export-warnings ul {
   margin: 6px 0 0;
   padding-left: 18px;

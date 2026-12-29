@@ -1094,7 +1094,15 @@ export function WorkbenchHome(props: WorkbenchHomeProps) {
                         ) : null}
                       </div>
                       <div className="cr-r-right">
-                        <span className={`cr-chip ${running ? 'cr-chip--accent' : 'cr-chip--ok'}`}>{reviewStatusLabel(item.status)}</span>
+                        <span className={`cr-chip ${running
+                          ? 'cr-chip--accent'
+                          : item.status === 'completed'
+                            ? 'cr-chip--ok'
+                            : item.status === 'partial'
+                              ? 'cr-chip--warn'
+                              : item.status === 'failed' || item.status === 'cancelled'
+                                ? 'cr-chip--risk'
+                                : 'cr-chip--warn'}`}>{reviewStatusLabel(item.status)}</span>
                         <button
                           type="button"
                           className="cr-btn cr-btn--sm"

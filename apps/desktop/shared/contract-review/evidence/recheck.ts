@@ -574,8 +574,17 @@ export function recheckReviewItems(input: RecheckInput): RecheckOutput {
       continue;
     }
     const checkPoint = rule?.checkPoints.find((cp) => cp.id === rawItem.checkPointId);
-    const explicitUnlocated = rawItem.unlocated === true && !(rawItem.quote ?? '').trim();
-    let expectedQuote = rawItem.quote ?? '';
+    const rawDetailsRecord = asRecord(rawItem.details) ?? {};
+    const missingClauseKind = /^缺失条款主题/.test(rawItem.rationale ?? '')
+      || rawDetailsRecord.kind === 'missing'
+      || rawDetailsRecord.kind === 'clause_missing';
+    const declaredUnlocated = rawItem.unlocated === true && !(rawItem.quote ?? '').trim();
+    // 防御校验：缺失类 finding 不得以签署区/日期行作为原文证据（即使上游 checker 误回退）。
+    const signatureQuote = /授权代表（签字）|授权代表\(签字\)|签署日期|甲方（盖章）|乙方（盖章）|供应商（公章）|签订时间/
+      .test(rawItem.quote ?? '');
+    const explicitUnlocated = declaredUnlocated
+      || (missingClauseKind && (!(rawItem.quote ?? '').trim() || signatureQuote));
+    let expectedQuote = explicitUnlocated ? '' : (rawItem.quote ?? '');
     if (!explicitUnlocated) {
       if (ocrSource) {
         const prepared = prepareOcrQuote(expectedQuote, noiseOptions);

@@ -67,7 +67,7 @@ describe('appendPiSessionName + backfillContractReviewSessionTitles', () => {
       appendSessionTitle,
     });
     expect(updated).toBe(1);
-    expect(rows[0]!.title).toBe('采购合同（2026）');
+    expect(rows[0]!.title).toBe('采购合同（2026）.pdf');
     expect(rows[1]!.title).toBe('用户改的名字');
     expect(rows[2]!.title).toBeUndefined();
     expect(rows[3]!.title).toBeUndefined();
@@ -75,9 +75,9 @@ describe('appendPiSessionName + backfillContractReviewSessionTitles', () => {
     expect(await readFile(e, 'utf8')).toContain('"name":"用户手改的旧标题"');
     expect(await readFile(e, 'utf8')).not.toContain('采购合同（2026）');
     expect(appendSessionTitle).toHaveBeenCalledTimes(2);
-    expect(appendSessionTitle).toHaveBeenCalledWith(a, '采购合同（2026）');
-    expect(appendSessionTitle).toHaveBeenCalledWith(e, '采购合同（2026）');
-    expect((await listPiSessions(dir)).find((s) => s.id === 'a')?.name).toBe('采购合同（2026）');
+    expect(appendSessionTitle).toHaveBeenCalledWith(a, '采购合同（2026）.pdf');
+    expect(appendSessionTitle).toHaveBeenCalledWith(e, '采购合同（2026）.pdf');
+    expect((await listPiSessions(dir)).find((s) => s.id === 'a')?.name).toBe('采购合同（2026）.pdf');
 
     // unlocked session is backfilled on the next pass; user lock still blocks
     rows[2]!.title = undefined;
@@ -99,7 +99,7 @@ describe('appendPiSessionName + backfillContractReviewSessionTitles', () => {
       appendSessionTitle,
     });
     expect(unlockedAgain).toBe(1);
-    expect(rows[2]!.title).toBe('销售合同');
+    expect(rows[2]!.title).toBe('销售合同.docx');
   });
 
   it('rechecks the user lock right before append so a rename during await cannot be overwritten', async () => {

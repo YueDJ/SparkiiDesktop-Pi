@@ -230,6 +230,9 @@ function findDeterministicSatisfier(
   return deterministicFindings.find((finding) => {
     if (finding.ruleId !== requirement.ruleId) return false;
     if (finding.severity !== requirement.severity) return false;
+    // 未定位缺失项 quote 为空：不能把 target.includes('') 当成已满足要求，否则 mock 模型
+    // 不会给出真实 quote，复现不了“模型真实 quote 合并进 unlocated 项”的链路。
+    if (finding.unlocated === true || !finding.quote.trim()) return false;
     const actual = normalizeComparable(finding.quote);
     return actual.includes(target) || target.includes(actual);
   });

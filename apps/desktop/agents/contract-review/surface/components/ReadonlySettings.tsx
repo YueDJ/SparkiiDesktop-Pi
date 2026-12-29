@@ -244,7 +244,11 @@ export function ReadonlySettings(props: ReadonlySettingsProps) {
               <div className="cr-template-settings" data-testid="settings-template" data-template-access={templateDisplay.access}>
                 <div className="cr-template-settings-head">
                   <span className="cr-kv-label">合同模板</span>
-                  <span className={`cr-chip ${templateDisplay.access === 'ok' && !templateDisplay.comparisonDisabled ? 'cr-chip--ok' : 'cr-chip--warn'}`}>
+                  <span className={`cr-chip ${templateDisplay.access === 'ok' && !templateDisplay.comparisonDisabled
+                    ? 'cr-chip--ok'
+                    : templateDisplay.access === 'forbidden' || templateDisplay.access === 'missing'
+                      ? 'cr-chip--warn'
+                      : ''}`}>
                     {templateDisplay.access === 'ok' && !templateDisplay.comparisonDisabled
                       ? '可用'
                       : templateDisplay.comparisonDisabled

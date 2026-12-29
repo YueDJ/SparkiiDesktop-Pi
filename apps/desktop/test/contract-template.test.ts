@@ -205,7 +205,7 @@ describe('template.lock-changed', () => {
     expect(formatted.outcome.findings.filter((f) => f.checkPointId === 'cp-template-lock-changed')).toEqual([]);
   });
 
-  it('reports changed and missing locked clauses with real anchors; placeholder filled is not changed', () => {
+  it('reports changed locked clause with real anchor and missing locked clause as unlocated; placeholder filled is not changed', () => {
     const changed = check('第1条 付款\n1.1 甲方可拒绝支付服务费用。\n第2条 期限\n2.1 付款期限为30个工作日。', customTemplate());
     const changedFinding = changed.outcome.findings.find((f) => f.checkPointId === 'cp-template-lock-changed');
     expect(changedFinding).toBeDefined();
@@ -219,8 +219,11 @@ describe('template.lock-changed', () => {
     expect(missingFinding).toBeDefined();
     expect(missingFinding!.rationale).toContain('缺失');
     expect(missing.outcome.summary.locked.missing).toBe(1);
-    expect(missingFinding!.quote.length).toBeGreaterThan(0);
-    expect(missing.structure.text.slice(missingFinding!.anchor.charStart, missingFinding!.anchor.charEnd)).toBe(missingFinding!.quote);
+    // 缺失类 finding 不得以签署区/文末行作为原文证据：走 unlocated。
+    expect(missingFinding!.quote).toBe('');
+    expect(missingFinding!.anchor.verified).toBe(false);
+    expect(missingFinding!.details?.anchorStatus).toBe('unlocated');
+    expect(missing.structure.text.slice(missingFinding!.anchor.charStart, missingFinding!.anchor.charEnd)).toBe('');
   });
 });
 

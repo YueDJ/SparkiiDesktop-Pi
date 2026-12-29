@@ -309,14 +309,19 @@ describe('deterministic checks & findings', () => {
     expect(clean.evaluation.findings.filter((item) => item.rationale.includes('禁用/高风险措辞'))).toEqual([]);
   });
 
-  it('clause.presence reports missing topic with real tail text anchor; passes when present', () => {
+  it('clause.presence reports missing topic as unlocated (never signature line); passes when present', () => {
     const missingText = '第1条 总则\n本合同双方友好协商。\n甲方（盖章）：某公司';
     const missing = evaluateText(missingText, { contractType: 'other', myRole: 'party_b' });
     const finding = missing.evaluation.findings.find((item) => item.ruleId === 'party-003');
     expect(finding).toBeDefined();
-    expect(finding!.quote.length).toBeGreaterThan(0);
-    expect(missingText.slice(finding!.anchor.charStart, finding!.anchor.charEnd)).toBe(finding!.quote);
-    expect(finding!.anchor.verified).toBe(true);
+    // 缺失条款不得把签署行当原文证据：统一 unlocated。
+    expect(finding!.quote).toBe('');
+    expect(finding!.quote).not.toMatch(/甲方（盖章）|乙方（盖章）|授权代表（签字）|签署日期/);
+    expect(finding!.anchor.verified).toBe(false);
+    expect(finding!.anchor.charStart).toBe(0);
+    expect(finding!.anchor.charEnd).toBe(0);
+    expect(finding!.unlocated).toBe(true);
+    expect(finding!.details?.anchorStatus).toBe('unlocated');
     expect(finding!.rationale).toContain('缺失条款主题');
     // 用户可见 rationale 不得泄露内部 snake_case topic key（check details 保留供引擎排查）
     expect(finding!.rationale).not.toMatch(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/);
