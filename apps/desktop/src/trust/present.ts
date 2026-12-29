@@ -1,4 +1,4 @@
-import { isIndividualOnlyProposal, type ApprovalPreviewKind } from '@sparkii/approval';
+import type { ApprovalPreviewKind } from '@sparkii/approval';
 
 export const PREVIEW_VISIBLE_LINES = 5;
 
@@ -53,11 +53,9 @@ function previewKind(preview: unknown): ApprovalPreviewKind | 'none' {
 
 export function isIndividualOnlyApproval(proposal: unknown): boolean {
   const rec = recordOf(proposal);
-  return isIndividualOnlyProposal({
-    risk: typeof rec.risk === 'string' ? rec.risk as never : 'write',
-    ruleId: typeof rec.ruleId === 'string' ? rec.ruleId : undefined,
-    individualOnly: rec.individualOnly === true,
-  });
+  return rec.risk === 'high-risk'
+    || rec.ruleId === 'profile.require-approval'
+    || rec.individualOnly === true;
 }
 
 export function present(proposal: unknown): ApprovalViewModel {

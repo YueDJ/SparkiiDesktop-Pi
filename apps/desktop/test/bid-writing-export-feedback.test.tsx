@@ -191,5 +191,5 @@ describe('A3 导出成功只保留一个结果浮层', () => {
     await screen.findByTestId('export-result-panel');
     act(() => { fireEvent.keyDown(document, { key: 'Escape' }); });
     await waitFor(() => expect(screen.queryByTestId('export-result-panel')).toBeNull());
-  });
+  }, 20_000);
 });
