@@ -51,7 +51,7 @@ import { privacyTransition } from './privacy-session.js';
 import { createSendGuard } from './send-guard.js';
 import { radarCapabilityGates, type RadarCapabilitySnapshotLike } from './capability-gates.js';
 import {
-  applyOpportunityWriteToTender, applyWriteLifecycle, clearReleasedOwner, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
+  applyClaimOwner, applyOpportunityWriteToTender, applyWriteLifecycle, clearReleasedOwner, conflictCardCopy, isArchivedTeam, isTenderLevelNotFound, mergeConflictCurrentIntoTender,
   type ConflictAction, type ConflictCardState,
 } from './conflict.js';
 import { adoptionPrivacy, historyContextLabel, parseSessionRecord, samePrivacy, sortSessionsRecentFirst, type LastContext } from './session-history.js';
@@ -2460,7 +2460,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       } else {
         const result = await apiRef.current.client.claimTender(item.id, requestOptions);
         if (accountGen !== storeRef.current.accountGeneration()) return;
-        updateItem(applyWriteLifecycle({ ...item, claim: result }, result));
+        updateItem(applyWriteLifecycle(applyClaimOwner(item, result), result));
       }
       apiRef.current.client.clearReadCache('detail');
       setDetailTimelineToken((value) => value + 1);

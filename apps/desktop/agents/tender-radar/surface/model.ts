@@ -1246,8 +1246,10 @@ export function claimDisplay(claim?: { userId?: string; userName?: string; claim
 /**
  * 认领 / 跟进人的显示口径（唯一出口）：
  *
- * - `followUp.ownerName`（PR #58）优先：平台查到了昵称才发这个键；
- * - 没有就退回 `claim.userName`（老服务端 / 演示数据）；
+ * - **当前有效认领（active `claim`）优先**：认领人的 userId / userName（兼容 claimedBy/claimedByName）
+ *   是当前真实 owner；平台 legacy `followUp.ownerName` 可能仍残留旧管理员（旧 /status 遗留），
+ *   不得盖过 active claim；
+ * - 无 active claim 时才回退 legacy `followUp.ownerName`（老服务端 / 无 claim 场景不回归）；
  * - 名字缺失、或“名字”其实是 userId（UUID 形态）→ 「某成员」，id 只放 title。
  *
  * 任何地方都不许把 UUID 当可见人名印出来。
@@ -1258,14 +1260,36 @@ export function ownerDisplay(itemOrName: Opportunity | string | null | undefined
   if (itemOrName && typeof itemOrName === 'object') {
     const item = itemOrName;
     const followUp = 'followUp' in item ? item.followUp : undefined;
-    const claim = 'claim' in item ? item.claim : undefined;
-    const ownerName = followUp?.ownerName?.trim();
-    const ownerId = followUp?.ownerUserId?.trim();
-    const claimId = claim?.userId?.trim();
-    if (ownerName && !isOpaqueUserId(ownerName)) return { value: ownerName, ...(ownerId ? { title: `认领人 id：${ownerId}` } : {}) };
+    const claim = ('claim' in item ? item.claim : undefined) as
+      | { userId?: string; userName?: string; claimedAt?: string; claimedBy?: string; claimedByName?: string }
+      | null
+      | undefined;
+    const followName = followUp?.ownerName?.trim();
+    const followId = followUp?.ownerUserId?.trim();
+    const claimId = claim?.userId?.trim() || claim?.claimedBy?.trim();
+    const claimNameRaw = claim?.userName?.trim() || claim?.claimedByName?.trim();
+    const claimName = claimNameRaw && !isOpaqueUserId(claimNameRaw) ? claimNameRaw : '';
+    const activeClaim = Boolean(claim && (claimId || claimNameRaw));
+    if (activeClaim) {
+      if (claimName) {
+        return {
+          value: claimName,
+          ...(claim?.claimedAt ? { title: `认领于 ${claim.claimedAt}` } : claimId ? { title: `认领人 id：${claimId}` } : {}),
+        };
+      }
+      // Claim identity exists but no usable display name: only use legacy followUp.ownerName
+      // when it belongs to the SAME active owner id (never a stale previous admin).
+      if (followName && !isOpaqueUserId(followName) && followId && claimId && followId === claimId) {
+        return { value: followName, ...(claimId ? { title: `认领人 id：${claimId}` } : {}) };
+      }
+      const id = claimId ?? followId;
+      return { value: '某成员', ...(id ? { title: `认领人 id：${id}（平台没有下发显示名）` } : {}) };
+    }
+    // No active claim: fall back to legacy followUp owner (previous behavior).
+    if (followName && !isOpaqueUserId(followName)) return { value: followName, ...(followId ? { title: `认领人 id：${followId}` } : {}) };
     const fromClaim = claimDisplay(claim);
     if (fromClaim.value !== '某成员' && fromClaim.value !== '未认领') return fromClaim;
-    const id = ownerId ?? claimId;
+    const id = followId ?? claimId;
     if (!id) return fromClaim;
     return { value: '某成员', title: `认领人 id：${id}（平台没有下发显示名）` };
   }
