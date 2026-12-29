@@ -429,7 +429,7 @@ describe('ask mode and session memory', () => {
     expect(h.execute).not.toHaveBeenCalled();
   });
 
-  it('clears session shell memory on session-ended but preserves it across prompt replacement', async () => {
+  it('preserves session shell memory across session-ended/turn completion and clears only after explicit session revoke', async () => {
     h = await harness({ approval: { choice: 'session', proposalId: 'p1' } });
     await h.router.route(bash('r1', 'npm install'), 's1');
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
@@ -437,9 +437,14 @@ describe('ask mode and session memory', () => {
     await h.lifecycle.start(async () => grant({ taskId: 't2' }), undefined, undefined, 's1');
     expect(h.approvalMemory.allowsShell('s1')).toBe(true);
     await h.lifecycle.end('s1', 'session-ended');
-    expect(h.approvalMemory.allowsShell('s1')).toBe(false);
+    expect(h.approvalMemory.allowsShell('s1')).toBe(true);
     await h.lifecycle.start(async () => grant({ taskId: 't3' }), undefined, undefined, 's1');
-    await h.router.route(bash('r2', 'pnpm build'), 's1');
+    const secondTurn = await h.router.route(bash('r2', 'pnpm build'), 's1');
+    expect(secondTurn.status).toBe('executed');
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    // 只有显式撤销/会话删除才清空授权，之后同会话下一次 ask 重新弹审批。
+    h.approvalMemory.clearSession('s1');
+    await h.router.route(bash('r3', 'pnpm build'), 's1');
     expect(h.requestApproval).toHaveBeenCalledTimes(2);
   });
 

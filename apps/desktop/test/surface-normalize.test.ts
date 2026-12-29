@@ -101,6 +101,18 @@ describe('surface normalize', () => {
     expect(out.some((e) => e.kind === 'custom' && e.customType === 'workflow_step_start')).toBe(true);
   });
 
+  it('manual retry success across user/custom rows removes old failed assistant from reopened timeline', () => {
+    const out = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } },
+      { type: 'custom', id: 'c1', customType: 'workflow_step_start', data: { stepId: 'review' } },
+      { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+    ]);
+    expect(JSON.stringify(out)).not.toContain('400 Bad Request');
+    expect(out.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+  });
+
   it('maps a compaction event from history into a typed lifecycle entry', () => {
     const next = normalizeSessionEntries([{ type: 'compaction', summary: '已压缩', tokensBefore: 1000 }]);
     expect(next.at(-1)).toMatchObject({ kind: 'event', event: 'compaction' });

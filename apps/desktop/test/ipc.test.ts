@@ -25,7 +25,7 @@ import { selectModel, sendPromptForSession } from '../electron/main/workflow.js'
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID, PlatformLlmController } from '../electron/main/platform-llm.js';
 import { TaskLifecycle } from '../electron/main/security/task-lifecycle.js';
 import { createTrustedDirStore } from '../electron/main/security/trusted-dirs.js';
-import { createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
+import { bindApprovalMemoryToGrantRevocations, createSessionApprovalMemory } from '../electron/main/security/approval-memory.js';
 import { ExtractionScheduler } from '../electron/main/memory/index.js';
 import {
   DEFAULT_TOOL_DESCRIPTORS,
@@ -11119,6 +11119,57 @@ describe('approval memory IPC', () => {
     expect(await handlers.get('sparkii:deleteChatSession')!(null, 's1')).toEqual({ ok: true });
     expect(memory.allowsShell('s1')).toBe(false);
     expect(memory.allowsTool('s1', 'tool', 'r')).toBe(false);
+  });
+});
+
+describe('session approval lifecycle IPC', () => {
+  it('keeps session shell/tool grants across turn session-ended and clears only on explicit revoke; other/new session does not inherit', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ipc-approval-turns-'));
+    dirs.push(base);
+    const memory = createSessionApprovalMemory();
+    const registry = new TaskGrantRegistry();
+    const lifecycle = new TaskLifecycle(registry);
+    bindApprovalMemoryToGrantRevocations(registry, memory);
+    const makeGrant = (taskId: string, sessionId: string): TaskGrant => ({
+      taskId, sessionId, agentId: 'general', profileId: 'general', actorId: 'u1', unattended: false,
+      planMode: 'execute', permissionMode: 'ask', workspaceRoot: join(base, 'ws'), workspaceIdentity: 'dir:1',
+      inputRoots: [], scratchRoot: join(base, 'scratch'), networkDomains: [], externalCapabilities: [],
+      createdAt: 1, expiresAt: Date.now() + 60_000,
+    });
+    memory.grantShell('s1');
+    memory.grantTool('s1', 'tool', 'r');
+    await lifecycle.start(async () => makeGrant('t1', 's1'), undefined, undefined, 's1');
+    await lifecycle.end('s1', 'session-ended');
+    expect(memory.allowsShell('s1')).toBe(true);
+    expect(memory.allowsTool('s1', 'tool', 'r')).toBe(true);
+    // 同会话下一轮：新 task grant 替换旧 grant，但会话级授权继续生效。
+    await lifecycle.start(async () => makeGrant('t2', 's1'), undefined, undefined, 's1');
+    await lifecycle.end('s1', 'session-ended');
+    expect(memory.allowsShell('s1')).toBe(true);
+    // 新会话不继承旧会话授权；重启语义由新 memory 实例测试（approval-memory.test）。
+    expect(memory.allowsShell('s-new')).toBe(false);
+    expect(memory.allowsTool('s-new', 'tool', 'r')).toBe(false);
+
+    await makeRuntime({
+      dataDir: base, piAgentDir: join(base, 'pi-agent'),
+      client: { send: async () => ({ success: true }) },
+      chatSessions: { get: () => null, rawPiSessionFile: () => undefined, list: () => [], profileBindings: () => [], create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+      security: {
+        approvalMemory: memory,
+        trustedDirs: { list: () => [], add: vi.fn(), remove: vi.fn() },
+        taskLifecycle: lifecycle,
+        hostShellReport: { status: 'unavailable', version: 'test', backend: 'host', executionBoundary: 'host', limitations: [] },
+      },
+    });
+    const handlers = await registeredHandlers();
+    expect(await handlers.get('sparkii:listSessionApprovals')!(null)).toEqual([
+      { sessionId: 's1', kind: 'shell' },
+      { sessionId: 's1', kind: 'tool', toolName: 'tool', resourceKey: 'r' },
+    ]);
+    const revoked = await handlers.get('sparkii:revokeAllSessionApprovals')!(null, 's1') as { ok: boolean; revoked: number };
+    expect(revoked).toMatchObject({ ok: true, revoked: 2 });
+    expect(memory.allowsShell('s1')).toBe(false);
+    expect(await handlers.get('sparkii:listSessionApprovals')!(null)).toEqual([]);
   });
 });
 

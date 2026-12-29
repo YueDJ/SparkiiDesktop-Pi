@@ -2,6 +2,7 @@ import type { ChatEntry } from '@sparkii/ui';
 import {
   applyChatEvent as uiApplyChatEvent,
   findLastUnresolvedTool,
+  isRecoveredAssistantFailure,
   normalizeSessionEntries as uiNormalizeSessionEntries,
 } from '@sparkii/ui';
 import type { CustomSessionEntry, SessionEntry } from './contract.js';
@@ -99,7 +100,16 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
     }
   }
   flushChat();
-  return out;
+  // 跨 custom 行的恢复判定：失败 assistant 之后的成功 assistant 即使在下一个 chat 分块，也要移除旧失败历史。
+  const recovered = new Set<number>();
+  for (let i = 0; i < out.length; i += 1) {
+    const entry = out[i]!;
+    if (entry.kind === 'message' && entry.role === 'assistant' && entry.errorMessage
+      && isRecoveredAssistantFailure(out as unknown as ChatEntry[], i)) {
+      recovered.add(i);
+    }
+  }
+  return recovered.size > 0 ? out.filter((_entry, index) => !recovered.has(index)) : out;
 }
 
 /** Apply a single live event onto the current timeline (chat + custom JSONL rows). */

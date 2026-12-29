@@ -56,7 +56,7 @@ describe('SessionApprovalMemory', () => {
     expect(memory.allowsTool('session-1', 'a', 'bc')).toBe(false);
   });
 
-  it('clears session memory on grant revocation but preserves it across prompt replacement', () => {
+  it('preserves session memory across per-turn task revocations and prompt replacement; only explicit session clear removes it', () => {
     const registry = new TaskGrantRegistry();
     const memory = createSessionApprovalMemory();
     bindApprovalMemoryToGrantRevocations(registry, memory);
@@ -80,11 +80,41 @@ describe('SessionApprovalMemory', () => {
     });
     registry.start(makeGrant('task-1', 'session-1'));
     memory.grantShell('session-1');
+    memory.grantTool('session-1', 'tool', 'r1');
     memory.grantTool('session-10', 'tool', 'r');
+    // 新 prompt 替换 task grant、每轮 settled 的 session-ended、idle runtime-released、workspace-changed、
+    // user abort、grant expired 都不是会话结束：本会话授权必须在同会话多轮里持续生效。
     registry.start(makeGrant('task-2', 'session-1'));
     expect(memory.allowsShell('session-1')).toBe(true);
-    registry.revoke('session-1', 'session-ended');
-    expect(memory.allowsShell('session-1')).toBe(false);
+    expect(memory.allowsTool('session-1', 'tool', 'r1')).toBe(true);
+    const reasons = ['session-ended', 'runtime-released', 'workspace-changed', 'user', 'expired'] as const;
+    reasons.forEach((reason, index) => {
+      const grant = makeGrant(`task-${reason}-${index}`, 'session-1');
+      registry.start(grant);
+      registry.revoke('session-1', reason);
+      expect(memory.allowsShell('session-1'), reason).toBe(true);
+      expect(memory.allowsTool('session-1', 'tool', 'r1'), reason).toBe(true);
+    });
     expect(memory.allowsTool('session-10', 'tool', 'r')).toBe(true);
+    // 显式会话级撤销才清理，且不影响其它会话。
+    memory.clearSession('session-1');
+    expect(memory.allowsShell('session-1')).toBe(false);
+    expect(memory.allowsTool('session-1', 'tool', 'r1')).toBe(false);
+    expect(memory.allowsTool('session-10', 'tool', 'r')).toBe(true);
+  });
+
+  it('scopes memory per session and loses it on restart (new in-memory instance)', () => {
+    const memory = createSessionApprovalMemory();
+    memory.grantShell('session-1');
+    memory.grantTool('session-1', 'tender.status', 't1');
+    // 新会话（不同 sessionId）不继承旧会话授权；同会话仍保留。
+    expect(memory.allowsShell('session-2')).toBe(false);
+    expect(memory.allowsTool('session-2', 'tender.status', 't1')).toBe(false);
+    expect(memory.allowsShell('session-1')).toBe(true);
+    // 重启应用等价于创建新的进程内 memory：不持久化任何会话级授权。
+    const restarted = createSessionApprovalMemory();
+    expect(restarted.allowsShell('session-1')).toBe(false);
+    expect(restarted.allowsTool('session-1', 'tender.status', 't1')).toBe(false);
+    expect(restarted.list()).toEqual([]);
   });
 });

@@ -45,6 +45,8 @@ export type ChatEntry =
       /** 模型/流失败原因（assistant stopReason=error/aborted 或空响应）。 */
       errorMessage?: string;
       stopReason?: string;
+      /** Pi 消息时间戳；用于稳定识别/持久化已关闭的失败条。 */
+      timestamp?: number;
       errorId?: string;
       problemCode?: string;
       traceId?: string;
@@ -241,7 +243,7 @@ function pushMessage(
   text: string,
   thinking?: string,
   provider?: string,
-  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string; timestamp?: number },
 ) {
   if (!text && !thinking && !extra?.errorMessage) return;
   out.push({
@@ -252,6 +254,7 @@ function pushMessage(
     ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
     ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
     ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
+    ...(role === 'assistant' && extra?.timestamp !== undefined ? { timestamp: extra.timestamp } : {}),
   });
 }
 
@@ -310,6 +313,13 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
     const rawText = typeof message.text === 'string' ? message.text : contentText(content);
     const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
     const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(content);
+    const messageTimestamp = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+      ? message.timestamp
+      : typeof record.timestamp === 'number' && Number.isFinite(record.timestamp)
+        ? record.timestamp
+        : typeof record.timestamp === 'string' && Number.isFinite(Date.parse(record.timestamp))
+          ? Date.parse(record.timestamp)
+          : undefined;
     if (role === 'user') {
       pushMessage(out, 'user', text);
       return;
@@ -321,6 +331,7 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
         ...(failure.stopReason ? { stopReason: failure.stopReason } : {}),
         ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
         ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
+        ...(messageTimestamp !== undefined ? { timestamp: messageTimestamp } : {}),
       });
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -406,13 +417,16 @@ function failedAssistantEntry(entry: ChatEntry): Extract<ChatEntry, { kind: 'mes
   return Boolean(entry.errorMessage) || entry.stopReason === 'error' ? entry : undefined;
 }
 
-/** 同一轮用户消息内，失败 assistant 之后已有成功 assistant 回复 → 该失败已恢复，不应当作终态错误。 */
+/**
+ * 失败 assistant 之后已有成功 assistant 回复 → 该失败已恢复，不应当作终态错误。
+ * 手动重试会追加一条新的 user 消息（重试同一输入），因此恢复扫描必须跨后续 user 消息继续寻找成功回复；
+ * 否则“失败 → 用户重试 → 成功”的历史在重开/切换后仍会留下永久错误条。
+ */
 export function isRecoveredAssistantFailure(entries: readonly ChatEntry[], index: number): boolean {
   const entry = entries[index];
   if (!entry || !failedAssistantEntry(entry)) return false;
   for (let i = index + 1; i < entries.length; i++) {
     const next = entries[i]!;
-    if (next.kind === 'message' && next.role === 'user') return false;
     if (next.kind === 'message' && next.role === 'assistant' && !failedAssistantEntry(next)
       && next.stopReason !== 'aborted') {
       return true;
@@ -505,6 +519,7 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
         ...(role === 'assistant' && typeof record.errorId === 'string' ? { errorId: record.errorId } : {}),
         ...(role === 'assistant' && typeof record.problemCode === 'string' ? { problemCode: record.problemCode } : {}),
         ...(role === 'assistant' && typeof record.traceId === 'string' ? { traceId: record.traceId } : {}),
+        ...(role === 'assistant' && typeof record.timestamp === 'number' && Number.isFinite(record.timestamp) ? { timestamp: record.timestamp } : {}),
       });
     }
   }
@@ -525,11 +540,14 @@ function streamingSlotIndex(entries: ChatEntry[]): number {
 
 function messageText(message: Record<string, unknown>, final = true): {
   text: string; thinking?: string; provider?: string; errorMessage?: string; stopReason?: string;
-  errorId?: string; problemCode?: string; traceId?: string;
+  errorId?: string; problemCode?: string; traceId?: string; timestamp?: number;
 } {
   const text = typeof message.text === 'string' ? message.text : contentText(message.content);
   const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(message.content);
   const failure = assistantFailureOf(message, text, thinking, final);
+  const timestamp = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+    ? message.timestamp
+    : undefined;
   return {
     text,
     thinking,
@@ -539,6 +557,7 @@ function messageText(message: Record<string, unknown>, final = true): {
     ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
     ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
     ...(typeof message.traceId === 'string' ? { traceId: message.traceId } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
   };
 }
 
@@ -549,7 +568,7 @@ function appendUniqueMessage(
   rawText: string,
   thinking?: string,
   provider?: string,
-  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string; timestamp?: number },
 ): ChatEntry[] {
   const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
   if (!text && !thinking && !extra?.errorMessage) return entries;
@@ -564,11 +583,12 @@ function appendUniqueMessage(
     ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
     ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
     ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
+    ...(role === 'assistant' && extra?.timestamp !== undefined ? { timestamp: extra.timestamp } : {}),
   }];
 }
 
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
-  const { text: rawText, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message, !streaming);
+  const { text: rawText, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId, timestamp } = messageText(message, !streaming);
   const text = stripDoneSentinelsForProvider(rawText, provider);
   const hasText = Boolean(text.trim() || (thinking ?? '').trim());
   const hasToolCall = assistantHasToolCall(message.content);
@@ -582,6 +602,7 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
     ...(errorId ? { errorId } : {}),
     ...(problemCode ? { problemCode } : {}),
     ...(traceId ? { traceId } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
   };
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
@@ -649,13 +670,14 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
         normalizeSessionEntry(entry, out);
         return out.length ? [...entries, ...out] : entries;
       }
-      const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message);
+      const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId, timestamp } = messageText(message);
       const next = appendUniqueMessage(entries, role, text, thinking, provider, {
         ...(errorMessage ? { errorMessage } : {}),
         ...(stopReason ? { stopReason } : {}),
         ...(errorId ? { errorId } : {}),
         ...(problemCode ? { problemCode } : {}),
         ...(traceId ? { traceId } : {}),
+        ...(timestamp !== undefined ? { timestamp } : {}),
       });
       return role === 'assistant' && !errorMessage && stopReason !== 'aborted' ? clearTurnFailures(next) : next;
     }

@@ -74,6 +74,7 @@ import {
 } from '../../../../src/surface/chat-timeline-rows.js';
 import { createFollowingCustomsIndex, type FollowingCustomsIndex } from '../../../../src/surface/chat-following-customs.js';
 import { ChatErrorBanner } from '../../../../src/surface/chat-error-banner.js';
+import { useSessionErrorDismissals } from '../../../../src/surface/session-error-dismissals.js';
 
 export type ChatSuggestion = string | { label: string; prompt: string; skill?: string };
 
@@ -297,7 +298,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   const [stopping, setStopping] = useState(false);
   const [surfaceError, setSurfaceError] = useState<{ id: string; reason: string; problemCode?: string; traceId?: string } | null>(null);
   const [sessionInterrupted, setSessionInterrupted] = useState<{ id: string; reason: string; problemCode?: string } | null>(null);
-  const [dismissedErrorIds, setDismissedErrorIds] = useState<Set<string>>(new Set());
+  const errorDismissals = useSessionErrorDismissals(sessionId);
   const lastSentTextRef = useRef('');
   const [queues, setQueues] = useState<QueueMap>({ steering: [], followUp: [] });
   const [drafts, setDrafts] = useState<QueueMap>({ steering: [], followUp: [] });
@@ -539,7 +540,6 @@ export function StandardChatSurface(props: StandardChatProps) {
     setBlockedForModel(false);
     setSurfaceError(null);
     setSessionInterrupted(null);
-    setDismissedErrorIds(new Set());
     lastSentTextRef.current = '';
     // 会话换了，上一个会话的判定结果不再适用：等下次发送时按当前模型重新判。
     setModelNotice(null);
@@ -950,7 +950,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       const failure = (entry as AssistantChatEntry).errorMessage;
       const recovered = failure ? isRecoveredAssistantFailure(entries as ChatEntry[], i) : false;
       const duplicateError = surfaceError?.reason === failure || sessionInterrupted?.reason === failure;
-      if (failure && !recovered && !dismissedErrorIds.has(entry.id) && !duplicateError) {
+      if (failure && !recovered && !errorDismissals.isDismissed(entry as ChatEntry) && !duplicateError) {
         timeline.push(
           <ChatErrorBanner
             key={`err-${entry.id}`}
@@ -958,7 +958,7 @@ export function StandardChatSurface(props: StandardChatProps) {
             reason={failure}
             problemCode={(entry as AssistantChatEntry).problemCode}
             traceId={(entry as AssistantChatEntry).traceId}
-            onDismiss={() => setDismissedErrorIds((prev) => new Set(prev).add(entry.id))}
+            onDismiss={() => errorDismissals.dismissEntry(entry as ChatEntry)}
             onRetry={retryLast}
           />,
         );
@@ -1032,7 +1032,10 @@ export function StandardChatSurface(props: StandardChatProps) {
             reason={surfaceError.reason}
             problemCode={surfaceError.problemCode}
             traceId={surfaceError.traceId}
-            onDismiss={() => setSurfaceError(null)}
+            onDismiss={() => {
+              errorDismissals.dismissReason(surfaceError.reason, entries as ChatEntry[]);
+              setSurfaceError(null);
+            }}
             onRetry={retryLast}
           />
         )}
@@ -1042,7 +1045,10 @@ export function StandardChatSurface(props: StandardChatProps) {
             id={sessionInterrupted.id}
             reason={sessionInterrupted.reason}
             problemCode={sessionInterrupted.problemCode}
-            onDismiss={() => setSessionInterrupted(null)}
+            onDismiss={() => {
+              errorDismissals.dismissReason(sessionInterrupted.reason, entries as ChatEntry[]);
+              setSessionInterrupted(null);
+            }}
             onRetry={retryLast}
           />
         )}

@@ -8,6 +8,7 @@ import { ErrorProvider, createMemoryErrorStore, Shell, normalizeSessionEntries, 
 afterEach(() => {
   cleanup();
   delete (window as any).sparkii;
+  try { localStorage.clear(); } catch { /* ignore */ }
 });
 
 function makeApi(over: Record<string, unknown> = {}) {
@@ -177,6 +178,102 @@ describe('session/error visible & recoverable', () => {
     );
     expect(screen.queryByTestId('chat-error-banner')).toBeNull();
     expect(screen.getByText('重试成功正文')).toBeTruthy();
+  });
+
+  it('BUG-2 manual retry success across a new user message clears old failure bars on all three surfaces', async () => {
+    const { api } = makeApi();
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } },
+      { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: 'FAIL_ONCE_RECOVERED_OK' }], stopReason: 'stop' } },
+    ];
+    const entries = normalizeSessionEntries(raw);
+    const session = { entries, streaming: false, meta: {} };
+    const { unmount } = render(<StandardChatSurface {...props(session, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('FAIL_ONCE_RECOVERED_OK')).toBeTruthy();
+    unmount();
+    const bid = render(
+      <BidChatSurface
+        agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
+        sessionId="s1"
+        mode="live"
+        session={session as any}
+        actions={actions as any}
+        title="标书"
+      />,
+    );
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('FAIL_ONCE_RECOVERED_OK')).toBeTruthy();
+    bid.unmount();
+    render(
+      <RadarChatSurface
+        agent={{ id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }}
+        sessionId="s1"
+        mode="live"
+        session={session as any}
+        actions={actions as any}
+        title="雷达"
+      />,
+    );
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('FAIL_ONCE_RECOVERED_OK')).toBeTruthy();
+  });
+
+  it('BUG-3 dismissing live error also closes historical fallback and stays dismissed across reopen/switch', async () => {
+    const { api, channels } = makeApi();
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '【STUB:EMPTY】' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'stop' } },
+    ];
+    const entries = normalizeSessionEntries(raw);
+    const reason = '模型返回了空响应（没有正文、思考或工具调用）';
+    const { unmount } = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    act(() => {
+      channels['chat-event']({
+        sessionId: 's1', type: 'runtime_error', message: reason,
+        errorId: 'err-empty', problemCode: 'E-1234567890AB', traceId: 'trace-empty',
+      });
+    });
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    await waitFor(() => expect(screen.queryByTestId('chat-error-banner')).toBeNull());
+    unmount();
+
+    // 重开同一会话：历史失败 assistant 仍在 JSONL，但关闭状态持久化，不再复活回退条。
+    const reopened = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    reopened.unmount();
+
+    // 切换到另一个会话：同一文案的新会话不受旧会话关闭状态影响，仍可见。
+    const other = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api, sessionId: 's2' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    other.unmount();
+
+    // 切回原会话：仍保持关闭。
+    render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+  });
+
+  it('BUG-3 dismissing a historical banner persists across reopen/switch and renders again in another session', async () => {
+    const { api } = makeApi();
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+    ];
+    const first = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    first.unmount();
+
+    const reopened = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    reopened.unmount();
+
+    render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api, sessionId: 's-switch' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
   });
 
   it('bid fork shows the same persistent error banner and retry for model failure', async () => {
