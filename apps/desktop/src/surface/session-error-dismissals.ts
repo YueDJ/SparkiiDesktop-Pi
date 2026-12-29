@@ -116,12 +116,24 @@ cleanupAllLegacyStorage();
 
 function readDismissals(sessionId: string): StoredDismissals {
   if (!sessionId) return EMPTY;
-  // 写失败过的会话以内存为权威（不能因 getItem 返回 null/旧值把关闭状态丢掉）。
+  // 写失败过的会话以内存为权威（不能因 getItem 返回 null/旧值把关闭状态丢掉）；
+  // 若 localStorage 已恢复可用，重试把内存权威状态补写回去（重试/降级恢复）。
   if (writeFailedSessions.has(sessionId)) {
     const fallback = memoryFallback.get(sessionId) ?? EMPTY;
-    if (!expired(fallback)) return fallback;
-    clearSessionErrorDismissals(sessionId);
-    return EMPTY;
+    if (expired(fallback)) {
+      clearSessionErrorDismissals(sessionId);
+      return EMPTY;
+    }
+    try {
+      if (typeof localStorage === 'undefined') throw new Error('localStorage unavailable');
+      const flushed: StoredDismissals = { ...fallback, savedAt: Date.now() };
+      localStorage.setItem(storageKey(sessionId), JSON.stringify(flushed));
+      memoryFallback.set(sessionId, flushed);
+      writeFailedSessions.delete(sessionId);
+      return flushed;
+    } catch {
+      return fallback;
+    }
   }
   let storageAvailable = false;
   let raw: string | null = null;

@@ -5558,10 +5558,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         if (!await stopSessionRuntime(sessionId)) throw new Error('会话在删除期间被重新绑定');
         const result = await commit();
         // 所有实际删除/隐私擦除会话的统一出口：成功提交后清会话级审批记忆，并通知 renderer 清理该会话的本地错误条关闭状态。
-        rt.security?.approvalMemory?.clearSession?.(sessionId);
-        const win = getWindow();
-        const webContents = win?.webContents as { send?: (channel: string, payload: unknown) => void } | undefined;
-        webContents?.send?.('sparkii:event:session-deleted', { sessionId });
+        if (typeof sessionId === 'string' && sessionId) {
+          rt.security?.approvalMemory?.clearSession?.(sessionId);
+          const win = getWindow();
+          const webContents = win?.webContents as { send?: (channel: string, payload: unknown) => void } | undefined;
+          webContents?.send?.('sparkii:event:session-deleted', { sessionId });
+        }
         return result;
       } catch (error) {
         retained = keepTombstoneOnFailure?.() === true;
