@@ -477,11 +477,9 @@ export function ConfirmModal({
       const back = returnFocusRef.current;
       returnFocusRef.current = null;
       if (!back || !back.isConnected) return;
-      if (typeof queueMicrotask === 'function') {
-        queueMicrotask(() => { if (back.isConnected) back.focus(); });
-      } else {
-        back.focus();
-      }
+      // 同步聚焦：StrictMode 开发态 setup→cleanup→setup 时，微任务会在第二次 setup
+      // 聚焦取消之后把焦点抢回触发按钮；同步执行让第二次 setup 成为最后一次焦点决定。
+      back.focus();
     };
   }, []);
   return (

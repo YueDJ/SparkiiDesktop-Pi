@@ -392,6 +392,24 @@ describe('Settings knowledge pane platform management', () => {
     expect(document.body.textContent ?? '').not.toMatch(LEGACY_COPY);
   });
 
+  it('clears the managed knowledge notice after the platform stops managing this install', async () => {
+    const listeners: Array<(payload: unknown) => void> = [];
+    const api = makeApi({
+      platformStatus: vi.fn().mockResolvedValue(status('live')),
+      on: (channel: string, cb: (payload: unknown) => void) => {
+        if (channel === 'platform-status') listeners.push(cb);
+        return () => {};
+      },
+    });
+    render(<SettingsView api={api} initialPane="knowledge" />);
+    expect(await screen.findByTestId('managed-knowledge-notice')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '账号与平台' })).toBeTruthy();
+    expect(listeners.length).toBeGreaterThan(0);
+    act(() => listeners.forEach((cb) => cb({ ...status('loggedOut'), managed: false })));
+    await waitFor(() => expect(screen.queryByTestId('managed-knowledge-notice')).toBeNull());
+    expect(screen.getByRole('heading', { name: '账号与平台' })).toBeTruthy();
+  });
+
   it('keeps the knowledge nav and manual form when the status is not managed', async () => {
     const saveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     render(<SettingsView api={makeApi({

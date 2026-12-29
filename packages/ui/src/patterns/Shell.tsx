@@ -413,6 +413,15 @@ export function Shell(props: ShellProps) {
     }
   };
 
+  const openSettingsPane = (pane?: string) => {
+    closeDrawer();
+    if (!props.onOpenSettings) {
+      onNavigate('settings');
+      return;
+    }
+    if (pane) props.onOpenSettings(pane);
+    else props.onOpenSettings();
+  };
   const openDrawer = (kind: Exclude<DrawerKind, null>) => {
     setDrawer((cur) => (cur === kind ? null : kind));
     if (toast) dismissToast(toast.id);
@@ -627,6 +636,13 @@ export function Shell(props: ShellProps) {
                     登录
                   </Button>
                 )}
+              </section>
+
+              <section className="ui-account-section" aria-label="知识与数据">
+                <div className="ui-account-label">知识与数据</div>
+                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
+                  管理知识与数据
+                </Button>
               </section>
             </>
           )}

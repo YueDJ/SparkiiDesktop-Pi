@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, renderHook, act, fireEvent, waitFor, cleanup } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { StrictMode, type ReactNode } from 'react';
 import { ApprovalInboxProvider, useSessionApprovals, useApprovalInbox } from '../src/trust/ApprovalInbox.js';
 import { ApprovalCard } from '../src/trust/ApprovalCard.js';
 import { ApprovalDrawer } from '../src/trust/ApprovalDrawer.js';
+import { HighRiskApprovalDialog } from '../src/trust/HighRiskApprovalDialog.js';
 
 afterEach(cleanup);
 
@@ -294,5 +295,63 @@ describe('B-10 ApprovalCard pending / failure / retry', () => {
     expect(alert.textContent).toContain('审批未提交');
     expect(alert.textContent).toContain('审批已过期');
     expect(screen.getByTestId('approval-queue-item')).toBeTruthy();
+  });
+});
+
+describe('B-10 StrictMode and high-risk failure handling', () => {
+  const cardProposal = () => proposal({
+    capability: 'fs.write',
+    resourceKind: 'path',
+    risk: 'write',
+    memoryEligible: null,
+  });
+
+  it('ApprovalCard still shows the failure and restores buttons under StrictMode', async () => {
+    const onDecide = vi.fn().mockRejectedValue(new Error('平台暂时不可用'));
+    render(
+      <StrictMode>
+        <ApprovalCard proposal={cardProposal() as never} onDecide={onDecide} />
+      </StrictMode>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    const alert = await screen.findByTestId('approval-error');
+    expect(alert.textContent).toContain('审批未提交');
+    expect(alert.textContent).toContain('平台暂时不可用');
+    expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('approval-retry'));
+    await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(2));
+  });
+
+  it('HighRiskApprovalDialog keeps the modal with an error, disables double submit, and retries', async () => {
+    const high = proposal({ id: 'h1', requestId: 'hr1', risk: 'high-risk', summary: '永久删除 reports/' });
+    const decideApproval = vi.fn()
+      .mockRejectedValueOnce(new Error('平台暂时不可用'))
+      .mockResolvedValueOnce({});
+    const api = makeApi({
+      listPendingApprovals: async () => [high],
+      decideApproval,
+    });
+    function InboxDialog() {
+      const { proposals } = useApprovalInbox();
+      return proposals.has('h1') ? <HighRiskApprovalDialog /> : <span data-testid="gone" />;
+    }
+    render(
+      <StrictMode>
+        <ApprovalInboxProvider api={api as never}>
+          <InboxDialog />
+        </ApprovalInboxProvider>
+      </StrictMode>,
+    );
+    await screen.findByRole('dialog', { name: '永久删除 reports/' });
+    const rejectButton = screen.getByRole('button', { name: '拒绝' });
+    fireEvent.click(rejectButton);
+    fireEvent.click(rejectButton);
+    expect(decideApproval).toHaveBeenCalledTimes(1);
+    const alert = await screen.findByTestId('approval-error');
+    expect(alert.textContent).toContain('平台暂时不可用');
+    expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('approval-retry'));
+    await waitFor(() => expect(decideApproval).toHaveBeenCalledTimes(2));
+    await screen.findByTestId('gone');
   });
 });

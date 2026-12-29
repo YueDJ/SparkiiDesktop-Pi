@@ -141,6 +141,8 @@ describe('ui form and layout primitives', () => {
     expect(tabA.getAttribute('tabindex')).toBe('0');
     expect(tabB.getAttribute('tabindex')).toBe('-1');
     expect(tabA.getAttribute('aria-controls')).toBe('demo-panel-a');
+    expect(tabB.getAttribute('aria-controls')).toBe('demo-panel-b');
+    expect(document.getElementById('demo-panel-b')?.hasAttribute('hidden')).toBe(true);
 
     const panel = screen.getByRole('tabpanel');
     expect(panel.id).toBe('demo-panel-a');
@@ -164,6 +166,13 @@ describe('ui form and layout primitives', () => {
     expect(document.activeElement).toBe(tabC);
     fireEvent.keyDown(tabC, { key: 'Home' });
     expect(document.activeElement).toBe(tabA);
+  });
+
+  it('tabs without panels renders no empty tabpanel and no dangling aria-controls', () => {
+    render(<Tabs tabs={[{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]} active="a" onChange={vi.fn()} />);
+    expect(screen.queryByRole('tabpanel')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'A' }).getAttribute('aria-controls')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'B' }).getAttribute('aria-controls')).toBeNull();
   });
 
   it('renders empty state, toolbar and divider', () => {

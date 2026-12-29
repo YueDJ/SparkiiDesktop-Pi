@@ -22,8 +22,7 @@ export function Tabs({
   const autoId = useId().replace(/:/g, '');
   const base = idPrefix ?? `ui-tabs-${autoId}`;
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.id === active));
-  const activeTab = tabs.find((tab) => tab.id === active) ?? tabs[activeIndex];
+  const hasPanels = tabs.some((tab) => tab.panel !== undefined);
 
   const move = (nextIndex: number) => {
     const count = tabs.length;
@@ -66,7 +65,7 @@ export function Tabs({
               type="button"
               role="tab"
               aria-selected={selected}
-              aria-controls={`${base}-panel-${t.id}`}
+              aria-controls={hasPanels ? `${base}-panel-${t.id}` : undefined}
               tabIndex={selected ? 0 : -1}
               className={`ui-tab ${selected ? 'on' : ''}`}
               onClick={() => onChange(t.id)}
@@ -77,17 +76,22 @@ export function Tabs({
           );
         })}
       </div>
-      {activeTab && (
-        <div
-          className="ui-tab-panel"
-          role="tabpanel"
-          id={`${base}-panel-${activeTab.id}`}
-          aria-labelledby={`${base}-tab-${activeTab.id}`}
-          tabIndex={0}
-        >
-          {activeTab.panel}
-        </div>
-      )}
+      {hasPanels && tabs.map((tab) => {
+        const selected = tab.id === active;
+        return (
+          <div
+            key={tab.id}
+            className="ui-tab-panel"
+            role="tabpanel"
+            id={`${base}-panel-${tab.id}`}
+            aria-labelledby={`${base}-tab-${tab.id}`}
+            hidden={!selected}
+            tabIndex={selected ? 0 : -1}
+          >
+            {tab.panel}
+          </div>
+        );
+      })}
     </>
   );
 }

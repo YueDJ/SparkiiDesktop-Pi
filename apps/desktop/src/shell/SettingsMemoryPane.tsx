@@ -180,7 +180,7 @@ export function SettingsMemoryPane({ api, onDirtyChange }: { api?: MemoryPaneApi
                 <Button
                   onClick={() => {
                     void confirm.ask({
-                      title: '连源会话删除', confirmLabel: '删除', danger: true,
+                      title: '连同来源会话删除', confirmLabel: '删除', danger: true,
                       children: <p>将连同来源会话一起删除，且不可恢复。确认继续？</p>,
                     }).then((ok) => {
                       if (!ok) return;

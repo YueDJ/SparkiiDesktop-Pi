@@ -605,6 +605,8 @@ export function SettingsView(props: SettingsViewProps) {
     if (platformManaged && pane === 'knowledge') {
       setManagedKnowledgeNotice(true);
       setPane('account');
+    } else if (!platformManaged) {
+      setManagedKnowledgeNotice(false);
     }
   }, [platformManaged, pane]);
 
@@ -899,7 +901,7 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'account' && (
         <>
           <SettingsPageHeader title="账号与平台" />
-          {managedKnowledgeNotice && (
+          {platformManaged && managedKnowledgeNotice && (
             <p className="ui-muted" role="status" data-testid="managed-knowledge-notice">
               当前由平台管理员统一管理知识与数据，本机无需配置；如需调整请联系平台管理员。
             </p>

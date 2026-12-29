@@ -37,7 +37,10 @@ export function ApprovalCard({ proposal, onDecide, claimOnMount = false }: Appro
   const pendingRef = useRef(false);
   const lastActionRef = useRef<LastAction | null>(null);
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const decide = onDecide ?? (() => undefined);
   const busy = pendingAction !== null;

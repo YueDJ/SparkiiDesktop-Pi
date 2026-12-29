@@ -24,7 +24,13 @@ export function useDialog(open: boolean, onClose: () => void) {
     if (!node) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusable = (): HTMLElement[] => Array.from(node.querySelectorAll<HTMLElement>('button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'))
-      .filter((element) => !element.hasAttribute('hidden') && !element.closest('[hidden]') && element.getAttribute('aria-hidden') !== 'true');
+      .filter((element) => {
+        if (element.hasAttribute('hidden') || element.closest('[hidden]') || element.getAttribute('aria-hidden') === 'true') return false;
+        const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(element)
+          : null;
+        return style?.display !== 'none' && style?.visibility !== 'hidden';
+      });
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0])?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       // Esc 结束拼音候选时不许关掉对话框：那会连同草稿一起丢掉（现网数据丢失）。

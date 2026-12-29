@@ -112,7 +112,7 @@ export function noticeForPromptResult(result: unknown, options: SendNoticeOption
     .map((part) => (typeof part === 'string' ? part : ''))
     .filter(Boolean)
     .join(' ');
-  if (code === 'CONNECTOR_DENIED' || code === 'CONNECTOR_IO' || /知识库|sparkiirag|sparkiionto/i.test(text)) {
+  if (code === 'CONNECTOR_DENIED' || code === 'CONNECTOR_IO' || /知识库|知识与数据|sparkiirag|sparkiionto/i.test(text)) {
     const platformManaged = options.platformManaged === true;
     const backend = knowledgeBackendOf(text);
     if (/建(库|域)/.test(text)) return noDatasetNotice(platformManaged);
@@ -130,7 +130,10 @@ export function noticeForPromptResult(result: unknown, options: SendNoticeOption
     }
     return notice;
   }
-  const detail = humanize(text).slice(0, 120);
+  const rawDetail = humanize(text).slice(0, 120);
+  const detail = options.platformManaged === true
+    ? rawDetail.replace(/设置\s*→\s*知识与数据/g, '账号与平台')
+    : rawDetail;
   return detail
     ? { reason: `这条消息没有发出：${detail}`, pane: 'llm', actionLabel: '打开设置' }
     : { reason: '这条消息没有发出，请稍后重试。', pane: 'llm', actionLabel: '打开设置' };

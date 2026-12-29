@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { ConfirmModal } from '../shared/feedback/index.js';
 
 afterEach(cleanup);
@@ -48,6 +48,18 @@ describe('shared ConfirmModal keyboard and focus', () => {
     fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(confirm);
 
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it('keeps initial focus inside the dialog and restores focus under StrictMode', async () => {
+    render(<StrictMode><Harness /></StrictMode>);
+    const trigger = screen.getByRole('button', { name: '打开确认' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const cancel = screen.getByTestId('confirm-modal-cancel');
+    expect(document.activeElement).toBe(cancel);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));

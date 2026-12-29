@@ -64,12 +64,14 @@ describe('B-03 账号抽屉在托管 / 非托管 / 登录失效三态下的知�
     expect(note.textContent).toContain('知识与数据');
   });
 
-  it('keeps the non-managed account drawer login entry without fabricating a managed knowledge note', () => {
-    render(<Shell {...shellProps({ platform: UNMANAGED, onPlatformLogin: vi.fn() })} />);
+  it('keeps the non-managed account drawer login entry and clickable knowledge shortcut', () => {
+    const onOpenSettings = vi.fn();
+    render(<Shell {...shellProps({ platform: UNMANAGED, onPlatformLogin: vi.fn(), onOpenSettings })} />);
     const dialog = openAccountDrawer();
     expect(within(dialog).getByRole('button', { name: '登录' })).toBeTruthy();
     expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
-    expect(within(dialog).queryByRole('button', { name: '管理知识与数据' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '管理知识与数据' }));
+    expect(onOpenSettings).toHaveBeenCalledWith('knowledge');
   });
 });
 
@@ -104,6 +106,16 @@ describe('B-03 send-feedback managed copy', () => {
     const promptErr = noticeForPromptError('请先在 设置 → 知识与数据 配置 SparkiiRAG', { platformManaged: true });
     expect(promptErr.reason).toContain('平台管理员');
     expect(promptErr.reason).not.toContain('设置 → 知识与数据');
+
+    // 通用分支（code 非 CONNECTOR_*）只要文本提到「知识与数据」也不得透出隐藏路径。
+    const generic = noticeForPromptResult(
+      { ok: false, error: '请先在设置 → 知识与数据为该智能体绑定默认域' },
+      { platformManaged: true },
+    );
+    expect(generic?.reason).toContain('平台管理员');
+    expect(generic?.reason).not.toContain('设置 → 知识与数据');
+    const localGeneric = noticeForPromptResult({ ok: false, error: '请先在设置 → 知识与数据为该智能体绑定默认域' });
+    expect(localGeneric?.reason).toContain('设置 → 知识与数据');
   });
 });
 
