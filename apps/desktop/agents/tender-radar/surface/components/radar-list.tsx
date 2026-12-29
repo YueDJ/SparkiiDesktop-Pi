@@ -5,7 +5,7 @@ import { Icon } from './icons.js';
 import { useDialog } from './radar-forms.js';
 import { DecisionCard, StatusSlot } from '../../../../shared/feedback/index.js';
 import {
-  archiveListMeta, bandLabel, daysLeft, formatWhen, isArchivedTeam, isPrivate,
+  archiveListMeta, bandLabel, daysLeft, deadlineShort, formatWhen, isArchivedTeam, isPrivate,
   LOCAL_ONLY_STATUSES, moneyText, SCORE_BANDS, STATUS_FILTER_LABELS, statusAppliesTo, statusFiltersFor,
   stageFromStatusMirror, stageLabel,
   type ArchiveSegment, type Filters, type FilterStatus, type Opportunity, type Scope,
@@ -72,18 +72,18 @@ function removedStatusText(reason: string): string {
 }
 function removedTitle(row: RemovedRow): string {
   const title = row.lastTitle?.trim();
-  return title || `未知商机（${row.id.slice(0, 8)}）`;
+  return title || `未知公告（${row.id.slice(0, 8)}）`;
 }
 /** Removed-bar copy groups by reason so band_reject/archived are not mislabeled as deleted. */
 export function removedBarTitle(rows: RemovedRow[]): string {
   const count = rows.length;
   const reasons = new Set(rows.map((row) => row.reason));
   const only = (...allowed: string[]) => reasons.size > 0 && [...reasons].every((reason) => allowed.includes(reason));
-  if (only('band_reject')) return `有 ${count} 条商机因匹配度已移出默认列表`;
-  if (only('archived')) return `有 ${count} 条商机已移入已归档`;
-  if (only('unarchived')) return `有 ${count} 条商机已恢复活跃`;
-  if (only('band_reject', 'archived', 'unarchived')) return `有 ${count} 条商机已移出当前视图`;
-  return `有 ${count} 条商机已删除或不可见`;
+  if (only('band_reject')) return `有 ${count} 条公告因匹配度已移出默认列表`;
+  if (only('archived')) return `有 ${count} 条公告已移入已归档`;
+  if (only('unarchived')) return `有 ${count} 条公告已恢复活跃`;
+  if (only('band_reject', 'archived', 'unarchived')) return `有 ${count} 条公告已移出当前视图`;
+  return `有 ${count} 条公告已删除或不可见`;
 }
 
 function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, removed, lifecycleEnabled = true, crmEnabled = false, onOpenOpportunity }: {
@@ -115,18 +115,11 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(item); }
     }}
   >
-    <td>{score(item)}</td>
+    <td className="score-col">{score(item)}</td>
     <td>
       <div className="opportunity-title" title={item.title}>
         {item.title}
         {archived ? <span className="badge outline archived-badge" data-testid={`archived-badge-${item.id}`}>已归档</span> : null}
-        {crmOpportunityId && crmStage ? <button
-          type="button"
-          className="badge outline opportunity-stage-badge"
-          data-testid={`opportunity-badge-${item.id}`}
-          title="查看机会详情"
-          onClick={(event) => { event.stopPropagation(); onOpenOpportunity?.(crmOpportunityId); }}
-        ><span>{stageLabel(crmStage)}</span>{crmStage === 'following' && crmPaused ? <><span> · </span><span data-testid={`opportunity-paused-badge-${item.id}`}>已暂停</span></> : null}</button> : null}
       </div>
       <div className="opportunity-meta">
         {item.buyer || '待补充'}<span className="sep">·</span>{item.region}<PrivacyBadge item={item} />
@@ -134,10 +127,16 @@ function TenderRow({ item, onOpen, measure, selected, imported, onOpenImported, 
         {disabled ? <><span className="sep">·</span><span data-testid={`row-removed-${item.id}`}>{removedRowNote(removed ?? 'deleted')}</span></> : null}
       </div>
     </td>
-    <td>{item.category}</td>
+    <td className="category-col">{item.category}</td>
     <td className="budget-col">{money(isPrivate(item) ? item.budget : item.budget?.amount)}</td>
-    <td><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{item.deadline?.slice(5) ?? '待确认'}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td>
-    <td>{disabled ? <span className="status-pill" data-testid={`row-removed-status-${item.id}`}>{removedStatusText(removed ?? 'deleted')}</span> : isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td>
+    <td className="deadline-col"><span className={left !== null && left <= 7 && left >= 0 ? 'urgent-text' : ''}>{deadlineShort(item.deadline)}</span>{left !== null ? <small className="deadline-days">{left < 0 ? '已截止' : `${left} 天`}</small> : null}</td>
+    <td className="follow-col">{disabled ? <span className="status-pill" data-testid={`row-removed-status-${item.id}`}>{removedStatusText(removed ?? 'deleted')}</span> : crmOpportunityId && crmStage ? <button
+      type="button"
+      className="badge outline opportunity-stage-badge"
+      data-testid={`opportunity-badge-${item.id}`}
+      title="查看我的跟进详情"
+      onClick={(event) => { event.stopPropagation(); onOpenOpportunity?.(crmOpportunityId); }}
+    ><span>{stageLabel(crmStage)}</span>{crmStage === 'following' && crmPaused ? <><span> · </span><span data-testid={`opportunity-paused-badge-${item.id}`}>已暂停</span></> : null}</button> : isPrivate(item) ? <><span className={`status-pill ${item.status === 'following' ? 'ok' : ''}`}>{statusNames[item.status ?? 'new']}</span><span className="badge purple" title="本地状态"><Icon name="lock" size={10} /></span></> : <span className={`status-pill ${item.followUp?.status === 'following' ? 'ok' : ''}`}>{statusNames[item.followUp?.status ?? 'new']}</span>}</td>
     <td className="row-actions">{!disabled && imported ? <button type="button" className="row-imported" data-testid={`row-imported-${item.id}`} title={imported.projectName ? `打开已导入的标书项目：${imported.projectName}` : '打开已导入的标书项目'} onClick={(event) => { event.stopPropagation(); onOpenImported?.(item, imported); }}>已导入标书 · 打开</button> : null}{disabled ? null : <button className="icon-btn" aria-label={`查看 ${item.title}`} onClick={(event) => { event.stopPropagation(); onOpen(item); }}><Icon name="arrow" /></button>}</td>
   </tr>;
 }
@@ -270,11 +269,11 @@ export function RadarList({
   const showRemovedSlot = pendingRemoved.length > 0;
 
   return <div className="radar-list-view">
-    <div className="radar-heading"><div><h1>招标雷达</h1></div><div className="heading-actions"><button className="btn" aria-label="刷新" onClick={onRefresh} disabled={loading}><Icon name="refresh" />{loading ? '同步中…' : '刷新'}</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
+    <div className="radar-heading"><div><h1>招标公告</h1></div><div className="heading-actions"><button className="btn" aria-label="刷新" onClick={onRefresh} disabled={loading}><Icon name="refresh" />{loading ? '同步中…' : '刷新'}</button><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button></div></div>
     {offline ? <StatusSlot
       testId="radar-offline-slot"
       tone="error"
-      text={items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机商机'}
+      text={items.some((item) => !isPrivate(item)) ? '当前离线，显示最近可用的团队数据' : '当前离线，仅显示本机记录'}
       action={<button type="button" className="btn small" onClick={onRefresh}>重试</button>}
     /> : null}
     {showAlertSlot ? <div className="radar-alert-slot" data-testid="radar-alert-slot" data-empty="false" style={{ height: RADAR_ALERT_SLOT_HEIGHT }}>
@@ -306,9 +305,9 @@ export function RadarList({
         </>}
       />
     </div> : null}
-    {searchMode ? <StatusSlot testId="search-mode-note" tone="info" text="搜索显示平台商机；本机手动商机请清除搜索后查看" /> : null}
-    {!searchMode ? <section className="kpi-grid" aria-label="商机概览">
-      <button className="kpi-card card" onClick={reset}><span className="kpi-label">{hasMore ? '已加载商机' : '全部商机'}</span><strong>{kpis.total}</strong><small>{hasMore ? '继续滚动加载更多' : '当前可见范围'}</small></button>
+    {searchMode ? <StatusSlot testId="search-mode-note" tone="info" text="搜索显示平台公告；本机手动记录请清除搜索后查看" /> : null}
+    {!searchMode ? <section className="kpi-grid" aria-label="招标公告概览">
+      <button className="kpi-card card" onClick={reset}><span className="kpi-label">{hasMore ? '已加载公告' : '全部公告'}</span><strong>{kpis.total}</strong><small>{hasMore ? '继续滚动加载更多' : '当前可见范围'}</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'strong', status: 'all', urgent: false, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot green" />强匹配</span><strong>{kpis.strong}</strong><small>匹配度 ≥ 80</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'all', status: 'all', urgent: true, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot amber" />7 天内截止</span><strong>{kpis.dueWithin7d}</strong><small>需要优先处理</small></button>
       <button className="kpi-card card" onClick={() => setFilters({ ...filters, q: '', category: 'all', region: 'all', band: 'all', status: 'following', urgent: false, hasDetail: false, sort: 'recommended' })}><span className="kpi-label"><i className="dot blue" />跟进中</span><strong>{kpis.following}</strong><small>本地与团队状态</small></button>
@@ -318,14 +317,14 @@ export function RadarList({
     <section className="list-card card">
       <div className="list-toolbar">
         <div className="segmented" aria-label="范围">{([['all', '全部'], ['team', '团队'], ['private', '我的']] as Array<[Scope, string]>).map(([key, label]) => <button key={key} className={`seg ${filters.scope === key ? 'active' : ''}`} onClick={() => changeScope(key)}>{key === 'private' ? <Icon name="lock" size={11} /> : null}{label}</button>)}</div>
-        <span className="scope-hint muted">{filters.scope === 'private' ? (searchMode ? '平台已认领商机' : '仅本机手动商机') : '团队同步商机'}</span>
+        <span className="scope-hint muted">{filters.scope === 'private' ? (searchMode ? '平台已认领公告' : '仅本机手动记录') : '团队同步公告'}</span>
         {legacy ? <span className="muted" data-testid="legacy-lifecycle-note">当前平台不支持归档筛选</span>
           : capabilityUnknown ? <span className="muted" data-testid="capability-unknown-note">正在确认平台能力…</span>
             : lifecycleEnabled ? <div className="segmented" aria-label="生命周期">
               {([['active', '活跃', ''], ['archived', '已归档', '归档商机仍可查看详情、原文、附件与时间线。'], ['all', '全部（含归档）', '全部（含归档）= 活跃 + 已归档；平台排除或已删除的商机不会出现在这里。']] as Array<[ArchiveSegment, string, string]>).map(([key, label, title]) => <button key={key} title={title || undefined} className={`seg ${lifecycle === key ? 'active' : ''}`} onClick={() => { setRemovedOpen(false); patch({ archiveState: key }); }}>{label}</button>)}
               </div>
               : <span className="muted" data-testid="lifecycle-disabled-note">当前平台不支持归档筛选</span>}
-        <select className="sort-select" aria-label="商机排序" disabled={searchMode} title={searchMode ? '搜索态按平台顺序展示，暂不支持本地排序' : undefined} value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
+        <select className="sort-select" aria-label="招标公告排序" disabled={searchMode} title={searchMode ? '搜索态按平台顺序展示，暂不支持本地排序' : undefined} value={filters.sort} onChange={(event) => patch({ sort: event.target.value as Filters['sort'] })}><option value="recommended">推荐排序</option><option value="latest">最新发布</option><option value="deadline">截止最近</option><option value="score">分数最高</option><option value="budget">预算最高</option></select>
         <button
           ref={filterButtonRef}
           type="button"
@@ -335,9 +334,9 @@ export function RadarList({
         >
           <Icon name="filter" size={13} />筛选{activeFilters.length ? ` ${activeFilters.length}` : ''}
         </button>
-        <label className="search"><Icon name="search" size={14} /><input aria-label="搜索商机" value={filters.q} onChange={(event) => patch({ q: event.target.value })} placeholder="搜索商机标题" />{filters.q ? <button aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
+        <label className="search"><Icon name="search" size={14} /><input aria-label="搜索招标公告" value={filters.q} onChange={(event) => patch({ q: event.target.value })} placeholder="搜索招标公告标题" />{filters.q ? <button aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
       </div>
-      {lifecycle === 'archived' && !searchMode ? <p className="muted lifecycle-note" data-testid="lifecycle-note">归档商机仍可查看详情、原文、附件与时间线。</p> : null}
+      {lifecycle === 'archived' && !searchMode ? <p className="muted lifecycle-note" data-testid="lifecycle-note">归档公告仍可查看详情、原文、附件与时间线。</p> : null}
       {lifecycle === 'all' && !searchMode ? <p className="muted lifecycle-note" data-testid="lifecycle-note">包含活跃与已归档；不含平台排除或已删除。</p> : null}
       {activeFilters.length > 0 ? (
         <div className="filter-chips" data-testid="radar-filter-chips">
@@ -352,11 +351,12 @@ export function RadarList({
       {filtersOpen ? (
         <>
           <div className="filter-drawer-backdrop" onClick={closeFilters} />
-          <div ref={filterDrawerRef} className="filter-drawer" role="dialog" aria-modal="true" aria-label="筛选商机" data-testid="radar-filter-drawer">
+          <div ref={filterDrawerRef} className="filter-drawer" role="dialog" aria-modal="true" aria-label="筛选招标公告" data-testid="radar-filter-drawer">
             <div className="filter-drawer-head">
               <b>筛选</b>
               <button type="button" className="icon-btn" aria-label="关闭筛选" onClick={closeFilters}><Icon name="close" size={12} /></button>
             </div>
+            <div className="filter-drawer-body">
             {!advancedSearchEnabled ? null : <>
               <label className="filter-field">采购人
                 <input data-autofocus aria-label="采购人" value={filters.buyer ?? ''} onChange={(event) => patch({ buyer: event.target.value })} placeholder="采购人名称" />
@@ -383,6 +383,7 @@ export function RadarList({
             <label className="check-label"><input type="checkbox" disabled={searchMode} checked={filters.urgent} onChange={(event) => patch({ urgent: event.target.checked })} />仅紧急</label>
             {searchMode ? <p className="muted" data-testid="search-band-disabled-note">匹配度/仅紧急请在清除搜索后使用</p> : null}
             <label className="check-label"><input type="checkbox" checked={filters.hasDetail} onChange={(event) => patch({ hasDetail: event.target.checked })} />已有详评</label>
+            </div>
             <div className="filter-drawer-actions">
               <button type="button" className="btn small" onClick={reset}>重置</button>
               <button type="button" className="btn primary small" onClick={closeFilters}>完成</button>
@@ -391,38 +392,38 @@ export function RadarList({
         </>
       ) : null}
       {removedOpen ? <section className="removed-view" data-testid="removed-view">
-        <div className="section-head"><h3>已移除的商机</h3><button type="button" className="btn small" onClick={() => setRemovedOpen(false)}>返回列表</button></div>
-        <p className="muted">已移除商机不再出现在默认列表；已导入的标书项目不受影响，可在标书写作打开。</p>
+        <div className="section-head"><h3>已移除的公告</h3><button type="button" className="btn small" onClick={() => setRemovedOpen(false)}>返回列表</button></div>
+        <p className="muted">已移除公告不再出现在默认列表；已导入的标书项目不受影响，可在标书写作打开。</p>
         {(removed ?? []).length ? <div className="removed-rows">{(removed ?? []).map((row) => <div className="removed-row-item" key={row.id} data-testid={`removed-row-${row.id}`}>
           <b>{removedTitle(row)}</b>
           <span className="badge outline">{removedReasonLabel(row.reason)}</span>
           <span className="muted">{row.removedAt ? formatWhen(new Date(row.removedAt).toISOString()) : '时间未知'}</span>
-        </div>)}</div> : <div className="empty-state"><h3>没有已移除的商机</h3></div>}
-      </section> : loading ? <div className="empty-state" role="status"><span className="spinner" />{searchMode ? '正在搜索…' : '正在加载商机…'}</div> : forbidden && items.length === 0 ? null : archivedEmpty ? <div className="empty-state" data-testid="archived-empty">
+        </div>)}</div> : <div className="empty-state"><h3>没有已移除的公告</h3></div>}
+      </section> : loading ? <div className="empty-state" role="status"><span className="spinner" />{searchMode ? '正在搜索…' : '正在加载公告…'}</div> : forbidden && items.length === 0 ? null : archivedEmpty ? <div className="empty-state" data-testid="archived-empty">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
-        <h3>还没有归档商机</h3>
-        <p className="empty-hint">商机截止 7 天后会自动归到这里，仍可查看详情和附件。</p>
-        <div className="empty-actions"><button className="btn primary" onClick={() => patch({ archiveState: 'active' })}>查看活跃商机</button></div>
+        <h3>还没有归档公告</h3>
+        <p className="empty-hint">公告截止 7 天后会自动归到这里，仍可查看详情和附件。</p>
+        <div className="empty-actions"><button className="btn primary" onClick={() => patch({ archiveState: 'active' })}>查看活跃公告</button></div>
       </div> : searchMode && items.length === 0 ? <div className="empty-state" data-testid="search-empty">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
-        <h3>{searchQ ? `没有匹配“${searchQ}”的商机` : '没有匹配的商机'}</h3>
+        <h3>{searchQ ? `没有匹配“${searchQ}”的招标公告` : '没有匹配的招标公告'}</h3>
         <p className="empty-hint">可清除搜索或调整采购人/截止日期。</p>
         <button className="btn" onClick={clearSearch}>清除搜索</button>
       </div> : items.length === 0 ? (kpis.total === 0 ? <div className="empty-state">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
-        <h3>{filters.scope === 'private' ? '还没有我的商机' : '还没有商机'}</h3>
-        <p className="empty-hint">{filters.scope === 'private' ? '手动录入的商机只保存在本机，需要时可再共享给团队。' : '团队商机会随同步自动出现在这里；也可以先手动录入一条本机商机。'}</p>
+        <h3>{filters.scope === 'private' ? '还没有本机手动记录' : '还没有招标公告'}</h3>
+        <p className="empty-hint">{filters.scope === 'private' ? '手动录入的公告只保存在本机，需要时可再共享给团队。' : '团队公告会随同步自动出现在这里；也可以先手动录入一条本机记录。'}</p>
         <div className="empty-actions"><button className="btn primary" onClick={onManual}><Icon name="plus" />手动添加商机</button><button className="btn" onClick={onRefresh} disabled={loading}><Icon name="refresh" />刷新</button></div>
       </div> : <div className="empty-state">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
-        <h3>暂无符合条件的商机</h3>
-        <p className="empty-hint">当前筛选没有匹配结果，可清除筛选查看全部 {kpis.total} 条。</p>
+        <h3>暂无符合条件的招标公告</h3>
+        <p className="empty-hint">当前筛选没有匹配结果，可清除筛选查看全部 {kpis.total} 条公告。</p>
         <button className="btn" onClick={reset}>清除筛选</button>
       </div>) : <div className="table-scroll" ref={scrollRef} onScroll={(event) => {
         const el = event.currentTarget;
         setScrollTop(el.scrollTop);
         if (hasMore && onLoadMore && !loadingMore && el.scrollHeight - el.scrollTop - el.clientHeight < 240) onLoadMore();
-      }}><table className="tender-table"><thead><tr><th>匹配度</th><th>商机</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>状态</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmEnabled} onOpenOpportunity={onOpenOpportunity} /></tbody></table></div>}
+      }}><table className="tender-table announcement-table"><colgroup><col className="col-score" /><col className="col-title" /><col className="col-category" /><col className="col-budget" /><col className="col-deadline" /><col className="col-follow" /><col className="col-actions" /></colgroup><thead><tr><th>匹配度</th><th>公告</th><th>品类</th><th className="budget-col">预算</th><th>截止</th><th>跟进</th><th aria-label="操作" /></tr></thead><tbody><TenderRows items={items} onOpen={onOpen} scrollTop={scrollTop} height={tableHeight} rowHeight={rowHeight} measure={measureRow} selectedId={selectedId} imported={imported} onOpenImported={onOpenImported} removedRowIds={removedRowIds} lifecycleEnabled={lifecycleEnabled} crmEnabled={crmEnabled} onOpenOpportunity={onOpenOpportunity} /></tbody></table></div>}
       {!removedOpen && !loading && items.length > 0 ? <div className="list-foot">
         <span className="muted">{searchMode ? `已加载 ${items.length} 条` : hasMore ? `已加载 ${items.length}${typeof serverTotal === 'number' ? ` / ${serverTotal}` : ''} 条 · 继续滚动加载` : `共 ${items.length} 条`}</span>
         {hasMore && onLoadMore ? <button className="btn small" disabled={loadingMore} onClick={onLoadMore}>{loadingMore ? '加载中…' : '加载更多'}</button> : null}

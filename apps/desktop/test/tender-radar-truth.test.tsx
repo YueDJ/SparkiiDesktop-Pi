@@ -420,7 +420,7 @@ describe('first screen · known data is rendered, not “optimised away”', () 
   it('states the actual reason the original text is missing, with no “也许不全” hedge', async () => {
     const doc: TenderDocument = { tenderId: base.id, pages: [], status: 'missing' };
     renderDetail({}, [], doc);
-    fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
     const empty = await screen.findByTestId('original-empty');
     // 契约 §1.4 的 `missing`：任何版本都没有正文（不是“可能只包含部分内容”那种暗示）。
     expect(empty.textContent).toContain('任何版本都没有正文');

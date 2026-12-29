@@ -76,6 +76,7 @@ function renderDetail(document: TenderDocument, analysis: Analysis | null = null
     item={baseItem as never} items={[baseItem as never]} notes={[]} analysis={analysis} progress={null}
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions(document)} localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
 }
 
 function openTab(name: string): void {
@@ -108,13 +109,13 @@ afterEach(cleanup);
 describe('原文 · 形状探测与 parity', () => {
   it('detects the shape from `source` and keeps the legacy branch for payloads without it', async () => {
     renderDetail(oldShape());
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const legacy = await screen.findByTestId('document-body');
     expect(legacy.getAttribute('data-shape')).toBe('legacy');
     cleanup();
 
     renderDetail(newShape());
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const structured = await screen.findByTestId('document-body');
     expect(structured.getAttribute('data-shape')).toBe('structured');
   });
@@ -122,7 +123,7 @@ describe('原文 · 形状探测与 parity', () => {
   it('renders the same content identically in both shapes', async () => {
     // 旧形状：**一页一条**、没有 source / status / contentGaps —— 生产今天发的就是这个。
     renderDetail(oldShape());
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const legacy = await screen.findByTestId('document-body');
     const legacyGroups = groupTitles(legacy);
     const legacyText = normalizedBody(legacy);
@@ -131,7 +132,7 @@ describe('原文 · 形状探测与 parity', () => {
 
     // 新形状：**一个 chunk 一条**、公告 page 恒为 0 —— 部署后平台发的就是这个。
     renderDetail(newShape());
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const structured = await screen.findByTestId('document-body');
     const structuredGroups = groupTitles(structured);
     const structuredText = normalizedBody(structured);
@@ -166,7 +167,7 @@ describe('原文 · 形状探测与 parity', () => {
 describe('原文 · status 三值各有自己的话与出口', () => {
   it('says “任何版本都没有正文” for missing instead of rendering an empty list', async () => {
     renderDetail(newShape({ pages: [], status: 'missing' }));
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const empty = await screen.findByTestId('original-empty');
 
     expect(empty.getAttribute('data-document-status')).toBe('missing');
@@ -179,7 +180,7 @@ describe('原文 · status 三值各有自己的话与出口', () => {
 
   it('says the old version stays unreadable for outdated and never pretends to open it', async () => {
     renderDetail(newShape({ pages: [], status: 'outdated' }));
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const empty = await screen.findByTestId('original-empty');
 
     expect(empty.getAttribute('data-document-status')).toBe('outdated');
@@ -198,7 +199,7 @@ describe('原文 · status 三值各有自己的话与出口', () => {
       busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} localContactAvailable={false}
       actions={{ ...actions(newShape({ pages: [], status: 'missing' })), loadOriginal }}
     />);
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     await screen.findByTestId('original-empty');
     expect(loadOriginal).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '刷新原文' }));
@@ -215,7 +216,7 @@ describe('原文 · contentGaps 与 pagesWithoutText 分两句、互不冒充', 
       ],
       contentGaps: [{ source: 'announcement', ord: 2 }],
     }));
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const body = await screen.findByTestId('document-body');
 
     // 断档：contentGaps 的那一处。
@@ -233,7 +234,7 @@ describe('原文 · contentGaps 与 pagesWithoutText 分两句、互不冒充', 
       ],
       contentGaps: [],
     }));
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const body = await screen.findByTestId('document-body');
 
     expect(body.textContent).toContain('第 3 页没有可提取的文字');
@@ -250,7 +251,7 @@ describe('原文 · contentGaps 与 pagesWithoutText 分两句、互不冒充', 
       ],
       contentGaps: [{ source: 'attachment', attachmentId: 'att-1', ord: 2 }],
     }));
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     const body = await screen.findByTestId('document-body');
 
     expect(body.querySelectorAll('[data-doc-gap]')).toHaveLength(1);
@@ -276,7 +277,7 @@ describe('两条独立事实 · 正文缺失 与 额度跳过 互不替代（契
   }
 
   async function openOriginal(document: TenderDocument) {
-    openTab('招标原文');
+    openTab('招标原文 / 公告要点');
     return screen.findByTestId(document.pages.length ? 'document-body' : 'original-empty');
   }
 

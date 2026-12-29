@@ -63,7 +63,7 @@ async function openOriginal(document: TenderDocument): Promise<HTMLElement> {
     item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
     onError={vi.fn()} onSelect={vi.fn()} actions={actions(document)} localContactAvailable={false}
   />);
-  fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+  fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
   return screen.findByTestId('document-body');
 }
 

@@ -14,9 +14,22 @@ import {
   creditCodeMissingMarker, formatWhen, opportunityArchiveReasonLabel, opportunityOwnerLabel,
   opportunityTitle, opportunityUpdatedAt, stageFromStatusMirror, stageLabel,
 } from '../model.js';
-import type { BidImportLookup } from '../bid-import.js';
+import type { BidImporter } from '../bid-import.js';
+import { BidImportSlot } from './bid-import-slot.js';
+import { useBidImport } from './use-bid-import.js';
 import { Icon } from './icons.js';
 import { ConfirmModal } from './radar-forms.js';
+
+const NOOP_BID_IMPORTER: BidImporter = {
+  importOnce: async () => ({ ok: false, code: 'UNAVAILABLE', failure: { family: 'F5', channel: 'card', message: '平台暂不可用', detail: '', code: 'UNAVAILABLE', retryable: false } }),
+  sessionFor: () => undefined,
+  openImported: async () => false,
+  busy: () => false,
+  recheck: async () => null,
+  probe: async () => null,
+  probeMany: async () => new Map(),
+  clearCache: () => undefined,
+};
 
 const UNCLAIMED_ARCHIVED_RESULT_HINT = '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。';
 const WON_LABEL = '已中标';
@@ -165,28 +178,28 @@ export interface RadarOpportunityDetailProps {
   freshRevision?: number;
   offline?: boolean;
   localContactAvailable?: boolean | ((tenderId: string) => boolean);
-  bidLookups?: Record<string, BidImportLookup>;
-  bidBusy?: boolean;
-  bidError?: string | null;
-  onProbeBids?(tenderIds: string[]): void;
+  bidImporter?: BidImporter;
+  bidAvailable?: boolean;
+  platformStatus?: { state?: string; blocked?: unknown } | null;
+  onOpenPlatformLogin?(): void;
+  onOpenBidWriting?(): void;
   onOpenOpportunity?(opportunityId: string): void;
   onRefreshCurrentOpportunity?(opportunityId: string): void;
-  onImportTender?(tenderId: string): void;
-  onOpenBidProject?(tenderId: string): void;
-  onDismissBidError?(): void;
   onBack(): void;
   onOpenAccount(accountId: string): void;
   onOpenTender(tenderId: string): void;
   onForbidden(code?: string): void;
   onDeleteLocalContact?(ownerId: string): void;
   onNotice?(text: string): void;
+  /** D1: push a successful write back into the renderer announcement cache immediately. */
+  onWriteApplied?(result: OpportunityWriteResult, detail: OpportunityDetail): void;
 }
 
 export function RadarOpportunityDetail({
   client, opportunityId, offline = false, localContactAvailable = false,
-  bidLookups = {}, bidBusy = false, bidError = null,
-  onProbeBids, onImportTender, onOpenBidProject, onDismissBidError,
-  onBack, onOpenAccount, onOpenTender, onForbidden, onDeleteLocalContact, onNotice,
+  bidImporter, bidAvailable = false, platformStatus,
+  onOpenPlatformLogin, onOpenBidWriting,
+  onBack, onOpenAccount, onOpenTender, onForbidden, onDeleteLocalContact, onNotice, onWriteApplied,
 }: RadarOpportunityDetailProps) {
   const [detail, setDetail] = useState<OpportunityDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -210,6 +223,16 @@ export function RadarOpportunityDetail({
   const gateRef = useRef(createWriteGate());
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
+  const bidController = useBidImport({
+    targetTenderId: selectedTenderId || null,
+    enabled: Boolean(bidImporter) && bidAvailable && !offline,
+    importer: bidImporter ?? NOOP_BID_IMPORTER,
+    opportunityId,
+    platformStatus,
+    onOpenPlatformLogin,
+    onOpenBidWriting,
+    onNotice,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -282,13 +305,6 @@ export function RadarOpportunityDetail({
     void loadTimeline();
   }, [opportunityId, refreshNonce]);
 
-  useEffect(() => {
-    if (!detail || !onProbeBids) return;
-    const ids = detail.tenders.map((tender) => tender.id);
-    if (ids.length) onProbeBids(ids);
-    // Only probe once per detail tender set.
-  }, [detail?.id, detail?.tenders.map((tender) => tender.id).join('|')]);
-
   const autoRefreshOnce = useCallback(() => {
     if (autoRefreshRef.current) return;
     autoRefreshRef.current = true;
@@ -324,7 +340,9 @@ export function RadarOpportunityDetail({
         ? await client.archiveOpportunity(opportunityId, body as { reason: 'manual_abandoned' }, options)
         : await client.updateOpportunityStage(opportunityId, body as { stage: Stage; note?: string }, options);
       if (!mountedRef.current) return;
-      setDetail((current) => current ? applyWriteResult(current, result) : current);
+      const applied = applyWriteResult(detail, result);
+      setDetail(applied);
+      onWriteApplied?.(result, applied);
       setWriteCard(null);
       setFailedWrite(null);
       setPendingWrite(null);
@@ -426,7 +444,7 @@ export function RadarOpportunityDetail({
         setFailedWrite(null);
       } else if (okRetry) {
         setFailedWrite(pending);
-        setWriteCard({ code, title: '这次操作没有提交', body: `机会保存失败：${message}`, retryable: true });
+        setWriteCard({ code, title: '这次操作没有提交', body: `跟进保存失败：${message}`, retryable: true });
       } else {
         setWriteCard({ code, title: '这次操作没有提交', body: message });
         setFailedWrite(null);
@@ -485,7 +503,7 @@ export function RadarOpportunityDetail({
   if (!detail && loading) {
     return <div className="crm-opportunity-detail" data-testid="crm-opportunity-detail">
       <button type="button" className="back-btn" onClick={onBack}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
-      <StatusSlot testId="opp-detail-loading" tone="info" text="正在加载机会…" />
+      <StatusSlot testId="opp-detail-loading" tone="info" text="正在加载跟进…" />
     </div>;
   }
   if (!detail) {
@@ -494,7 +512,7 @@ export function RadarOpportunityDetail({
       <button type="button" className="back-btn" onClick={onBack}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
       {offlineEmpty
         ? <DecisionCard tone="error" testId="opp-detail-offline" title="当前离线，暂时无法读取平台数据" actions={<button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>} />
-        : <DecisionCard tone="error" testId="opp-detail-error-card" title="机会读取失败" detail={loadError ? withPrefix('机会读取失败：', loadError.message) : '机会读取失败'}
+        : <DecisionCard tone="error" testId="opp-detail-error-card" title="跟进读取失败" detail={loadError ? withPrefix('跟进读取失败：', loadError.message) : '跟进读取失败'}
           actions={<>
             <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>
             <button type="button" className="btn small ghost" onClick={onBack}>关闭</button>
@@ -519,8 +537,8 @@ export function RadarOpportunityDetail({
   return <div className="crm-opportunity-detail" data-testid="crm-opportunity-detail">
     <button type="button" className="back-btn" onClick={onBack}><Icon name="arrow" style={{ transform: 'rotate(180deg)' }} />返回列表</button>
     {loadError ? <div role="alert"><DecisionCard
-      tone="error" testId="opp-detail-error-card" title="机会读取失败"
-      detail={withPrefix('机会读取失败：', loadError.message)}
+      tone="error" testId="opp-detail-error-card" title="跟进读取失败"
+      detail={withPrefix('跟进读取失败：', loadError.message)}
       actions={<>
         <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button>
         <button type="button" className="btn small ghost" data-testid="opp-detail-error-close" onClick={() => setLoadError(null)}>关闭</button>
@@ -579,6 +597,31 @@ export function RadarOpportunityDetail({
       {archiveReasonLabel ? <p data-testid="opp-archive-reason">归档原因：<span>{archiveReasonLabel}</span></p> : null}
     </section> : null}
 
+    <section className="opportunity-bid-card" data-testid="opp-bid">
+      <h3>下一步 · 导入标书写作</h3>
+      {detail.tenders.length > 1 ? <label className="field">选择要导入的公告
+        <select aria-label="选择要导入的公告" value={selectedTenderId} onChange={(event) => setSelectedTenderId(event.target.value)}>
+          <option value="">请选择公告</option>
+          {detail.tenders.map((tender) => <option key={tender.id} value={tender.id}>{tender.isPrimary ? `主公告 · ${tender.title}` : tender.title}</option>)}
+        </select>
+      </label> : detail.tenders[0] ? <p data-testid="opp-single-tender-title">公告：{detail.tenders[0].title}</p> : null}
+      {detail.tenders.length > 1 && !selectedTenderId ? <p className="muted" data-testid="opp-select-tender-hint">请先选择要导入的具体公告</p> : null}
+      <BidImportSlot
+        view={bidController.view}
+        available={Boolean(selectedTenderId) && !offline && Boolean(bidImporter) && bidAvailable}
+        reconnectAvailable={bidController.reconnectAvailable}
+        onImport={bidController.start}
+        onOpen={bidController.open}
+        onReconnect={bidController.reconnect}
+        onGoToBidWriting={bidController.goToBidWriting}
+        onDismissFailure={bidController.dismiss}
+        onOpenExisting={bidController.openExisting}
+        onDismissConflict={bidController.dismissConflict}
+        onNewCopy={bidController.newCopy}
+        onRequestNewCopy={bidController.requestNewCopy}
+      />
+    </section>
+
     <section className="opportunity-stage-card" data-testid="opp-stage-card">
       <h3>阶段</h3>
       <p>当前阶段：<b>{stageLabel(stage)}</b>{stage === 'following' && paused ? <span className="badge outline">已暂停</span> : null}</p>
@@ -628,6 +671,7 @@ export function RadarOpportunityDetail({
     <section className="opportunity-result-card" data-testid="opp-result">
       <h3>结果回填</h3>
       {archived && detail.ownerId === null ? <p className="archived-result-hint" data-testid="opp-unclaimed-archived-hint">{UNCLAIMED_ARCHIVED_RESULT_HINT}</p> : null}
+      {resultTargets.length === 0 ? <p className="muted" data-testid="opp-result-empty">{archived ? '当前阶段没有可回填的结果。' : (stage === 'won' || stage === 'lost') ? '结果已回填（如需更正请联系管理员）。' : '推进到已投标后可回填结果。'}</p> : null}
       <div className="stage-actions">
         {resultTargets.map((target) => (
           <button
@@ -691,33 +735,6 @@ export function RadarOpportunityDetail({
         <p>{LOCAL_CONTACT_ISOLATION_NOTE}</p>
         <button type="button" className="btn small" onClick={() => onDeleteLocalContact?.(detail.tenderId)}>删除本机联系人</button>
       </details> : null}
-    </section>
-
-    <section className="opportunity-bid-card" data-testid="opp-bid">
-      <h3>标书项目</h3>
-      {detail.tenders.length > 1 ? <label className="field">选择要导入的公告
-        <select aria-label="选择要导入的公告" value={selectedTenderId} onChange={(event) => setSelectedTenderId(event.target.value)}>
-          <option value="">请选择公告</option>
-          {detail.tenders.map((tender) => <option key={tender.id} value={tender.id}>{tender.isPrimary ? `主公告 · ${tender.title}` : tender.title}</option>)}
-        </select>
-      </label> : detail.tenders[0] ? <p data-testid="opp-single-tender-title">公告：{detail.tenders[0].title}</p> : null}
-      {detail.tenders.length > 1 && !selectedTenderId ? <p className="muted" data-testid="opp-select-tender-hint">请先选择要导入的具体公告</p> : null}
-      <div className="inline-actions">
-        {selectedTenderId && bidLookups[selectedTenderId] ? <button
-          type="button"
-          className="btn primary"
-          data-testid="opp-open-imported-bid"
-          onClick={() => onOpenBidProject?.(selectedTenderId)}
-        >已导入标书 · 打开</button> : <button
-          type="button"
-          className="btn primary"
-          data-testid="opp-import-bid"
-          disabled={!selectedTenderId || bidBusy || offline}
-          title={offline ? '当前离线，联网后才能提交' : (!selectedTenderId ? '请先选择要导入的具体公告' : undefined)}
-          onClick={() => { if (selectedTenderId) onImportTender?.(selectedTenderId); }}
-        >{bidBusy ? '导入中…' : '导入到标书写作'}</button>}
-      </div>
-      {bidError ? <DecisionCard tone="error" testId="opp-bid-error" title="导入没有完成" detail={bidError} actions={<button type="button" className="btn small ghost" onClick={onDismissBidError}>关闭</button>} /> : null}
     </section>
 
     <section className="opportunity-timeline-card" data-testid="opp-timeline">
@@ -817,7 +834,7 @@ function writeConfirmCopyFor(pending: PendingP2Write, detail: OpportunityDetail 
     const archived = detail?.archiveState === 'archived';
     if (archived) {
       return {
-        title: '回填中标结果',
+        title: pending.targetStage === 'won' ? '回填中标结果' : '回填未中标结果',
         body: `把结果回填为「${label}」；归档商机只能回填中标或未中标结果，其它状态不可改。`,
         confirmLabel: '确认回填',
       };
@@ -829,7 +846,7 @@ function writeConfirmCopyFor(pending: PendingP2Write, detail: OpportunityDetail 
     };
   }
   return {
-    title: '更新机会阶段',
+    title: '更新跟进阶段',
     body: `把阶段改为「${stageLabel(pending.targetStage)}」。阶段变更会同步平台商机状态；不新建分析、不改公告原文。`,
     confirmLabel: '确认更新',
   };

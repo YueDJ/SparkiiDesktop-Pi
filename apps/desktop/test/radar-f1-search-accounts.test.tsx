@@ -40,13 +40,13 @@ describe('F1 B-04 · search q is sent trimmed (or omitted when blank)', () => {
       onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
     />);
     await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(1));
-    const input = screen.getByLabelText('搜索机会');
+    const input = screen.getByLabelText('搜索跟进');
     fireEvent.change(input, { target: { value: '  智慧  ' } });
     await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(2), { timeout: 1500 });
-    expect(listOpportunities.mock.calls[1]![0]).toEqual({ scope: 'active', limit: 20, q: '智慧' });
+    expect(listOpportunities.mock.calls[1]![0]).toEqual({ scope: 'active', limit: 20, q: '智慧', mine: 1 });
     fireEvent.change(input, { target: { value: '   ' } });
     await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(3), { timeout: 1500 });
-    expect(listOpportunities.mock.calls[2]![0]).toEqual({ scope: 'active', limit: 20 });
+    expect(listOpportunities.mock.calls[2]![0]).toEqual({ scope: 'active', limit: 20, mine: 1 });
     expect(listOpportunities.mock.calls[2]![0]).not.toHaveProperty('q');
   });
 
@@ -75,7 +75,7 @@ describe('F1 B-04 · search q is sent trimmed (or omitted when blank)', () => {
       onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
     />);
     await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByLabelText('搜索机会'), { target: { value: ` ${'字'.repeat(128)}` } });
+    fireEvent.change(screen.getByLabelText('搜索跟进'), { target: { value: ` ${'字'.repeat(128)}` } });
     await screen.findByText('搜索关键词不能超过 128 字', {}, { timeout: 1500 });
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(listOpportunities).toHaveBeenCalledTimes(1);
@@ -103,7 +103,7 @@ describe('F1 C-07 · search debounce keeps the old list and fences stale respons
       onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
     />);
     await screen.findByText('旧机会');
-    const input = screen.getByLabelText('搜索机会');
+    const input = screen.getByLabelText('搜索跟进');
     for (const value of ['智', '智慧', '智慧城', '智慧城市', '智慧城市一']) {
       fireEvent.change(input, { target: { value } });
       expect(screen.getByText('旧机会')).toBeTruthy();
@@ -127,7 +127,7 @@ describe('F1 C-07 · search debounce keeps the old list and fences stale respons
       onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
     />);
     await screen.findByText('旧机会');
-    const input = screen.getByLabelText('搜索机会');
+    const input = screen.getByLabelText('搜索跟进');
     fireEvent.change(input, { target: { value: '甲' } });
     await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(2), { timeout: 1500 });
     fireEvent.change(input, { target: { value: '乙' } });

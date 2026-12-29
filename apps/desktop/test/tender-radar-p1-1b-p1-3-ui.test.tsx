@@ -212,6 +212,8 @@ async function openTeamTender(title = '测试商机', radarApi?: RadarApi, optio
   if (options.archived) fireEvent.click(await screen.findByRole('button', { name: '已归档' }));
   fireEvent.click(await screen.findByText(title));
   await screen.findByTestId('claim-toggle');
+  const teamTab = screen.queryByRole('tab', { name: '团队详评' });
+  if (teamTab) fireEvent.click(teamTab);
 }
 
 function sparkiiMock() {

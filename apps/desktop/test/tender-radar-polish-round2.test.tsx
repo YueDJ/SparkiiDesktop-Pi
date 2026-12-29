@@ -149,6 +149,7 @@ function renderDetail(overrides: Partial<DetailActions> = {}, item: Opportunity 
     actions={detailActions(overrides)}
     localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
 }
 
 describe('radar feedback is final', () => {
@@ -327,6 +328,7 @@ describe('citation labels', () => {
       item={teamTender} items={[teamTender]} notes={[]} analysis={analysis} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     expect(screen.getByText('招标要求')).toBeTruthy();
     for (const raw of ['tender_document', 'knowledge', 'inference']) {
       expect(screen.queryByText(raw)).toBeNull();

@@ -14,11 +14,10 @@ export interface OpportunityFilters {
   stage: Stage | '';
   accountId: string;
   q: string;
-  mine: boolean;
 }
 
 export const DEFAULT_OPPORTUNITY_FILTERS: OpportunityFilters = {
-  scope: 'active', stage: '', accountId: '', q: '', mine: false,
+  scope: 'active', stage: '', accountId: '', q: ''
 };
 
 interface OpportunityError { code?: string; message: string }
@@ -204,14 +203,14 @@ export function RadarOpportunities({
       ...(filters.stage ? { stage: filters.stage } : {}),
       ...(filters.accountId ? { accountId: filters.accountId } : {}),
       ...(appliedQ ? { q: appliedQ } : {}),
-      ...(filters.mine ? { mine: 1 as const } : {}),
+      mine: 1 as const,
       ...(cursor ? { cursor } : {}),
     };
     return query;
-  }, [filters.scope, filters.stage, filters.accountId, filters.mine, appliedQ]);
+  }, [filters.scope, filters.stage, filters.accountId, appliedQ]);
 
-  const queryKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, mine: filters.mine, q: appliedQ, invalid: qInvalid });
-  const nonQKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, mine: filters.mine });
+  const queryKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, q: appliedQ, invalid: qInvalid });
+  const nonQKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId });
 
   useEffect(() => {
     const epoch = ++epochRef.current;
@@ -337,12 +336,12 @@ export function RadarOpportunities({
     : null;
   const accountOptions = selectedAccountFallback ? [...accounts, selectedAccountFallback] : accounts;
   const clearFilters = () => setFilters({ ...DEFAULT_OPPORTUNITY_FILTERS, scope: filters.scope });
-  const filtered = filters.stage !== '' || filters.accountId !== '' || filters.q.trim() !== '' || filters.mine;
+  const filtered = filters.stage !== '' || filters.accountId !== '' || filters.q.trim() !== '';
   const showOfflineEmpty = Boolean(items.length === 0 && ((error && networkCode(error.code)) || (!error && loadedOk === false && loading === false && offline)));
   const showForbidden = forbidden;
 
   return <div className="crm-opportunities" data-testid="crm-opportunities">
-    <div className="radar-heading"><div><h1>机会</h1></div><div className="heading-actions">
+    <div className="radar-heading"><div><h1>我的跟进</h1></div><div className="heading-actions">
       <button type="button" className="btn" aria-label="刷新" onClick={() => setRefreshNonce((value) => value + 1)} disabled={loading}><Icon name="refresh" />{loading ? '加载中…' : '刷新'}</button>
     </div></div>
     {showForbidden ? <DecisionCard tone="error" testId="crm-forbidden-card" title="当前账号无权查看团队商机" detail="你的本机商机仍可使用；如需访问团队商机，请联系管理员或切换有权限的账号。" actions={<button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重新检查</button>} /> : null}
@@ -368,8 +367,8 @@ export function RadarOpportunities({
         </select>
         {accountsPage.hasMore && accountsPage.cursor ? <button type="button" className="btn small" disabled={accountsLoadingMore} onClick={() => void loadMoreAccounts()}>{accountsLoadingMore ? '加载中…' : '加载更多客户'}</button> : null}
         <label className="search crm-account-search"><Icon name="search" size={14} /><input aria-label="搜索客户" placeholder="搜索客户名称" value={accountQuery} onFocus={() => setAccountsRequested(true)} onChange={(event) => { setAccountsRequested(true); setAccountQuery(event.target.value); }} />{accountQuery ? <button type="button" aria-label="清除客户搜索" onClick={clearAccountSearch}><Icon name="close" size={12} /></button> : null}</label>
-        <label className="search"><Icon name="search" size={14} /><input aria-label="搜索机会" placeholder="搜索机会标题" value={filters.q} onChange={(event) => patch({ q: event.target.value })} />{filters.q ? <button type="button" aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
-        <label className="check-label"><input type="checkbox" checked={filters.mine} onChange={(event) => patch({ mine: event.target.checked })} />仅我负责</label>
+        <label className="search"><Icon name="search" size={14} /><input aria-label="搜索跟进" placeholder="搜索跟进标题" value={filters.q} onChange={(event) => patch({ q: event.target.value })} />{filters.q ? <button type="button" aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
+
       </div>
       {accountsError ? <DecisionCard tone="error" testId="crm-accounts-filter-error" title="客户读取失败" detail={withPrefix('客户读取失败：', accountsError)} actions={<>
         <button type="button" className="btn small" onClick={retryAccounts}>重试</button>
@@ -387,25 +386,24 @@ export function RadarOpportunities({
         /> : <DecisionCard
           tone="error"
           testId="crm-opportunities-error"
-          title={error.code === 'VALIDATION_ERROR' ? '机会查询参数无效' : '机会读取失败'}
-          detail={error.code === 'VALIDATION_ERROR' ? error.message : withPrefix('机会读取失败：', error.message)}
+          title={error.code === 'VALIDATION_ERROR' ? '跟进查询参数无效' : '跟进读取失败'}
+          detail={error.code === 'VALIDATION_ERROR' ? error.message : withPrefix('跟进读取失败：', error.message)}
           actions={<>
             {error.code !== 'VALIDATION_ERROR' ? <button type="button" className="btn small" onClick={() => setRefreshNonce((value) => value + 1)}>重试</button> : null}
             <button type="button" className="btn small ghost" data-testid="crm-opportunities-error-close" onClick={() => setError(null)}>关闭</button>
           </>}
         />}
       </div> : null}
-      {loading ? <StatusSlot testId="crm-opportunities-loading" text="正在加载机会…" tone="info" /> : null}
+      {loading ? <StatusSlot testId="crm-opportunities-loading" text="正在加载跟进…" tone="info" /> : null}
       {loadedOk && !loading && !showForbidden && !error && items.length === 0 ? <div className="empty-state" data-testid="crm-opportunities-empty">
         <span className="empty-icon"><Icon name="radar" size={24} /></span>
         {filtered ? <>
-          <h3>没有符合条件的机会</h3>
+          <h3>没有符合条件的跟进</h3>
           <button type="button" className="btn" onClick={clearFilters}>清除筛选</button>
         </> : <>
-          <h3>还没有机会</h3>
-          <p className="empty-hint">机会来自平台同步；可在「公告」查看公告，或手动录入本机商机。</p>
+          <p className="empty-hint" data-testid="crm-opportunities-empty-copy">还没有在跟的商机。在「招标公告」里认领一条，它会出现在这里。</p>
           <div className="empty-actions">
-            <button type="button" className="btn primary" onClick={onViewAnnouncements}>查看公告</button>
+            <button type="button" className="btn primary" onClick={onViewAnnouncements}>去招标公告</button>
             <button type="button" className="btn" onClick={() => setRefreshNonce((value) => value + 1)}>刷新</button>
           </div>
         </>}

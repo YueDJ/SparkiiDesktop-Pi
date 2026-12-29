@@ -71,7 +71,7 @@ describe('attachment naming · 附件 tab 与原文段头一致', () => {
     expect(screen.queryByText('a1-hash.pdf')).toBeNull();
     expect(screen.queryByText('a2-hash.pdf')).toBeNull();
 
-    fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
     await screen.findByTestId('document-body');
     expect(documentHeaderNames()).toEqual(['附件 1 · 6 页', '评分办法']);
     expect(screen.queryByText('附件 2 · 6 页')).toBeNull();
@@ -172,7 +172,7 @@ describe('attachment naming · 不在 attachments[] 里的附件', () => {
       ],
     };
     renderTeam(rows, document);
-    fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
     const body = await screen.findByTestId('document-body');
     const unlisted = body.querySelector('[data-attachment-id="zz"]') as HTMLElement;
     expect(unlisted.querySelector('h4')?.textContent).toBe('附件 2 · 2 页');

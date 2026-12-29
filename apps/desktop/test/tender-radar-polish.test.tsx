@@ -118,9 +118,9 @@ function renderList(options: { items: Opportunity[]; filters?: Partial<Filters>;
 describe('radar list empty states', () => {
   it('invites the first opportunity instead of offering to clear filters when nothing is loaded', () => {
     const { onManual } = renderList({ items: [] });
-    expect(screen.getByText('还没有商机')).toBeTruthy();
+    expect(screen.getByText('还没有招标公告')).toBeTruthy();
     expect(screen.getByText(/手动录入/)).toBeTruthy();
-    expect(screen.queryByText('暂无符合条件的商机')).toBeNull();
+    expect(screen.queryByText('暂无符合条件的招标公告')).toBeNull();
     expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: '手动添加商机' }).at(-1)!);
     expect(onManual).toHaveBeenCalledOnce();
@@ -128,13 +128,13 @@ describe('radar list empty states', () => {
 
   it('tells the user their own opportunities live on this machine when 我的 is empty', () => {
     renderList({ items: [], filters: { scope: 'private', q: '直饮水' } });
-    expect(screen.getByText('还没有我的商机')).toBeTruthy();
+    expect(screen.getByText('还没有本机手动记录')).toBeTruthy();
     expect(screen.getByText(/只保存在本机/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
   });
 
   it('keeps the clear-filters action when rows exist but the filters exclude them', () => {    const { setFilters } = renderList({ items: [], counts: { total: 7, strong: 2, dueWithin7d: 1, following: 0 } });
-    expect(screen.getByText('暂无符合条件的商机')).toBeTruthy();
+    expect(screen.getByText('暂无符合条件的招标公告')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(setFilters).toHaveBeenCalledWith(expect.objectContaining({ q: '', category: 'all', band: 'all' }));
   });

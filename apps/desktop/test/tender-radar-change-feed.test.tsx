@@ -6,7 +6,7 @@
  * - `changes` 缺失 + `changedFields` 也空 → 只有「发布 vN」。
  * 没有任何 versions 的商机不渲染空的折叠区块。
  */
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TenderDetail, TenderTimelineItem } from '@sparkii/connectors';
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
@@ -37,6 +37,7 @@ async function renderFeed(versions: TenderDetail['versions'], timeline: TenderTi
     item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
     onError={vi.fn()} onSelect={vi.fn()} actions={actionsForItem} localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
   await waitFor(() => expect(actionsForItem.loadTimeline).toHaveBeenCalled());
   return actionsForItem;
 }

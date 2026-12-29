@@ -203,7 +203,7 @@ export function Ticker({ news, onOpen, status, badge, busy, offline, offlineEmpt
   const itemText = (item: NewsItem) => (
     <>
       <span className="ticker-cat">{item.category}</span>
-      {item.title}
+      <span className="ticker-title">{item.title}</span>
     </>
   );
 

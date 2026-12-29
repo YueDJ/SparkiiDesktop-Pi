@@ -189,7 +189,7 @@ describe('default (recommended) ordering', () => {
 
 describe('tabs', () => {
   it('moves the team timeline out of the tab row but keeps the local one in place', () => {
-    expect(teamTabs()).toEqual(['team', 'personal', 'original', 'attachments', 'cases']);
+    expect(teamTabs()).toEqual(['original', 'team', 'personal', 'attachments', 'cases']);
     expect(privateTabs()).toEqual(['team', 'personal', 'attachments', 'timeline']);
   });
 });

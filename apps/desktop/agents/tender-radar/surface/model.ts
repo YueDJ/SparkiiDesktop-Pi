@@ -296,7 +296,7 @@ export function filterOpportunities(items: Opportunity[], filters: Filters): Opp
   });
 }
 // 团队侧只去掉 timeline（「我的补充」是既有功能，保留）；时间线并入 team 面板底部折叠区。
-export function teamTabs(): DetailTab[] { return ['team', 'personal', 'original', 'attachments', 'cases']; }
+export function teamTabs(): DetailTab[] { return ['original', 'team', 'personal', 'attachments', 'cases']; }
 // 本地时间线产品已定「留在原处」：私有行保留自己的 tab，不并入团队面板折叠区。
 export function privateTabs(): DetailTab[] { return ['team', 'personal', 'attachments', 'timeline']; }
 export function tabsFor(item: Opportunity): DetailTab[] { return isPrivate(item) ? privateTabs() : teamTabs(); }
@@ -1612,7 +1612,7 @@ export function writeConfirmCopy(intent: WriteIntent, args: {
       if (archived && resultFill) {
         const unclaimed = !hasCurrentClaim(args.item);
         return {
-          title: '回填中标结果',
+          title: args.status === 'won' ? '回填中标结果' : '回填未中标结果',
           body: `把结果回填为「${label}」；归档商机只能回填中标或未中标结果，其它状态不可改。`,
           confirmLabel: '确认回填',
           ...(unclaimed ? { hint: UNCLAIMED_ARCHIVED_RESULT_HINT } : {}),
@@ -2410,7 +2410,7 @@ export function accountListCols(item: AccountListItem): {
 }
 
 export function opportunityTitle(title?: string | null): string {
-  return title?.trim() || '未命名机会';
+  return title?.trim() || '未命名跟进';
 }
 
 export function opportunityUpdatedAt(value?: string | null): string {
@@ -2419,8 +2419,8 @@ export function opportunityUpdatedAt(value?: string | null): string {
 
 export function opportunityEmptyCopy(filtered: boolean): { title: string; hint: string } {
   return filtered
-    ? { title: '没有符合条件的机会', hint: '清除筛选后可查看全部机会。' }
-    : { title: '还没有机会', hint: '机会来自平台同步；可在「公告」查看公告，或手动录入本机商机。' };
+    ? { title: '没有符合条件的跟进', hint: '清除筛选后可查看全部在跟商机。' }
+    : { title: '还没有在跟的商机', hint: '在「招标公告」里认领一条，它会出现在这里。' };
 }
 
 /** B8/B17: unified local contact write-back (upsert + primary clearing + createdAt/id sort; no second GET). */
@@ -2549,13 +2549,67 @@ export function buildOpportunityTimeline(events: TenderTimelineItem[]): Array<Ch
   return entries;
 }
 
+/** D4: locale-stable short deadline (`MM-DD HH:mm`), never a raw ISO slice. */
+export function deadlineShort(value?: string | null): string {
+  if (!value) return '待确认';
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return String(value).slice(0, 16);
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Effective stage for legacy status UI (additive stage first, else old status mirror). */
+export function effectiveStageOf(item: Opportunity): Stage {
+  if (isPrivate(item)) return 'lead';
+  const direct = (item as { stage?: unknown }).stage;
+  if (direct === 'lead' || direct === 'following' || direct === 'bidding' || direct === 'submitted' || direct === 'won' || direct === 'lost') return direct;
+  return stageFromStatusMirror(item.followUp?.status).stage;
+}
+
+/** D7: contract §5.6 legacy /status is a no-op for terminal/bidding/submitted downgrades. */
+export function legacyStatusBlockedReason(item: Opportunity, target: string): string | null {
+  if (isPrivate(item)) return null;
+  const archived = (item as { archiveState?: string }).archiveState === 'archived';
+  if (archived && target !== 'won' && target !== 'lost') return '归档商机仅可回填中标或未中标结果。';
+  if (target === 'won' || target === 'lost') return null;
+  const stage = effectiveStageOf(item);
+  if (stage === 'won' || stage === 'lost') return '终态不会通过旧状态接口降级，请联系管理员回退。';
+  if (stage === 'bidding' || stage === 'submitted') return '当前阶段不会通过旧状态接口降级；请使用跟进阶段或联系管理员回退。';
+  return null;
+}
+
+export function legacyStatusHint(item: Opportunity): string | null {
+  if (isPrivate(item)) return null;
+  const stage = effectiveStageOf(item);
+  if (stage === 'won' || stage === 'lost') return '终态不会通过旧状态接口降级，请联系管理员回退。';
+  if (stage === 'bidding' || stage === 'submitted') return '当前阶段不会通过旧状态接口降级；请使用跟进阶段或联系管理员回退。';
+  return null;
+}
+
+export function legacyStatusValue(item: Opportunity): FilterStatus {
+  if (!isPrivate(item)) {
+    const direct = (item as { stage?: unknown }).stage;
+    if (direct === 'lead' || direct === 'following' || direct === 'bidding' || direct === 'submitted' || direct === 'won' || direct === 'lost') {
+      // 权威 additive stage wins over legacy followUp.status (old /status no-op can leave them stale).
+      if (direct === 'won' || direct === 'lost') return direct;
+      if (direct === 'following') return (item as { paused?: boolean }).paused === true ? 'paused' : 'following';
+      if (direct === 'bidding' || direct === 'submitted') return 'following';
+      return 'new';
+    }
+  }
+  const status = !isPrivate(item) ? item.followUp?.status : item.status;
+  if (status && Object.prototype.hasOwnProperty.call(STATUS_FILTER_LABELS, status)) return status as FilterStatus;
+  return 'new';
+}
+
 export const P2_ARCHIVE_BANNER_NOTE = ARCHIVED_BANNER_NOTE;
-export const CONTACTS_READONLY_NOTE = '已归档机会的联系人仅供查看；新增或编辑联系人请在客户详情页操作。';
-export const UNLINKED_ACCOUNT_CONTACT_NOTE = '该机会尚未关联客户，暂不能添加联系人';
+export const CONTACTS_READONLY_NOTE = '已归档跟进的联系人仅供查看；新增或编辑联系人请在客户详情页操作。';
+export const UNLINKED_ACCOUNT_CONTACT_NOTE = '该跟进尚未关联客户，暂不能添加联系人';
 export const CONTACTS_MANAGE_IN_ACCOUNT_LABEL = '在客户详情中管理联系人';
 export const LOCAL_CONTACT_ISOLATION_NOTE = '本机联系人不会自动同步到平台客户；需要共享请在平台联系人中重新录入';
 export const ACCOUNT_ORIGINAL_BUYER_NOTE = '公告中的原始采购人名称保留在公告层，不因客户归并而改写。';
 export const ACCOUNT_EMPTY_HINT = '客户由平台按公告采购人归并生成；疑似重复由管理员确认。';
-export const MULTI_TENDER_NOTE = '多条公告由平台归并到同一机会';
+export const MULTI_TENDER_NOTE = '多条公告由平台归并到同一跟进';
 export const ACCOUNT_LINK_ORIGINAL_BUYER_NOTE = '原始采购人保留在公告中，客户归并由平台完成';
 

@@ -90,7 +90,7 @@ describe('item 333 — radar list four slots render only when their state is act
 
   it('loading with an empty list keeps the normal 16px-only flow (no slots) and shows the loading state', () => {
     const { container } = render(<RadarList {...baseProps()} items={[]} loading />);
-    expect(screen.getByText('正在加载商机…')).toBeTruthy();
+    expect(screen.getByText('正在加载公告…')).toBeTruthy();
     expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
     expect(screen.queryByTestId('radar-alert-slot')).toBeNull();
     expect(screen.queryByTestId('radar-removed-slot')).toBeNull();
@@ -100,7 +100,7 @@ describe('item 333 — radar list four slots render only when their state is act
 
   it('empty list keeps the normal flow and renders the empty state (no slot shells)', () => {
     const { container } = render(<RadarList {...baseProps()} items={[]} />);
-    expect(screen.getByText('还没有商机')).toBeTruthy();
+    expect(screen.getByText('还没有招标公告')).toBeTruthy();
     expect(screen.queryByTestId('radar-alert-slot')).toBeNull();
     expect(screen.queryByTestId('radar-removed-slot')).toBeNull();
     expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
@@ -115,7 +115,7 @@ describe('item 333 — radar list four slots render only when their state is act
       searchMode
       filters={{ ...DEFAULT_FILTERS, q: '测试' }}
     />);
-    expect(screen.getByTestId('search-mode-note').textContent).toContain('搜索显示平台商机；本机手动商机请清除搜索后查看');
+    expect(screen.getByTestId('search-mode-note').textContent).toContain('搜索显示平台公告；本机手动记录请清除搜索后查看');
     expect(screen.getByTestId('search-kpi')).toBeTruthy();
     expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
     expect(screen.queryByTestId('radar-alert-slot')).toBeNull();
@@ -128,7 +128,7 @@ describe('item 333 — radar list four slots render only when their state is act
     const removedSlot = screen.getByTestId('radar-removed-slot');
     expect(removedSlot.style.height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
     expect(getComputedStyle(removedSlot).height).toBe(`${RADAR_REMOVED_SLOT_HEIGHT}px`);
-    expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见');
+    expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见');
     expect(screen.queryByTestId('radar-alert-slot')).toBeNull();
     expect(screen.queryByTestId('radar-offline-slot')).toBeNull();
     expect(screen.queryByTestId('search-mode-note')).toBeNull();

@@ -781,14 +781,14 @@ export function RadarAccounts({
       </section>
 
       <section className="account-opportunities" data-testid="account-opportunities">
-        <h3>关联机会</h3>
-        {oppsLoading ? <StatusSlot testId="account-opps-loading" tone="info" text="正在加载关联机会…" /> : null}
-        {oppsError ? <DecisionCard tone="error" testId="account-opps-error" title="机会读取失败" detail={withPrefix('机会读取失败：', oppsError.message)}
+        <h3>关联跟进</h3>
+        {oppsLoading ? <StatusSlot testId="account-opps-loading" tone="info" text="正在加载关联跟进…" /> : null}
+        {oppsError ? <DecisionCard tone="error" testId="account-opps-error" title="跟进读取失败" detail={withPrefix('跟进读取失败：', oppsError.message)}
           actions={<>
             <button type="button" className="btn small" onClick={() => { if (selectedAccountId) void loadOpps(selectedAccountId); }}>重试</button>
             <button type="button" className="btn small ghost" onClick={() => setOppsError(null)}>关闭</button>
           </>} /> : null}
-        {oppsLoadedOk && !oppsLoading && !oppsError && opps.length === 0 ? <p data-testid="account-opps-empty">这个客户还没有关联机会</p> : null}
+        {oppsLoadedOk && !oppsLoading && !oppsError && opps.length === 0 ? <p data-testid="account-opps-empty">这个客户还没有关联跟进</p> : null}
         {opps.length > 0 ? <div className="opp-rows">
           {opps.map((item) => {
             const mirror = item.stage ? undefined : stageFromStatusMirror(item.status);
@@ -881,7 +881,7 @@ export function RadarAccounts({
       </div> : null}
       {items.length > 0 && !forbidden ? <div className="table-scroll">
         <table className="tender-table crm-table">
-          <thead><tr><th>客户名称</th><th>统一社会信用代码</th><th>别名数</th><th>关联机会数</th><th>更新时间</th></tr></thead>
+          <thead><tr><th>客户名称</th><th>统一社会信用代码</th><th>别名数</th><th>关联跟进数</th><th>更新时间</th></tr></thead>
           <tbody>
             {items.map((item) => {
               const cols = accountListCols(item);
@@ -898,7 +898,7 @@ export function RadarAccounts({
                 </td>
                 <td>{cols.creditCode !== null ? cols.creditCode : ''}</td>
                 <td>别名数：{cols.aliasCount}</td>
-                <td>关联机会数：{cols.opportunityCount}</td>
+                <td>关联跟进数：{cols.opportunityCount}</td>
                 <td>{opportunityUpdatedAt(cols.updatedAt)}</td>
               </tr>;
             })}

@@ -261,6 +261,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: /生成.*详评/ }));
     fireEvent.click(await screen.findByRole('button', { name: '确认并生成' }));
     await waitFor(() => expect(create).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     fireEvent.click(await screen.findByRole('button', { name: '取消' }, { timeout: 3000 }));
     // 取消是写操作：先在 APP 内确认框里点「确认取消」，然后才是平台请求。
     fireEvent.click(within(screen.getByRole('dialog', { name: '取消团队详评' })).getByRole('button', { name: '确认取消' }));
@@ -509,7 +510,9 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '我的补充' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('true'));
     await waitForPrivacyIdle();
-    fireEvent.click(screen.getByText('[演示] 某园区直饮水设备采购'));
+    const backToList = screen.queryByRole('button', { name: '返回列表' });
+    if (backToList) fireEvent.click(backToList);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '分析团队商机' } });
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
@@ -558,7 +561,9 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '我的补充' }));
     await waitFor(() => expect(sparkii.createSession).toHaveBeenCalledTimes(3));
     await waitForPrivacyIdle();
-    fireEvent.click(screen.getByText('[演示] 某园区直饮水设备采购'));
+    const backToList = screen.queryByRole('button', { name: '返回列表' });
+    if (backToList) fireEvent.click(backToList);
+    fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
     await screen.findByRole('heading', { name: '[演示] 某园区直饮水设备采购' });
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '分析团队商机' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -633,6 +638,7 @@ describe('Tender Radar surface', () => {
     const { store } = memoryStore();
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi({}, transport)} personalStore={store} />);
     fireEvent.click(await screen.findByText('[演示] 某园区直饮水设备采购'));
+    fireEvent.click(await screen.findByRole('tab', { name: '团队详评' }));
     expect(await screen.findByText('团队详评与当前商机版本不一致，请刷新后重试')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '值得' })).toBeNull();
     expect(screen.queryByRole('button', { name: '不值得' })).toBeNull();
