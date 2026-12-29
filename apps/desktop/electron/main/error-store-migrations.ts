@@ -5,10 +5,12 @@
  * 折叠为聚合行（首末时间/occurrences），旧风暴摘要默认已读；其他来源不错误合并、read 保留。
  */
 import type BetterSqlite3 from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import {
   fingerprintOf,
   normalizeMessageTemplate,
   problemCodeOf,
+  problemIdentity,
   resolveSourceIdentity,
   type Component,
   type SourceIdentity,
@@ -94,8 +96,8 @@ function tableExists(db: Db): boolean {
   return row?.name === 'error_events';
 }
 
-function tableColumns(db: Db): Array<{ name: string; notnull: number; pk: number }> {
-  return db.prepare('PRAGMA table_info(error_events)').all() as Array<{ name: string; notnull: number; pk: number }>;
+function tableColumns(db: Db): Array<{ name: string; notnull: number; pk: number; dflt_value: unknown }> {
+  return db.prepare('PRAGMA table_info(error_events)').all() as Array<{ name: string; notnull: number; pk: number; dflt_value: unknown }>;
 }
 
 function existingIndexes(db: Db): Set<string> {
@@ -110,6 +112,16 @@ function schemaParity(db: Db): boolean {
   for (const required of REQUIRED_NOT_NULL) {
     const column = columns.find((item) => item.name === required);
     if (!column || column.notnull !== 1) return false;
+  }
+  const idColumn = columns.find((item) => item.name === 'id');
+  if (!idColumn || idColumn.pk !== 1) return false;
+  if (columns.some((item) => item.name !== 'id' && item.pk !== 0)) return false;
+  const defaults = new Map<string, unknown>([
+    ['message', null], ['source', null], ['created_at', null], ['read', '0'], ['occurrences', '1'], ['first_seen', null], ['last_seen', null],
+  ]);
+  for (const [name, expected] of defaults) {
+    const column = columns.find((item) => item.name === name);
+    if (!column || column.dflt_value !== expected) return false;
   }
   const indexes = existingIndexes(db);
   return REQUIRED_INDEXES.every((name) => indexes.has(name));
@@ -127,14 +139,19 @@ function createFresh(db: Db): void {
   createIndexes(db);
 }
 
-function identityFor(row: RawRow): {
+type RedactFn = (text: string) => string;
+
+function identityFor(row: RawRow, redact: RedactFn): {
   fingerprint: string;
   component: Component;
   errorCode: string;
   messageTemplate: string;
+  messageSafe: string;
+  sourceSafe: string;
 } {
-  const source = typeof row.source === 'string' ? row.source : String(row.source ?? '');
-  const message = typeof row.message === 'string' ? row.message : String(row.message ?? '');
+  const source = redact(typeof row.source === 'string' ? row.source : String(row.source ?? ''));
+  const rawMessage = redact(typeof row.message === 'string' ? row.message : String(row.message ?? ''));
+  const message = normalizeMessageTemplate(rawMessage);
   try {
     const mapped = resolveSourceIdentity(source);
     const component = (typeof row.component === 'string' && row.component.trim()
@@ -144,57 +161,88 @@ function identityFor(row: RawRow): {
       ? row.error_code
       : mapped.errorCode;
     const template = normalizeMessageTemplate(
-      typeof row.message_template === 'string' && row.message_template.trim() ? row.message_template : message,
+      redact(typeof row.message_template === 'string' && row.message_template.trim() ? row.message_template : rawMessage),
     );
+    // 旧 component/error_code 也走与 upsert 相同的枚举规范化，避免自由字符串进入身份面。
+    const canonical = problemIdentity({ component, errorCode: rawErrorCode, message });
     const fp = typeof row.fingerprint === 'string' && /^[0-9a-f]{64}$/i.test(row.fingerprint)
       ? row.fingerprint.toLowerCase()
-      : fingerprintOf({ component, errorCode: rawErrorCode, message });
+      : canonical.fingerprint;
     return {
       fingerprint: fp,
-      component,
-      errorCode: rawErrorCode,
-      messageTemplate: template || '<TEXT>',
+      component: canonical.component,
+      errorCode: canonical.errorCode,
+      messageTemplate: template || canonical.messageTemplate || '<TEXT>',
+      messageSafe: message || '<TEXT>',
+      sourceSafe: source,
     };
   } catch {
-    // 无法归一化旧行：落 unknown + 稳定 legacy template，绝不因 NULL/异常回滚。
-    const fallbackMessage = message.slice(0, 128).replace(/\s+/g, ' ');
+    // 无法归一化旧行：落 unknown + 固定常量 legacy 身份，绝不把动态 message 片段放进哈希。
     return {
-      fingerprint: fingerprintOf({ component: 'unknown', errorCode: 'LEGACY_UNPARSEABLE', message: fallbackMessage || 'LEGACY_UNPARSEABLE' }),
+      fingerprint: fingerprintOf({ component: 'unknown', errorCode: 'LEGACY_UNPARSEABLE', message: 'LEGACY_UNPARSEABLE' }),
       component: 'unknown',
       errorCode: 'LEGACY_UNPARSEABLE',
       messageTemplate: '<TEXT>',
+      messageSafe: '<TEXT>',
+      sourceSafe: source,
     };
   }
 }
 
-function foldRows(rows: RawRow[], legacyStormFold: boolean): { rows: MigratedRow[]; folded: number } {
+const RISKY_LEGACY_ID_RE = /[\\/]|[^\x20-\x7e]|\.(?:docx?|xlsx?|pptx?|pdf|txt|md|jsonl?|csv|zip|png|jpe?g|log|xml|html?)\b/i;
+
+/** 旧 id/trace 可能含文件名/路径/秘密：高风险旧值做确定性哈希，安全旧 id 保留兼容。 */
+function sanitizeLegacyId(raw: unknown, redact: RedactFn): string {
+  const value = redact(String(raw ?? ''));
+  if (!value) return `legacy-${createHash('sha256').update('', 'utf8').digest('hex').slice(0, 16)}`;
+  if (RISKY_LEGACY_ID_RE.test(value) || value.length > 96) {
+    return `legacy-${createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16)}`;
+  }
+  return value;
+}
+
+function foldRows(rows: RawRow[], legacyStormFold: boolean, redact: RedactFn): { rows: MigratedRow[]; folded: number } {
   const groups = new Map<string, {
     id: string; message: string; source: string; created_at: number; read: number;
     identity: ReturnType<typeof identityFor>;
     occurrences: number; first_seen: number; last_seen: number; last_trace_id: string | null;
-    hasStorm: boolean; hasUnread: boolean;
+    hasStorm: boolean; hasNonStorm: boolean; hasUnread: boolean;
   }>();
 
+  // 旧风暴库常把 600+ 同形行折叠成一条：按原始字段缓存净化/归一化结果，避免逐行重复正则与哈希。
+  const identityCache = new Map<string, ReturnType<typeof identityFor>>();
   for (const row of rows) {
-    let identity: ReturnType<typeof identityFor>;
-    try { identity = identityFor(row); } catch { continue; }
+    const rawSource = typeof row.source === 'string' ? row.source : String(row.source ?? '');
+    const rawMessage = typeof row.message === 'string' ? row.message : String(row.message ?? '');
+    const rawTemplate = typeof row.message_template === 'string' ? row.message_template : '';
+    const rawComponent = typeof row.component === 'string' ? row.component : '';
+    const rawErrorCode = typeof row.error_code === 'string' ? row.error_code : '';
+    const rawFingerprint = typeof row.fingerprint === 'string' ? row.fingerprint : '';
+    const cacheKey = `${rawComponent}\u0001${rawErrorCode}\u0001${rawFingerprint}\u0001${rawTemplate}\u0001${rawSource}\u0001${rawMessage}`;
+    let identity = identityCache.get(cacheKey);
+    if (!identity) {
+      try { identity = identityFor(row, redact); } catch { continue; }
+      identityCache.set(cacheKey, identity);
+    }
     const createdAt = Number(row.created_at);
     const ts = Number.isFinite(createdAt) ? createdAt : Date.now();
-    const source = typeof row.source === 'string' ? row.source : String(row.source ?? '');
-    const message = typeof row.message === 'string' ? row.message : String(row.message ?? '');
-    const id = typeof row.id === 'string' && row.id ? row.id : `legacy-${identity.fingerprint.slice(0, 16)}`;
+    const source = identity.sourceSafe;
+    const message = identity.messageSafe;
+    const rawId = typeof row.id === 'string' && row.id ? row.id : `legacy-${identity.fingerprint.slice(0, 16)}`;
+    const id = sanitizeLegacyId(rawId, redact);
     const read = row.read ? 1 : 0;
     const occurrences = Math.max(1, Number(row.occurrences ?? 1) || 1);
     const firstSeen = Number.isFinite(Number(row.first_seen)) ? Number(row.first_seen) : ts;
     const lastSeen = Number.isFinite(Number(row.last_seen)) ? Number(row.last_seen) : ts;
-    const traceId = typeof row.last_trace_id === 'string' && row.last_trace_id ? row.last_trace_id : null;
+    const rawTrace = typeof row.last_trace_id === 'string' && row.last_trace_id ? redact(row.last_trace_id) : '';
+    const traceId = rawTrace ? sanitizeLegacyId(rawTrace, redact) : null;
     const isStorm = isLegacyStormSource(source);
     const existing = groups.get(identity.fingerprint);
     if (!existing) {
       groups.set(identity.fingerprint, {
         id, message, source, created_at: ts, read,
         identity, occurrences, first_seen: firstSeen, last_seen: lastSeen,
-        last_trace_id: traceId, hasStorm: isStorm, hasUnread: read === 0,
+        last_trace_id: traceId, hasStorm: isStorm, hasNonStorm: !isStorm, hasUnread: read === 0,
       });
       continue;
     }
@@ -209,13 +257,15 @@ function foldRows(rows: RawRow[], legacyStormFold: boolean): { rows: MigratedRow
       first_seen: Math.min(existing.first_seen, firstSeen),
       last_seen: Math.max(existing.last_seen, lastSeen),
       hasStorm: existing.hasStorm || isStorm,
+      hasNonStorm: existing.hasNonStorm || !isStorm,
       hasUnread: existing.hasUnread || read === 0,
     });
   }
 
   const result: MigratedRow[] = [];
   for (const group of groups.values()) {
-    const storm = legacyStormFold && group.hasStorm;
+    // 只有整组都来自旧风暴源才默认置已读；混入非风暴来源时保留其未读语义。
+    const storm = legacyStormFold && group.hasStorm && !group.hasNonStorm;
     const read = storm ? 1 : (group.hasUnread ? 0 : 1);
     result.push({
       id: group.id,
@@ -246,8 +296,9 @@ function foldRows(rows: RawRow[], legacyStormFold: boolean): { rows: MigratedRow
   return { rows: result, folded: Math.max(0, rows.length - result.length) };
 }
 
-export function migrateErrorStore(db: Db): ErrorStoreMigrationResult {
+export function migrateErrorStore(db: Db, opts?: { redact?: RedactFn }): ErrorStoreMigrationResult {
   const fromVersion = Number(db.pragma('user_version', { simple: true })) || 0;
+  const redact: RedactFn = opts?.redact ?? ((text) => text);
 
   if (!tableExists(db)) {
     const tx = db.transaction(() => {
@@ -267,7 +318,7 @@ export function migrateErrorStore(db: Db): ErrorStoreMigrationResult {
   const tx = db.transaction(() => {
     const rawRows = db.prepare('SELECT * FROM error_events').all() as unknown as RawRow[];
     const legacyStormFold = fromVersion < ERROR_STORE_SCHEMA_VERSION;
-    const combined = foldRows(rawRows, legacyStormFold);
+    const combined = foldRows(rawRows, legacyStormFold, redact);
     folded = combined.folded;
     db.exec('DROP TABLE IF EXISTS error_events_migrating');
     db.exec(FRESH_TABLE_DDL.replace('CREATE TABLE "error_events"', 'CREATE TABLE "error_events_migrating"'));

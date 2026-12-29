@@ -8,7 +8,7 @@ import { present } from '../trust/present.js';
 export function SettingsPermissionsPane({ api }: { api?: SettingsApi }) {
   const inbox = useOptionalApprovalInbox();
   const pendingRoutine = inbox
-    ? [...inbox.proposals.values()].filter((proposal) => proposal.status === 'pending' && proposal.risk !== 'high-risk')
+    ? [...inbox.proposals.values()].filter((proposal) => proposal.status === 'pending' && !present(proposal).individualOnly)
     : [];
   const [entries, setEntries] = useState<TrustedDirView[]>([]);
   const [grants, setGrants] = useState<SessionApprovalView[]>([]);
@@ -36,6 +36,11 @@ export function SettingsPermissionsPane({ api }: { api?: SettingsApi }) {
   }, [api]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const offApi = api?.on?.('approval', () => { void refresh(); });
+    const offInbox = inbox?.onDecided(() => { void refresh(); });
+    return () => { offApi?.(); offInbox?.(); };
+  }, [api, inbox, refresh]);
 
   const add = async () => {
     if (!api?.chooseWorkspace || !api.addTrustedDir) {

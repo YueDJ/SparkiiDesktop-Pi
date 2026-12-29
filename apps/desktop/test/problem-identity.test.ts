@@ -39,19 +39,31 @@ describe('problem-identity shared golden vectors', () => {
       ['我的 方案.docx 解析失败', '别人的 文档.docx 解析失败'],
       ['file:///C:/Users/alice/机密 标书.docx', 'file:///D:/work/别的 文档.docx'],
       ['path=C:/Users/alice/我的 方案.txt', 'path=D:/work/别的 文档.txt'],
+      // 同一故障：文件名含空格 vs 不含空格必须落在同一路径模板/指纹。
+      ['写入失败：C:/Users/alice/secret.docx', '写入失败：C:/Users/alice/我的 方案.docx'],
+      ['写入失败：C:/Users/alice/secret', '写入失败：C:/Users/alice/我的 方案'],
+      ['path=C:/Users/alice/foo.txt', 'path=C:/Users/alice/我的 方案.txt'],
+      ['打开 机密标书 出错', '打开 另一份 出错'],
+      ['机密标书 未找到', '另一份 未找到'],
+      ['打开 机密标书', '打开 另一份'],
+      ['读取 \\\\server\\share\\a.txt 失败', '读取 \\\\server\\share\\我的 方案 失败'],
+      ['读取 /Users/alice/a.txt 失败', '读取 /Users/alice/我的 方案.txt 失败'],
+      ['file=secret.docx 解析失败', 'file=我的 方案.docx 解析失败'],
       ['{"file":"我的 方案.docx","message":"失败"}', '{"file":"别的 文档.docx","message":"失败"}'],
     ];
     for (const [a, b] of pairs) {
       const ta = normalizeMessageTemplate(a);
       const tb = normalizeMessageTemplate(b);
       expect(ta, a).toBe(tb);
-      for (const leak of ['机密标书', '另一份机密', '我的', '方案.docx', '别人的', '文档.docx', '别的', 'alice', 'work']) {
+      for (const leak of ['机密标书', '另一份', '我的', '方案.docx', '别人的', '文档.docx', '别的', 'alice', 'work', 'secret', 'foo.txt', 'share']) {
         expect(ta, a).not.toContain(leak);
       }
       expect(problemIdentity({ component: 'ui', errorCode: 'AGENT_ERROR', message: a }).fingerprint)
         .toBe(problemIdentity({ component: 'ui', errorCode: 'AGENT_ERROR', message: b }).fingerprint);
     }
     expect(normalizeMessageTemplate('机密标书 解析失败')).toContain('<FILE>');
+    expect(normalizeMessageTemplate('打开 机密标书 出错')).toBe('打开 <FILE> 出错');
+    expect(normalizeMessageTemplate('机密标书 未找到')).toBe('<FILE> 未找到');
     expect(normalizeMessageTemplate('file:///C:/Users/alice/机密 标书.docx')).toBe('<URL>');
     expect(normalizeMessageTemplate('{"file":"我的 方案.docx","message":"失败"}')).not.toContain('我的');
   });

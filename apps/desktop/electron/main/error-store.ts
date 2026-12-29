@@ -147,7 +147,10 @@ export class ErrorStore {
     this.db.pragma('secure_delete = ON');
     this.db.pragma('synchronous = NORMAL');
     // 唯一迁移器：fresh/旧库同一路径；已是最新版本时只读校验、零写入。
-    migrateErrorStore(this.db);
+    // 传入与 upsert 相同的隐私 redactor：旧库折叠前净化 message/id/trace，避免历史文件名进入展示列。
+    // 无登记秘密时用恒等函数，避免迁移 600 行时逐行 stat/marker 生成。
+    const hasPrivacyPatterns = this.redactions.size > 0;
+    migrateErrorStore(this.db, { redact: hasPrivacyPatterns ? (text) => this.redact(text) : (text) => text });
   }
 
   private redact(text: string): string {
@@ -394,18 +397,21 @@ export class ErrorStore {
       || row.message_template !== rows[index]!.message_template
       || row.last_trace_id !== rows[index]!.last_trace_id);
     if (new Set(safeRows.map((row) => row.id)).size !== safeRows.length) throw new Error('诊断隐私脱敏主键冲突');
-    this.db.transaction(() => {
-      this.db.prepare('DELETE FROM error_events').run();
-      const insert = this.db.prepare(`
-        INSERT INTO error_events
-          (id, message, source, created_at, read, fingerprint, component, error_code, message_template, occurrences, first_seen, last_seen, last_trace_id)
-        VALUES
-          (@id, @message, @source, @created_at, @read, @fingerprint, @component, @error_code, @message_template, @occurrences, @first_seen, @last_seen, @last_trace_id)
-      `);
-      for (const row of safeRows) insert.run(row);
-    })();
-    const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
-    if (checkpoint.some((result) => result.busy !== 0)) throw new Error('诊断数据库 WAL 清理被占用');
+    if (changed) {
+      this.db.transaction(() => {
+        this.db.prepare('DELETE FROM error_events').run();
+        const insert = this.db.prepare(`
+          INSERT INTO error_events
+            (id, message, source, created_at, read, fingerprint, component, error_code, message_template, occurrences, first_seen, last_seen, last_trace_id)
+          VALUES
+            (@id, @message, @source, @created_at, @read, @fingerprint, @component, @error_code, @message_template, @occurrences, @first_seen, @last_seen, @last_trace_id)
+        `);
+        for (const row of safeRows) insert.run(row);
+      })();
+      const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
+      if (checkpoint.some((result) => result.busy !== 0)) throw new Error('诊断数据库 WAL 清理被占用');
+    }
+    // 无变更时不重写全表；只有存在空闲页时才按需 VACUUM 清理旧明文残留。
     if (!changed && this.db.pragma('freelist_count', { simple: true }) === 0) return;
     this.db.exec('VACUUM');
     const finalCheckpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;

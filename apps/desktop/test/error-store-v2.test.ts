@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ErrorStore, onErrorRecorded, recordError } from '../electron/main/error-store.js';
 import { ERROR_STORE_SCHEMA_VERSION } from '../electron/main/error-store-migrations.js';
+import { PrivacyRedactions } from '../electron/main/privacy-redactions.js';
 
 function dbPath() {
   return join(mkdtempSync(join(tmpdir(), 'errors-v2-')), 'errors.db');
@@ -125,6 +126,55 @@ describe('ErrorStore v2 aggregation', () => {
     const versionDb = new Database(path, { readonly: true });
     expect(versionDb.pragma('user_version', { simple: true })).toBe(ERROR_STORE_SCHEMA_VERSION);
     versionDb.close();
+  }, 20_000);
+
+  it('migrates legacy rows without retaining filename/secret in message, id, trace or disk columns; second start is byte-identical', () => {
+    const path = dbPath();
+    const old = new Database(path);
+    old.exec(`CREATE TABLE error_events (id TEXT PRIMARY KEY, message TEXT NOT NULL, source TEXT NOT NULL, created_at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0, last_trace_id TEXT)`);
+    old.prepare('INSERT INTO error_events (id,message,source,created_at,read,last_trace_id) VALUES (?,?,?,?,?,?)').run(
+      'doc-parse-s1-机密标书.docx',
+      '机密标书 解析失败（格式损坏） MIGRATE_SECRET_77',
+      '文档解析',
+      1000,
+      0,
+      'trace-MIGRATE_SECRET_77',
+    );
+    old.close();
+    const secret = 'MIGRATE_SECRET_77';
+    new PrivacyRedactions(`${path}.privacy-redactions.json`).register([secret]);
+
+    const s = new ErrorStore(path);
+    const item = s.listPage().items[0]!;
+    expect(item.message).not.toContain('机密标书');
+    expect(item.message).not.toContain(secret);
+    expect(item.message).not.toContain('docx');
+    expect(item.messageTemplate).not.toContain('机密标书');
+    expect(item.messageTemplate).not.toContain(secret);
+    expect(item.id).not.toContain('机密标书');
+    expect(item.id).not.toContain(secret);
+    expect(item.id).toMatch(/^legacy-[0-9a-f]{16}$/);
+    expect(item.lastTraceId ?? '').not.toContain(secret);
+    expect(item.lastTraceId ?? '').not.toContain('机密标书');
+    expect(item.source).toBe('文档解析');
+    s.close();
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const rows = db.prepare('SELECT id,message,source,message_template,last_trace_id FROM error_events').all();
+      const dumped = JSON.stringify(rows);
+      expect(dumped).not.toContain('机密标书');
+      expect(dumped).not.toContain(secret);
+      expect(dumped).not.toContain('docx');
+    } finally {
+      db.close();
+    }
+    const before = readFileSync(path);
+    const again = new ErrorStore(path);
+    expect(again.listPage().items[0]!.id).toBe(item.id);
+    expect(again.listPage().items[0]!.message).toBe(item.message);
+    again.close();
+    expect(readFileSync(path).equals(before)).toBe(true);
   });
 
   it('expands colliding 12-prefix fingerprints to 16 hex consistently in append/listPage/list and shrinks after partner removal', () => {

@@ -58,11 +58,12 @@ function makeControlledStore(initial: ErrorRecord[]) {
 }
 
 function Harness() {
-  const { records, unreadCount, reportError, clearAll, markAllRead } = useErrors();
+  const { records, unreadCount, totalGroups, reportError, clearAll, markAllRead } = useErrors();
   return (
     <div>
       <span data-testid="rows">{records.length}</span>
       <span data-testid="unread">{unreadCount}</span>
+      <span data-testid="total">{totalGroups}</span>
       <span data-testid="ids">{records.map((r) => `${r.id}:${r.occurrences ?? 1}`).join(',')}</span>
       <button onClick={() => reportError('同一故障', { source: 'ui', id: 'X' })}>报错</button>
       <button onClick={markAllRead}>已读</button>
@@ -182,5 +183,61 @@ describe('ErrorProvider optimistic ↔ authoritative reconciliation (BLOCK-2)', 
     });
     expect(screen.getByTestId('rows').textContent).toBe('1');
     expect(screen.getByTestId('unread').textContent).toBe('1');
+  });
+
+  it('markAllRead does not double totalGroups; 600 groups paged keeps total 600 and off-page notifier does not double count', async () => {
+    const base = Date.now() - 5000;
+    let current: ErrorRecord[] = Array.from({ length: 600 }, (_, i) => record({
+      id: `id-${i}`,
+      fingerprint: (i + 1).toString(16).padStart(64, '0'),
+      problemCode: 'E-' + (i + 1).toString(16).padStart(12, '0').toUpperCase(),
+      message: `独立问题 ${i}`,
+      createdAt: base + i,
+      firstSeen: base + i,
+      lastSeen: base + i,
+      occurrences: 1,
+    }));
+    let listener: ((rec: ErrorRecord) => void) | undefined;
+    const store: ErrorStoreAdapter = {
+      loadPage: vi.fn(async ({ limit = 500, offset = 0 } = {}): Promise<ErrorPage> => {
+        const items = current.slice(offset, offset + limit);
+        return {
+          items,
+          totalGroups: current.length,
+          unreadGroups: current.filter((r) => !r.read).length,
+          hasMore: offset + items.length < current.length,
+        };
+      }),
+      append: vi.fn(async (rec) => record({ ...rec, id: rec.id || 'appended' })),
+      clearOne: vi.fn(async () => {}),
+      clearAll: vi.fn(async () => { current = []; }),
+      markAllRead: vi.fn(async () => { current = current.map((r) => ({ ...r, read: true })); }),
+      subscribe: (handler) => {
+        listener = handler;
+        return () => { listener = undefined; };
+      },
+    };
+    render(<ErrorProvider store={store}><Harness /></ErrorProvider>);
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('500'));
+    expect(screen.getByTestId('unread').textContent).toBe('600');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+
+    fireEvent.click(screen.getByText('已读'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    expect(screen.getByTestId('total').textContent).toBe('600');
+    await waitFor(() => expect(store.markAllRead).toHaveBeenCalled());
+
+    // 页外隐藏旧组（index 550 不在首批 500 内）重现更新：read 保持已读，total 仍 600、unread 0。
+    const hiddenUpdated = { ...current[550]!, read: true, occurrences: 2, lastSeen: base + 9000 };
+    current = current.map((item, i) => (i === 550 ? hiddenUpdated : item));
+    await act(async () => {
+      listener?.(hiddenUpdated);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('total').textContent).toBe('600'));
+    expect(screen.getByTestId('unread').textContent).toBe('0');
+    // 插入已加载列表导致 rows 变为 501，但页外隐藏数同步减 1，总数不翻倍。
+    expect(screen.getByTestId('rows').textContent).toBe('501');
   });
 });

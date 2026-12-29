@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { StandardChatSurface } from '../src/surface/standard-chat.js';
 import BidChatSurface from '../agents/bid-writing/surface/bid-chat.js';
+import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
 import { ErrorProvider, createMemoryErrorStore, Shell, normalizeSessionEntries, useErrors } from '@sparkii/ui';
 
 afterEach(() => {
@@ -124,6 +125,58 @@ describe('session/error visible & recoverable', () => {
     expect(screen.getByTestId('send-unsent-marker')).toBeTruthy();
     expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('追加这段');
     expect(input.value).toBe('追加这段');
+  });
+
+  it('reopened retry-success history (context_edit recovery) shows success text without permanent error banner', async () => {
+    const { api } = makeApi();
+    const entries = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+    ]);
+    render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('重试成功正文')).toBeTruthy();
+  });
+
+  it('all three chat surfaces suppress banners for a failed attempt recovered by later success in the same turn', async () => {
+    const { api } = makeApi();
+    const recoveredEntries = [
+      { kind: 'message', id: 'u1', role: 'user', text: '写方案', streaming: false },
+      { kind: 'message', id: 'f1', role: 'assistant', text: '', streaming: false, errorMessage: 'Request timed out.', stopReason: 'error' },
+      { kind: 'message', id: 's1', role: 'assistant', text: '重试成功正文', streaming: false, stopReason: 'stop' },
+    ];
+    const session = { entries: recoveredEntries, streaming: false, meta: {} };
+    const { unmount } = render(<StandardChatSurface {...props(session, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('重试成功正文')).toBeTruthy();
+    unmount();
+    const bid = render(
+      <BidChatSurface
+        agent={{ id: 'bid-writing', name: '标书写作智能体', surfaceType: 'custom' }}
+        sessionId="s1"
+        mode="live"
+        session={session as any}
+        actions={actions as any}
+        title="标书"
+      />,
+    );
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('重试成功正文')).toBeTruthy();
+    bid.unmount();
+    render(
+      <RadarChatSurface
+        agent={{ id: 'tender-radar', name: '招标雷达', surfaceType: 'custom' }}
+        sessionId="s1"
+        mode="live"
+        session={session as any}
+        actions={actions as any}
+        title="雷达"
+      />,
+    );
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('重试成功正文')).toBeTruthy();
   });
 
   it('bid fork shows the same persistent error banner and retry for model failure', async () => {

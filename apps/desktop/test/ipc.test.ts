@@ -5502,8 +5502,10 @@ describe('ipc provider handlers', () => {
     expect((out as { error?: string }).error).toContain('已加密');
     expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
       msg: 'document parse preview failed',
-      ctx: expect.objectContaining({ sessionId: 's-parse', fileName: 'encrypted.pdf', code: 'CONNECTOR_IO' }),
+      ctx: expect.objectContaining({ sessionId: 's-parse', fileKey: expect.stringMatching(/^[0-9a-f]{12}$/), code: 'CONNECTOR_IO' }),
     }));
+    const parseLogCtx = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
+    expect(parseLogCtx).not.toContain('encrypted.pdf');
     expect(rt.errors.append).toHaveBeenCalledWith(expect.objectContaining({
       source: '文档解析',
       message: expect.stringContaining('encrypted.pdf'),

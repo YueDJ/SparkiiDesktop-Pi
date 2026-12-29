@@ -221,7 +221,7 @@ export async function scrubSessionFileBestEffort(
       const codes: Record<string, number> = {};
       for (const diagnostic of policyDiagnostics) codes[diagnostic.code] = (codes[diagnostic.code] ?? 0) + 1;
       options.log?.('info', 'session content redaction applied', {
-        path,
+        path: '<PATH>',
         files: 1,
         entries: policyDiagnostics.length,
         codes,
@@ -229,7 +229,7 @@ export async function scrubSessionFileBestEffort(
     }
     if (policyErrors.length === 0) return;
     options.log?.('warn', 'session content serialization failed', {
-      path,
+      path: '<PATH>',
       files: 1,
       entries: policyErrors.length,
       code: 'serialize-error',
@@ -254,7 +254,7 @@ export async function scrubSessionFileBestEffort(
       return;
     }
     const error = result.error ?? 'unknown';
-    options.log?.('warn', 'session content scrub failed before read', { path, error });
+    options.log?.('warn', 'session content scrub failed before read', { path: '<PATH>', error });
     options.registerError?.({
       message: policyErrors.length > 0
         ? `会话内容清扫失败：${error}（另有 ${policyErrors.length} 条 entry 序列化失败）`
@@ -264,7 +264,7 @@ export async function scrubSessionFileBestEffort(
   } catch (error) {
     reportPolicySummary();
     const message = error instanceof Error ? error.message : String(error);
-    options.log?.('warn', 'session content scrub failed before read', { path, error: message });
+    options.log?.('warn', 'session content scrub failed before read', { path: '<PATH>', error: message });
     options.registerError?.({
       message: policyErrors.length > 0
         ? `会话内容清扫失败：${message}（另有 ${policyErrors.length} 条 entry 序列化失败）`
@@ -329,7 +329,7 @@ export class KnowledgeScrubber {
       const one = await scrubFile(file);
       if (!one.ok) {
         result.failed.push({ path: file, error: one.error ?? 'unknown' });
-        this.options.log?.('warn', 'knowledge session scrub failed', { path: file, error: one.error });
+        this.options.log?.('warn', 'knowledge session scrub failed', { path: '<PATH>', error: one.error });
       } else if (one.changed) {
         result.scrubbed += 1;
       }
@@ -360,7 +360,7 @@ export class KnowledgeScrubber {
       }
       if (result.failed.length > 0) {
         const first = result.failed[0]!;
-        parts.push(`会话知识正文清扫失败：${result.failed.length} 个文件（首个 ${first.path}: ${first.error}）`);
+        parts.push(`会话知识正文清扫失败：${result.failed.length} 个文件（首个 <PATH>: ${first.error}）`);
       }
       this.options.registerError?.({
         message: parts.join('；'),

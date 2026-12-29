@@ -193,16 +193,16 @@ export interface AssistantFailure {
 }
 
 /**
- * 终态失败追踪器（Pi 默认自动重试 up to 3 次）：
+ * 终态失败追踪器（Pi 默认自动重试 up to 3 次，且 agent_end(willRetry:false) 后仍可能做
+ * context-overflow 自动压缩并 continue）：
  *  - message_end 的失败（error/空响应）只暂存，不在该时刻发 runtime_error；
- *  - agent_end(willRetry=true)/auto_retry_start 表示 Pi 会重试，继续等待；
+ *  - agent_end / auto_retry_end / compaction_end(willRetry:true) 都不是终态：Pi 还会继续重试/压缩续写；
  *  - 后续成功 message_end / auto_retry_end(success=true) 清掉暂存失败，不告警；
- *  - 用户主动 aborted / auto_retry_end(finalError=Retry cancelled) 清掉失败，不当错误；
- *  - 只有终态（agent_end 非重试 / auto_retry_end(success=false) / agent_settled）才 emit。
+ *  - 用户主动 aborted / compaction aborted / auto_retry_end(finalError=Retry cancelled) 清掉失败，不当错误；
+ *  - 只有 agent_settled（且非 aborted）才把剩余失败 emit 一次。
  */
 export function createAssistantFailureTracker(emit: (failure: AssistantFailure) => void): (event: any) => void {
   let pending: AssistantFailure | null = null;
-  let retryActive = false;
   const flush = (): void => {
     if (!pending) return;
     const failure = pending;
@@ -222,33 +222,49 @@ export function createAssistantFailureTracker(emit: (failure: AssistantFailure) 
       return;
     }
     if (event.type === "auto_retry_start") {
-      retryActive = true;
       if (!pending && typeof event.errorMessage === "string" && event.errorMessage.trim()) {
         pending = { code: "MODEL_REQUEST_FAILED", message: event.errorMessage.trim() };
       }
       return;
     }
     if (event.type === "auto_retry_end") {
-      retryActive = false;
       if (event.success === true) {
         pending = null;
         return;
       }
-      const finalError = typeof event.finalError === "string" ? event.finalError : "";
+      const finalError = typeof event.finalError === "string" ? event.finalError.trim() : "";
       if (/retry cancelled|abort/i.test(finalError)) {
         pending = null;
         return;
       }
-      flush();
+      if (!pending && finalError) pending = { code: "MODEL_REQUEST_FAILED", message: finalError };
+      // 重试耗尽后 Pi 仍需走完 post-run/settle；等 agent_settled 再 emit，避免在 compaction 等恢复路径提前报错。
+      return;
+    }
+    if (event.type === "compaction_start") {
+      return;
+    }
+    if (event.type === "compaction_end") {
+      if (event.aborted === true) {
+        pending = null;
+        return;
+      }
+      if (event.willRetry === true) return; // 溢出压缩恢复中：后续成功会清掉 pending。
+      if (typeof event.errorMessage === "string" && event.errorMessage.trim()) {
+        pending = { code: "MODEL_REQUEST_FAILED", message: event.errorMessage.trim() };
+      }
       return;
     }
     if (event.type === "agent_end") {
-      if (event.willRetry === true) return;
-      flush();
+      // Pi 会在 agent_end(willRetry:false) 之后执行 overflow compaction 续写；不是终态。
       return;
     }
     if (event.type === "agent_settled") {
-      if (!retryActive) flush();
+      if (event.aborted === true) {
+        pending = null;
+        return;
+      }
+      flush();
     }
   };
 }

@@ -154,6 +154,12 @@ export function resolveSourceIdentity(source: string): SourceIdentity {
 const WINDOWS_PATH_RE = /(?:\\\\\?\\|\\\\|file:\/\/\/?)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]}]*)+/g;
 const UNC_PATH_RE = /(?:\\\\|\/\/)[^\s"'`<>|]+(?:[\\/][^\s"'`<>|]+)*/g;
 const UNIX_PATH_RE = /(?:^|[\s(（:：=\[])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'`<>|，。；：）)\]]*/g;
+// 含空格路径：先按“到失败语义/句末定界符”跨空格尝试吸收；若尾部像独立叙述（时间/会话/第 N 次），
+// 回退到非空格路径正则，避免把整句吞掉。
+const PATH_SPACE_STOP = '(?:解析失败|读取失败|写入失败|编辑失败|打开失败|保存失败|导入失败|导出失败|处理失败|编译失败|渲染失败|加载失败|校验失败|失败|出错|错误|异常|不存在|未找到|未发现|找不到|无法|不可用|已损坏|为空|已存在|重复|超时|中断|拒绝|权限不足)';
+const WINDOWS_PATH_WITH_SPACES_RE = new RegExp(String.raw`(?:\\\\\?\\|\\\\|file:\/\/\/?)?[A-Za-z]:(?:[\\/][^\r\n\x22\x27\x60<>|，。；：）)\]}]*?)(?=\s*${PATH_SPACE_STOP}|[，。；,;)\]}）]|$)`, 'g');
+const UNC_PATH_WITH_SPACES_RE = new RegExp(String.raw`(?:\\\\|\/\/)[^\\/\s\x22\x27\x60<>|]+[\\/][^\r\n\x22\x27\x60<>|，。；：）)\]}]*?(?=\s*${PATH_SPACE_STOP}|[，。；,;)\]}）]|$)`, 'g');
+const UNIX_PATH_WITH_SPACES_RE = new RegExp(String.raw`(^|[\s(（:：=\[])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\r\n\x22\x27\x60<>|，。；：）)\]}]*?(?=\s*${PATH_SPACE_STOP}|[，。；,;)\]}）]|$)`, 'g');
 const FILE_URL_WITH_EXT_RE = /\bfile:\/\/[^\r\n"'`<>，。；]*?\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|log|xml|html?)\b/gi;
 const FILE_URL_RE = /\bfile:\/\/[^\s"'`<>]+/gi;
 const HTTP_URL_RE = /\bhttps?:\/\/[^\s"'`<>]+/gi;
@@ -165,9 +171,13 @@ const TIME_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
 const HEX_RE = /\b[0-9a-f]{8,}\b/gi;
 const LONG_RANDOM_RE = /\b(?=[A-Za-z0-9_-]{24,})(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b/g;
 const FILE_EXT_RE = /(?:^|[\s(（:：=\[【"'`「『])((?:[^\s"'`<>|，。；：（）()\[\]【】/\\]+\s+)*[^\s"'`<>|，。；：（）()\[\]【】/\\]+\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak))(?=$|[\s,.;:!?，。；：！？）)\]】」』])/gi;
-const FREE_FILENAME_BEFORE_VERB_RE = /(^|[\s(（:：=\[【,，;；])([^\s"'`<>|，。；：（）()\[\]【】/\\]+(?:\s+[^\s"'`<>|，。；：（）()\[\]【】/\\]+)*?)(?=(?:\s+[：:]?\s*|[：:]\s*)(?:解析失败|读取失败|写入失败|编辑失败|打开失败|保存失败|导入失败|处理失败|编译失败|渲染失败|加载失败|校验失败|失败|不存在|找不到|无法读取|无法打开|无法写入|无法找到|无法访问|不可用|已损坏|为空|已存在|重复|超时|中断))/g;
+const FAILURE_TERMS_SRC = '(?:解析失败|读取失败|写入失败|编辑失败|打开失败|保存失败|导入失败|导出失败|处理失败|编译失败|渲染失败|加载失败|校验失败|验证失败|同步失败|上传失败|下载失败|失败|出错|错误|异常|不存在|未找到|未发现|找不到|无法读取|无法打开|无法写入|无法找到|无法访问|无法解析|无法处理|无法保存|无法删除|无法加载|打不开|读不到|写不进|不可用|已损坏|为空|已存在|重复|超时|中断|拒绝|无权限|权限不足)';
+const FREE_FILENAME_BEFORE_VERB_RE = new RegExp(String.raw`(^|[\s(（:：=\[【,，;；])([^\s\x22\x27\x60<>|，。；：（）()\[\]【】/\\]+(?:\s+[^\s\x22\x27\x60<>|，。；：（）()\[\]【】/\\]+)*?)(?=(?:\s+[：:]?\s*|[：:]\s*)${FAILURE_TERMS_SRC})`, 'g');
+const ACTION_FILENAME_RE = new RegExp(String.raw`(^|[\s(（:：=\[【,，;；])((?:无法)?(?:打开|读取|写入|编辑|导入|导出|解析|保存|删除|访问|查找|加载|处理|渲染|编译)\s+)(?!<(?:PATH|FILE|URL|QUOTED|REDACTED|TIME|ID|HEX|EMAIL|N)>)([^\s\x22\x27\x60<>|，。；：（）()\[\]【】/\\]+(?:\s+[^\s\x22\x27\x60<>|，。；：（）()\[\]【】/\\]+)*?)(?=\s*${FAILURE_TERMS_SRC}|[，。；,;:：]|$)`, 'gi');
 const QUOTED_RE = /(["'`「『“”])([^"'`」』“”\r\n]{1,400})(["'`」』“”])/g;
-const PATH_KEY_VALUE_RE = /\b(path|file|filename|fileName|dir|directory|cwd|root|workspace|sessionFile|backupPath)\s*[=:]\s*([^\s,;，；]+)/gi;
+const PATH_KEY_VALUE_EXT_RE = new RegExp(String.raw`\b(path|file|filename|fileName|dir|directory|cwd|root|workspace|sessionFile|backupPath)\s*[=:]\s*((?:[A-Za-z]:[\\/]|\\\\|\/\/|\/)[^\r\n\x22\x27\x60<>，。；;]*?)(?=\s*${PATH_SPACE_STOP}|[，。；,;\r\n]|$)`, 'gi');
+const FILE_KEY_VALUE_EXT_RE = new RegExp(String.raw`\b(file|filename|fileName)\s*[=:]\s*([^\r\n\x22\x27\x60<>，。；;]+?)(?=\s*${PATH_SPACE_STOP}|[，。；,;\r\n]|$)`, 'gi');
+const PATH_KEY_VALUE_RE = /\b(path|file|filename|fileName|dir|directory|cwd|root|workspace|sessionFile|backupPath)\s*[=:]\s*(?!(?:<[A-Z]+>))([^\s,;，；]+)/gi;
 const NUMBER_RE = /\d+(?:\.\d+)?/g;
 const MARKER_RE = /\[(?:已删除|REDACTED|removed)\]/gi;
 const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
@@ -193,6 +203,27 @@ export function normalizeMessageTemplate(message: unknown): string {
   text = text.replace(FILE_URL_RE, '<URL>');
   text = text.replace(HTTP_URL_RE, '<URL>');
   text = text.replace(EMAIL_RE, '<EMAIL>');
+  text = text.replace(PATH_KEY_VALUE_EXT_RE, (_m, key: string) => `${key}=<PATH>`);
+  text = text.replace(FILE_KEY_VALUE_EXT_RE, (_m, key: string) => `${key}=<FILE>`);
+  const trailingProse = (value: string): boolean => /\d{4}[-/]\d{1,2}|\d{1,2}:\d{2}|[0-9a-f]{8}-[0-9a-f]{4}|(?:^|\s)(?:于|会话|第|sha\d*|trace|id)(?:\s|$)/i.test(value);
+  text = text.replace(WINDOWS_PATH_WITH_SPACES_RE, (match) => {
+    if (trailingProse(match)) return match.replace(WINDOWS_PATH_RE, '<PATH>');
+    return '<PATH>';
+  });
+  text = text.replace(UNC_PATH_WITH_SPACES_RE, (match) => {
+    if (trailingProse(match)) return match.replace(UNC_PATH_RE, '<PATH>');
+    return '<PATH>';
+  });
+  text = text.replace(UNIX_PATH_WITH_SPACES_RE, (match, prefix: string) => {
+    const pathPart = match.slice(prefix.length);
+    if (trailingProse(pathPart)) {
+      return match.replace(UNIX_PATH_RE, (whole) => {
+        const p = whole.startsWith('/') ? '' : whole.slice(0, 1);
+        return `${p}<PATH>`;
+      });
+    }
+    return `${prefix}<PATH>`;
+  });
   text = text.replace(WINDOWS_PATH_RE, '<PATH>');
   text = text.replace(UNC_PATH_RE, '<PATH>');
   text = text.replace(UNIX_PATH_RE, (match) => {
@@ -204,11 +235,17 @@ export function normalizeMessageTemplate(message: unknown): string {
   text = text.replace(DATE_TIME_RE, '<TIME>');
   text = text.replace(TIME_RE, '<TIME>');
   text = text.replace(UUID_RE, '<ID>');
-  text = text.replace(FREE_FILENAME_BEFORE_VERB_RE, (_m, prefix: string) => `${prefix}<FILE>`);
+  text = text.replace(FREE_FILENAME_BEFORE_VERB_RE, (_m, prefix: string, file: string) => {
+    const action = /^((?:无法)?(?:打开|读取|写入|编辑|导入|导出|解析|保存|删除|访问|查找|加载|处理|渲染|编译)\s+)(.+)$/.exec(file);
+    return action ? `${prefix}${action[1]}<FILE>` : `${prefix}<FILE>`;
+  });
+  text = text.replace(ACTION_FILENAME_RE, (_m, prefix: string, action: string) => `${prefix}${action}<FILE>`);
   text = text.replace(FILE_EXT_RE, (match, file: string) => {
     const index = match.indexOf(file);
     return `${match.slice(0, index)}<FILE>`;
   });
+  // 路径遇到空格时前半段先变 <PATH>，残留的 <FILE>（含空格文件名/扩展名）折回同一个路径 token。
+  text = text.replace(/<PATH>(?:\s*<FILE>)+/g, '<PATH>');
   text = text.replace(HEX_RE, '<HEX>');
   text = text.replace(LONG_RANDOM_RE, '<ID>');
   text = text.replace(NUMBER_RE, '<N>');
@@ -269,7 +306,7 @@ export function resolveProblemCodes(allFingerprints: Iterable<string>): Map<stri
     else groups.set(prefix, [fp]);
   }
   const result = new Map<string, string>();
-  for (const [prefix, fps] of groups) {
+  for (const fps of groups.values()) {
     if (fps.length === 1) {
       result.set(fps[0]!, problemCodeOf(fps[0]!, PROBLEM_CODE_BASE_LENGTH));
       continue;

@@ -39,7 +39,39 @@
     },
     {
       "message": "path=C:/Users/alice/我的 方案.txt",
-      "template": "path=<PATH> <FILE>"
+      "template": "path=<PATH>"
+    },
+    {
+      "message": "path=C:/Users/alice/secret.txt",
+      "template": "path=<PATH>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案.docx",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "打开 机密标书 出错",
+      "template": "打开 <FILE> 出错"
+    },
+    {
+      "message": "打开 另一份 出错",
+      "template": "打开 <FILE> 出错"
+    },
+    {
+      "message": "机密标书 未找到",
+      "template": "<FILE> 未找到"
+    },
+    {
+      "message": "另一份 未找到",
+      "template": "<FILE> 未找到"
+    },
+    {
+      "message": "file=我的 方案.docx 解析失败",
+      "template": "file=<FILE> 解析失败"
     },
     {
       "message": "{\"file\":\"我的 方案.docx\",\"message\":\"失败\"}",

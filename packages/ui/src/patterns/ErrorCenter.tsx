@@ -257,8 +257,6 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const recordsRef = useRef<ErrorRecord[]>([]);
   const hiddenUnreadRef = useRef(0);
   const hiddenTotalRef = useRef(0);
-  const unreadRef = useRef(0);
-  const totalRef = useRef(0);
 
   /** 统一发布：未读/总数 = 分页页外隐藏部分 + 当前已加载去重列表重算，避免增量 ±1 漂移。 */
   const publish = useCallback((
@@ -271,16 +269,34 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     const unread = hiddenUnreadRef.current + countUnread(deduped);
     const total = Math.max(deduped.length, hiddenTotalRef.current + deduped.length);
     recordsRef.current = deduped;
-    unreadRef.current = unread;
-    totalRef.current = total;
     setRecords(deduped);
     setUnreadGroups(unread);
     setTotalGroups(total);
   }, []);
 
+  const reconcileHiddenCounts = useCallback(() => {
+    if (hiddenTotalRef.current <= 0 && hiddenUnreadRef.current <= 0) return;
+    store.loadPage({ limit: 1, offset: 0 }).then((page) => {
+      const loaded = recordsRef.current;
+      const hiddenUnread = Math.max(0, Number(page.unreadGroups ?? 0) - countUnread(loaded));
+      const hiddenTotal = Math.max(0, Number(page.totalGroups ?? 0) - loaded.length);
+      publish(loaded, { unread: hiddenUnread, total: hiddenTotal });
+    }).catch(() => {});
+  }, [store, publish]);
+
   const applyServerRecord = useCallback((incoming: ErrorRecord, opts: { announce?: boolean } = {}) => {
-    const outcome = mergeIncoming(recordsRef.current, incoming);
+    const loadedBefore = recordsRef.current;
+    const wasLoaded = loadedBefore.some((r) => groupKey(r) === groupKey(incoming)
+      || (incoming.clientRequestId !== undefined && r.clientRequestId === incoming.clientRequestId));
+    const outcome = mergeIncoming(loadedBefore, incoming);
+    // 页外旧组的重现更新（occurrences>1 且此前不在已加载页）：已计入 hidden*，插入已加载列表时先扣掉；
+    // 全新组（occurrences=1）不扣。随后按 listPage 全量计数对账校正。
+    if (!wasLoaded && (incoming.occurrences ?? 1) > 1 && hiddenTotalRef.current > 0) {
+      hiddenTotalRef.current = Math.max(0, hiddenTotalRef.current - 1);
+      if (hiddenUnreadRef.current > 0) hiddenUnreadRef.current = Math.max(0, hiddenUnreadRef.current - 1);
+    }
     publish(outcome.records);
+    reconcileHiddenCounts();
     setToast((cur) => {
       const matches = cur && (
         cur.id === incoming.id
@@ -299,7 +315,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
       if ((opts.announce ?? true) && !incoming.read && (outcome.added || wasRead)) return incoming;
       return cur;
     });
-  }, [publish]);
+  }, [publish, reconcileHiddenCounts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -344,6 +360,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         tempIds: [optimistic.id, optimistic.clientRequestId!],
       });
       publish(outcome.records);
+      reconcileHiddenCounts();
       setToast((cur) => {
         const matches = cur && (cur.id === optimistic.id || cur.id === authoritative.id
           || cur.clientRequestId === optimistic.clientRequestId);
@@ -357,7 +374,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         return authoritative;
       });
     }).catch(() => {});
-  }, [store, publish]);
+  }, [store, publish, reconcileHiddenCounts]);
 
   const dismissToast = useCallback((id: string) => {
     setToast((cur) => (cur?.id === id ? null : cur));
@@ -391,7 +408,8 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
 
   const markAllRead = useCallback(() => {
     const next = recordsRef.current.map((r) => (r.read ? r : { ...r, read: true }));
-    publish(next, { unread: 0, total: totalRef.current });
+    // 只清未读；保留页外 hiddenTotal，绝不把完整 totalGroups 当隐藏数量再相加。
+    publish(next, { unread: 0 });
     store.markAllRead().catch(() => {});
   }, [store, publish]);
 

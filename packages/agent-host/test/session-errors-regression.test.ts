@@ -120,13 +120,73 @@ describe('session errors systemic regression', () => {
     track4({ type: 'auto_retry_end', success: false, attempt: 1, finalError: 'Retry cancelled' });
     expect(cancelled).toEqual([]);
 
-    // 空响应：终态 emit 一次
+    // 空响应：agent_end 不是终态，agent_settled 才 emit 一次
     const empty: unknown[] = [];
     const track5 = createAssistantFailureTracker((f) => empty.push(f));
     track5({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
     track5({ type: 'agent_end', willRetry: false });
+    expect(empty).toEqual([]);
+    track5({ type: 'agent_settled', aborted: false });
     expect(empty).toHaveLength(1);
     expect(empty[0]).toMatchObject({ code: 'EMPTY_ASSISTANT_RESPONSE' });
+  });
+
+  it('does not emit on agent_end(willRetry:false) when Pi recovers via context-overflow compaction and later success', () => {
+    const failureEvent = {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'context_length_exceeded' },
+    };
+    const successEvent = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '压缩后续写成功' }], stopReason: 'stop' } };
+
+    // 溢出恢复成功：agent_end(willRetry:false) 后还有 compaction → continue → success，全程不 emit。
+    const recovered: unknown[] = [];
+    const track = createAssistantFailureTracker((f) => recovered.push(f));
+    track(failureEvent);
+    track({ type: 'agent_end', willRetry: false });
+    expect(recovered).toEqual([]);
+    track({ type: 'compaction_start', reason: 'overflow' });
+    track({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: true, result: { tokensBefore: 1000, estimatedTokensAfter: 200 } });
+    expect(recovered).toEqual([]);
+    track(successEvent);
+    track({ type: 'agent_end', willRetry: false });
+    track({ type: 'agent_settled', aborted: false });
+    expect(recovered).toEqual([]);
+
+    // 溢出恢复失败（压缩报错/不再重试）：等 agent_settled 才 emit 一次。
+    const overflowFailed: unknown[] = [];
+    const trackFailed = createAssistantFailureTracker((f) => overflowFailed.push(f));
+    trackFailed(failureEvent);
+    trackFailed({ type: 'agent_end', willRetry: false });
+    trackFailed({ type: 'compaction_start', reason: 'overflow' });
+    trackFailed({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: false, errorMessage: 'Context overflow recovery failed' });
+    expect(overflowFailed).toEqual([]);
+    trackFailed({ type: 'agent_settled', aborted: false });
+    expect(overflowFailed).toHaveLength(1);
+    expect(overflowFailed[0]).toMatchObject({ message: 'Context overflow recovery failed' });
+
+    // 用户中止：agent_settled(aborted:true) 不 emit。
+    const aborted: unknown[] = [];
+    const trackAborted = createAssistantFailureTracker((f) => aborted.push(f));
+    trackAborted(failureEvent);
+    trackAborted({ type: 'agent_end', willRetry: false });
+    trackAborted({ type: 'agent_settled', aborted: true });
+    expect(aborted).toEqual([]);
+  });
+
+  it('normalizeHistory drops failed assistants even with partial text/toolCalls and their orphan toolResults (idempotent)', () => {
+    const out = normalizeHistoryMessagesForProvider([
+      { role: 'user', content: [{ type: 'text', text: '继续' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '失败前写了一半 PARTIAL_FAILED_9A' }], stopReason: 'error', errorMessage: 'Request timed out.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'failed_call_1', name: 'read', arguments: { path: 'a.txt' } }], stopReason: 'error', errorMessage: 'Request timed out.' },
+      { role: 'toolResult', toolCallId: 'failed_call_1', toolName: 'read', content: [{ type: 'text', text: 'STALE_TOOL_OUTPUT_7B' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '成功回复' }], stopReason: 'stop' },
+    ]) as any[];
+    const json = JSON.stringify(out);
+    expect(json).not.toContain('PARTIAL_FAILED_9A');
+    expect(json).not.toContain('STALE_TOOL_OUTPUT_7B');
+    expect(json).not.toContain('failed_call_1');
+    expect(json).toContain('成功回复');
+    expect(JSON.stringify(normalizeHistoryMessagesForProvider(out))).toBe(json);
   });
 
   it('detects Pi model/stream failures and empty assistant responses', () => {

@@ -401,10 +401,77 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
   }
 }
 
-export function normalizeSessionEntries(entries: unknown[]): ChatEntry[] {
+function failedAssistantEntry(entry: ChatEntry): Extract<ChatEntry, { kind: 'message' }> | undefined {
+  if (entry.kind !== 'message' || entry.role !== 'assistant') return undefined;
+  return Boolean(entry.errorMessage) || entry.stopReason === 'error' ? entry : undefined;
+}
+
+/** 同一轮用户消息内，失败 assistant 之后已有成功 assistant 回复 → 该失败已恢复，不应当作终态错误。 */
+export function isRecoveredAssistantFailure(entries: readonly ChatEntry[], index: number): boolean {
+  const entry = entries[index];
+  if (!entry || !failedAssistantEntry(entry)) return false;
+  for (let i = index + 1; i < entries.length; i++) {
+    const next = entries[i]!;
+    if (next.kind === 'message' && next.role === 'user') return false;
+    if (next.kind === 'message' && next.role === 'assistant' && !failedAssistantEntry(next)
+      && next.stopReason !== 'aborted') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 清理当前轮已恢复的失败尝试：空失败条直接移除，带部分正文的去掉错误元数据（保留已生成内容）。 */
+function clearTurnFailures(entries: ChatEntry[]): ChatEntry[] {
+  let lastUserIdx = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i]!;
+    if (item.kind === 'message' && item.role === 'user') { lastUserIdx = i; break; }
+  }
+  let changed = false;
   const out: ChatEntry[] = [];
-  for (const entry of entries) normalizeSessionEntry(entry, out);
-  return out;
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i]!;
+    const failed = failedAssistantEntry(item);
+    if (i > lastUserIdx && failed) {
+      changed = true;
+      if (!failed.text.trim() && !(failed.thinking ?? '').trim()) continue;
+      const { errorMessage: _errorMessage, stopReason: _stopReason, errorId: _errorId, problemCode: _problemCode, traceId: _traceId, ...rest } = failed;
+      out.push(rest);
+      continue;
+    }
+    out.push(item);
+  }
+  return changed ? out : entries;
+}
+
+function withoutRecoveredFailures(entries: ChatEntry[]): ChatEntry[] {
+  const recovered = new Set<number>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (failedAssistantEntry(entry) && isRecoveredAssistantFailure(entries, i)) recovered.add(i);
+  }
+  if (recovered.size === 0) return entries;
+  return entries.filter((_entry, index) => !recovered.has(index));
+}
+
+export function normalizeSessionEntries(entries: unknown[]): ChatEntry[] {
+  // Pi 自动重试/溢出恢复用 context_edit(targetId, null) 把失败尝试从投影省略；历史重放必须同样消费，
+  // 否则重开会话会重新画已恢复的失败尝试/常驻错误条。
+  const omittedIds = new Set<string>();
+  for (const raw of entries) {
+    const rec = asRecord(raw);
+    if (rec.type === 'context_edit' && typeof rec.targetId === 'string' && rec.replacement === null) {
+      omittedIds.add(rec.targetId);
+    }
+  }
+  const out: ChatEntry[] = [];
+  for (const entry of entries) {
+    const rec = asRecord(entry);
+    if (typeof rec.id === 'string' && omittedIds.has(rec.id)) continue;
+    normalizeSessionEntry(entry, out);
+  }
+  return withoutRecoveredFailures(out);
 }
 
 export function normalizeHistoricalSessionEntries(entries: unknown[]): ChatEntry[] {
@@ -441,7 +508,7 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
       });
     }
   }
-  return out;
+  return withoutRecoveredFailures(out);
 }
 
 type MessageEntry = Extract<ChatEntry, { kind: 'message' }>;
@@ -533,7 +600,8 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
   const slot = next[idx] as MessageEntry;
   const { errorMessage: _oldError, stopReason: _oldStop, errorId: _oldErrorId, problemCode: _oldProblem, traceId: _oldTrace, ...baseSlot } = slot;
   next[idx] = { ...baseSlot, text, thinking, streaming, ...(provider ? { provider } : {}), ...extras };
-  return next;
+  // 成功正文/工具调用到达：同一轮里此前的失败尝试已恢复，清掉常驻错误条。
+  return !failure && (hasText || hasToolCall) ? clearTurnFailures(next) : next;
 }
 
 function findToolByCallId(entries: ChatEntry[], toolCallId: string | undefined, toolName: string): number {
@@ -565,6 +633,12 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
 
   if (type === 'entry_appended') {
     const entry = asRecord(raw.entry);
+    if (String(entry.type) === 'context_edit') {
+      if (typeof entry.targetId === 'string' && entry.replacement === null) {
+        return clearTurnFailures(entries);
+      }
+      return entries;
+    }
     if (String(entry.type) === 'message') {
       const message = asRecord(entry.message);
       const role = String(message.role ?? '');
@@ -574,13 +648,14 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
         return out.length ? [...entries, ...out] : entries;
       }
       const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message);
-      return appendUniqueMessage(entries, role, text, thinking, provider, {
+      const next = appendUniqueMessage(entries, role, text, thinking, provider, {
         ...(errorMessage ? { errorMessage } : {}),
         ...(stopReason ? { stopReason } : {}),
         ...(errorId ? { errorId } : {}),
         ...(problemCode ? { problemCode } : {}),
         ...(traceId ? { traceId } : {}),
       });
+      return role === 'assistant' && !errorMessage && stopReason !== 'aborted' ? clearTurnFailures(next) : next;
     }
     const out: ChatEntry[] = [];
     normalizeSessionEntry(entry, out);
@@ -645,14 +720,12 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
 
   if (type === 'auto_retry_start') {
     // Pi 自动重试：撤掉上一拍失败尝试留下的错误 assistant 条目（同一轮尚未成功），避免成功重试后残留错误条。
-    let lastUserIdx = -1;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const item = entries[i];
-      if (item.kind === 'message' && item.role === 'user') { lastUserIdx = i; break; }
-    }
-    const filtered = entries.filter((item, idx) => !(idx > lastUserIdx
-      && item.kind === 'message' && item.role === 'assistant' && Boolean(item.errorMessage)));
-    return [...filtered, timelineEntry('auto_retry_start', raw)];
+    return [...clearTurnFailures(entries), timelineEntry('auto_retry_start', raw)];
+  }
+
+  if (type === 'compaction_end' && raw.willRetry === true) {
+    // 上下文溢出自动压缩恢复：失败尝试已进入 recovery，不再保留常驻错误条；后续成功会进一步清空。
+    return [...clearTurnFailures(entries), timelineEntry(type, raw)];
   }
 
   if (type === 'agent_end') {

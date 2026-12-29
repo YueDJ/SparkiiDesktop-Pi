@@ -1,5 +1,5 @@
 import { ipcMain, dialog, app, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
@@ -3802,8 +3802,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         msg: 'bid import orphan workspaces',
         ctx: { count: String(orphans.length), workspaces: summary },
       });
-      // id 稳定（同一批目录只留一行）：每次启动不复写同一条诊断（errors.db 按 id 去重）。
-      const stableId = `bid-import-cleanup:${orphans.map((entry) => basename(entry.workspacePath)).sort().join('|')}`;
+      // id 稳定（同一批目录只留一行）：每次启动不复写同一条诊断（errors.db 按 id 去重）；
+      // 只存目录名哈希，避免旧 workspace 名进入错误 id 隐私面。
+      const names = orphans.map((entry) => basename(entry.workspacePath)).sort().join('|');
+      const stableId = `bid-import-cleanup:${createHash('sha256').update(names, 'utf8').digest('hex').slice(0, 16)}`;
       if (rt.errors) recordError(rt.errors, {
         id: stableId,
         message: `待清理的标书导入目录 ${orphans.length} 个（未自动删除）：${summary}`,
@@ -5978,10 +5980,11 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const fileName = basename(String(path ?? ''));
       const code = result.error?.code ?? 'UNKNOWN';
       const message = result.error?.message ?? '文档解析失败';
-      void logger.log({ level: 'warn', msg: 'document parse preview failed', ctx: { sessionId: sessionId ?? undefined, fileName, code } });
+      const fileKey = createHash('sha256').update(fileName, 'utf8').digest('hex').slice(0, 12);
+      void logger.log({ level: 'warn', msg: 'document parse preview failed', ctx: { sessionId: sessionId ?? undefined, fileKey, code } });
       if (sessionId) {
         recordError(rt.errors, {
-          id: `doc-parse-${sessionId}-${fileName}`,
+          id: `doc-parse-${sessionId}-${fileKey}`,
           message: `${fileName} 解析失败（${message}）`,
           source: '文档解析',
           component: 'document-parse',

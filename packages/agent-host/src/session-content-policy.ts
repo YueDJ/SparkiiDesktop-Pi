@@ -451,9 +451,6 @@ function scrubWriteArgs(args: Record<string, unknown>): { args: Record<string, u
     if (args.redacted === 'serialize-error') return omittedArgs(args, 'write', 'legacy-write-args', '旧 write 参数标记已中性化');
     return { args, changed: false, action: 'unchanged' };
   }
-  if (args.redacted === true && typeof args.sha256 === 'string' && !Object.prototype.hasOwnProperty.call(args, 'content')) {
-    return { args, changed: false, action: 'unchanged' };
-  }
   if (typeof args.content !== 'string') return omittedArgs(args, 'write', 'write-args-invalid', 'write.content 不是字符串，已 fail-closed 省略');
   const content = args.content;
   return {
@@ -600,15 +597,19 @@ function redactSessionEntryForPersistenceInner(entry: unknown, now = Date.now())
     if (message.role === 'assistant' && Array.isArray(message.content)) {
       let changed = false;
       let action: SessionContentPolicyAction = 'unchanged';
-      let diagnostic: SessionContentPolicyDiagnostic | undefined;
+      const diagnostics: SessionContentPolicyDiagnostic[] = [];
+      const actionRank: Record<SessionContentPolicyAction, number> = { unchanged: 0, redacted: 1, omitted: 2, error: 3, removed: 4 };
+      const recordResult = (nextAction: SessionContentPolicyAction, diagnostic?: SessionContentPolicyDiagnostic): void => {
+        if (actionRank[nextAction] > actionRank[action]) action = nextAction;
+        if (diagnostic) diagnostics.push(diagnostic);
+      };
       const content = message.content.map((block) => {
         if (!isRecord(block) || block.type !== 'toolCall') return block;
         const toolName = String(block.name ?? '').trim();
         if (!isRecord(block.arguments)) {
           if (toolName === 'write' || toolName === 'edit') {
             changed = true;
-            action = 'omitted';
-            diagnostic = { code: `${toolName}-arguments-invalid`, severity: 'warn', message: `${toolName} arguments 不是对象，已 fail-closed 省略` };
+            recordResult('omitted', { code: `${toolName}-arguments-invalid`, severity: 'warn', message: `${toolName} arguments 不是对象，已 fail-closed 省略` });
             return {
               ...block,
               arguments: {
@@ -634,18 +635,22 @@ function redactSessionEntryForPersistenceInner(entry: unknown, now = Date.now())
         }
         if (!result || !result.changed) return block;
         changed = true;
-        action = result.action ?? 'redacted';
-        if (result.diagnostic) diagnostic = result.diagnostic;
+        recordResult(result.action ?? 'redacted', result.diagnostic);
         return { ...block, arguments: result.args };
       });
       if (!changed) return resultMeta(entry, false, 'unchanged');
+      const worst = diagnostics.reduce<SessionContentPolicyDiagnostic | undefined>((current, item) => {
+        if (!current) return item;
+        const rank = { info: 0, warn: 1, error: 2 } as const;
+        return rank[item.severity] >= rank[current.severity] ? item : current;
+      }, undefined);
       const res = resultMeta(
         { ...entry, message: { ...message, content } },
         true,
         action,
-        diagnostic,
+        worst,
       );
-      if (diagnostic) res.diagnostics = [diagnostic];
+      if (diagnostics.length > 0) res.diagnostics = diagnostics;
       return res;
     }
     if (message.role === 'toolResult') {
@@ -793,6 +798,15 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
   const pass1 = messages.map((rawMessage, index) => {
     if (!isRecord(rawMessage)) return rawMessage;
     let localChanged = false;
+    const failedAssistant = rawMessage.role === 'assistant' && (
+      rawMessage.stopReason === 'error'
+      || (typeof rawMessage.errorMessage === 'string' && rawMessage.errorMessage.trim().length > 0)
+    );
+    if (failedAssistant) {
+      // 失败 assistant（含带部分正文的失败尝试）不是合法 provider turn：其 toolCall 不登记归属，
+      // 后续 toolResult 会作为孤儿一并折叠，避免严格网关 400。
+      return rawMessage;
+    }
     if (rawMessage.role === 'assistant' && Array.isArray(rawMessage.content)) {
       const content = rawMessage.content.map((block) => {
         if (!isRecord(block) || block.type !== 'toolCall') return block;
@@ -844,6 +858,12 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
       continue;
     }
     if (isRecord(message) && message.role === 'assistant') {
+      const failedAssistant = message.stopReason === 'error'
+        || (typeof message.errorMessage === 'string' && message.errorMessage.trim().length > 0);
+      if (failedAssistant) {
+        changed = true;
+        continue;
+      }
       const blocks = Array.isArray(message.content)
         ? message.content
         : typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : [];

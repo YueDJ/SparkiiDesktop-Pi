@@ -29,7 +29,7 @@ export function ChatErrorBanner({ id, reason, problemCode, traceId, onDismiss, o
               {problemCode}
             </button>
           ) : (
-            <span className="chat-error-banner-code-fallback" data-testid="chat-error-problem-code-fallback">历史记录 · 问题编号见通知中心</span>
+            <span className="chat-error-banner-code-fallback" data-testid="chat-error-problem-code-fallback">历史记录 · 该失败未保存问题编号</span>
           )}
           {traceId && <span className="chat-error-banner-trace">Trace {traceId.slice(0, 8)}</span>}
         </div>

@@ -1115,6 +1115,7 @@ export interface SparkiiApi {
   contractSaveDecision(req: ContractSaveDecisionRequest): Promise<ContractSaveDecisionResult>;
   /** W5 导出入口（本 PR 仅暴露 preload invoke；handler 由 W5 合并后 Append）。 */
   contractExport(req: ContractExportRequest): Promise<ContractExportResult>;
+  /** @deprecated 兼容旧 IPC：内部会 prune；新代码/通知中心/372 请使用 listErrorsPage。 */
   listErrors(): Promise<ErrorRecord[]>;
   listErrorsPage(opts?: { limit?: number; cursor?: number | string; offset?: number }): Promise<ErrorPage>;
   /** @deprecated 旧拼写别名；新代码用 listErrorsPage。 */

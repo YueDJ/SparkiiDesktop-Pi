@@ -41,6 +41,7 @@ import {
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
   isFoldedToolCall,
+  isRecoveredAssistantFailure,
   shouldShowEntry,
   saveChatDetailLevel,
   type ChatEntry,
@@ -947,8 +948,9 @@ export function StandardChatSurface(props: StandardChatProps) {
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
       const failure = (entry as AssistantChatEntry).errorMessage;
+      const recovered = failure ? isRecoveredAssistantFailure(entries as ChatEntry[], i) : false;
       const duplicateError = surfaceError?.reason === failure || sessionInterrupted?.reason === failure;
-      if (failure && !dismissedErrorIds.has(entry.id) && !duplicateError) {
+      if (failure && !recovered && !dismissedErrorIds.has(entry.id) && !duplicateError) {
         timeline.push(
           <ChatErrorBanner
             key={`err-${entry.id}`}

@@ -77,8 +77,19 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
     mergeChatChunk(out, uiNormalizeSessionEntries(chatBuf));
     chatBuf.length = 0;
   };
+  // 先跨 custom 行收集 context_edit(null) 的省略目标，避免失败尝试夹在自定义行之间时漏删。
+  const omittedIds = new Set<string>();
+  for (const raw of entries) {
+    const entry = asRecord(asRecord(raw).type === 'entry_appended' ? asRecord(raw).entry : raw);
+    if (entry.type === 'context_edit' && typeof entry.targetId === 'string' && entry.replacement === null) {
+      omittedIds.add(entry.targetId);
+    }
+  }
   for (const e of entries) {
     if (isLegacyApprovalEntry(e)) continue;
+    const rawEntry = asRecord(asRecord(e).type === 'entry_appended' ? asRecord(e).entry : e);
+    if (typeof rawEntry.id === 'string' && omittedIds.has(rawEntry.id)) continue;
+    if (rawEntry.type === 'context_edit') continue;
     const c = customFrom(e);
     if (c) {
       flushChat();

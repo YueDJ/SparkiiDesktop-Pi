@@ -303,27 +303,6 @@ function applyPersistencePolicies(entry: unknown, now: number): SessionContentPo
   }
 }
 
-function serializeEntryForDisk(
-  entry: unknown,
-  now: number,
-  onError?: (error: SessionContentPolicyError) => void,
-  reportError?: (error: SessionContentPolicyError) => void,
-  onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void,
-): string | null {
-  const result = applyPersistencePolicies(entry, now);
-  const emit = reportError ?? onError;
-  for (const error of result.errors ?? (result.error ? [result.error] : [])) emit?.(error);
-  for (const diagnostic of result.diagnostics ?? (result.diagnostic ? [result.diagnostic] : [])) {
-    if (diagnostic.severity !== 'error') onDiagnostic?.(diagnostic);
-  }
-  if (result.remove) return null;
-  try {
-    return `${JSON.stringify(result.value)}\n`;
-  } catch (error) {
-    emit?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
-    return `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`;
-  }
-}
 
 interface WrappableSessionManager {
   persist?: boolean;

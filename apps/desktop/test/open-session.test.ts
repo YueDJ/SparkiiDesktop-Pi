@@ -78,6 +78,25 @@ describe('applySnapshotThenBuffer', () => {
   it('tolerates a snapshot with no entries at all', () => {
     expect(applySnapshotThenBuffer({}, [], applySurfaceEvent)).toEqual([]);
   });
+
+  it('reopened snapshot with failed attempt + context_edit(null) + success has no permanent error entry', () => {
+    const entries = applySnapshotThenBuffer(
+      {
+        entries: [
+          userRow,
+          { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+          { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+          { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+        ],
+        streamingMessage: null,
+        streaming: false,
+      },
+      [],
+      applySurfaceEvent,
+    );
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+  });
 });
 
 describe('shouldRebuildOnCompaction', () => {

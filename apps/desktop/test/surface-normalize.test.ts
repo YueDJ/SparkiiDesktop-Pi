@@ -88,6 +88,19 @@ describe('surface normalize', () => {
     expect(extractWorkflowResult(entries)).toEqual({ review: { riskFindings: [] } });
   });
 
+  it('reopen snapshot with failed attempt + context_edit(null) + success does not surface a permanent error entry', () => {
+    const out = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      { type: 'custom', id: 'c1', customType: 'workflow_step_start', data: { stepId: 'review' } },
+      { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+    ]);
+    expect(JSON.stringify(out)).not.toContain('Request timed out.');
+    expect(out.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+    expect(out.some((e) => e.kind === 'custom' && e.customType === 'workflow_step_start')).toBe(true);
+  });
+
   it('maps a compaction event from history into a typed lifecycle entry', () => {
     const next = normalizeSessionEntries([{ type: 'compaction', summary: '已压缩', tokensBefore: 1000 }]);
     expect(next.at(-1)).toMatchObject({ kind: 'event', event: 'compaction' });
