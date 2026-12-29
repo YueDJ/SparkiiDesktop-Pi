@@ -89,7 +89,7 @@ describe('BUG-1: content before first block anchor survives every consumer', () 
     expect(singleText).toContain('前导段落应当可见 ANCHOR_LEAD_SENTINEL');
     expect(singleText).toContain('锚点后的正文。');
     expect(singleText).not.toContain('blk-lead-2');
-    expect(single.querySelectorAll('.bw-block-view').length).toBeGreaterThanOrEqual(2);
+    expect(single.querySelectorAll('.bw-block-view').length).toBeGreaterThanOrEqual(1);
     cleanup();
 
     const doc = {
@@ -102,6 +102,15 @@ describe('BUG-1: content before first block anchor survives every consumer', () 
     expect(fullText).toContain('前导段落应当可见 ANCHOR_LEAD_SENTINEL');
     expect(fullText).toContain('锚点后的正文。');
     expect(fullText).not.toContain('<!-- block:');
+    // BLOCK-1: chapter head comes before lead content and strips the repeated title.
+    const head = full.querySelector('[data-chapter-head]') as HTMLElement;
+    expect(head).toBeTruthy();
+    expect(fullText.indexOf('第 5 章')).toBeLessThan(fullText.indexOf('前导段落应当可见 ANCHOR_LEAD_SENTINEL'));
+    expect(fullText.indexOf('锚点前导测试')).toBeLessThan(fullText.indexOf('前导段落应当可见 ANCHOR_LEAD_SENTINEL'));
+    expect((fullText.match(/锚点前导测试/g) ?? []).length).toBe(1);
+    const sentinel = [...full.querySelectorAll('.bw-block')]
+      .find((node) => (node.textContent ?? '').includes('ANCHOR_LEAD_SENTINEL'))!;
+    expect(head.compareDocumentPosition(sentinel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('multiple anchors keep lead and every block visible; anchors are never printed', () => {
@@ -260,5 +269,89 @@ describe('BUG-1: content before first block anchor survives every consumer', () 
     expect(migrated).toContain('旧前导 OLD_LEAD');
     expect(migrated).toContain('旧块正文');
     expect(sharedSerializeBlocks(sharedParseBlocks(migrated))).toBe(migrated);
+  });
+
+  it('first anchor splitting table header/separator/body keeps one real table with caption across preview/export/health', async () => {
+    const cases = [
+      {
+        name: 'header|separator',
+        md: [
+          '表：设备清单',
+          '| 设备 | 数量 |',
+          '<!-- block:tbl-a -->',
+          '| --- | --- |',
+          '| 交换机 | 2 |',
+        ].join('\n'),
+      },
+      {
+        name: 'body|rows',
+        md: [
+          '表：设备清单',
+          '| 设备 | 数量 |',
+          '| --- | --- |',
+          '<!-- block:tbl-b -->',
+          '| 交换机 | 2 |',
+        ].join('\n'),
+      },
+    ];
+    for (const item of cases) {
+      const container = renderWysiwyg({ value: item.md });
+      const tables = container.querySelectorAll('.bw-block-view table');
+      expect(tables, item.name).toHaveLength(1);
+      expect(tables[0].textContent, item.name).toContain('交换机');
+      expect(tables[0].querySelectorAll('tbody tr'), item.name).toHaveLength(1);
+      expect(container.querySelector('.bw-table-caption')?.textContent ?? '', item.name).toContain('表：设备清单');
+      expect(container.querySelector('.bw-table-degraded'), item.name).toBeNull();
+      expect(container.textContent, item.name).not.toContain('| 设备 | 数量 |');
+      cleanup();
+
+      const blocks = parseManuscript([{ title: '技术方案', markdown: item.md }]);
+      const table = blocks.find((b) => b.kind === 'table');
+      expect(table?.kind, item.name).toBe('table');
+      if (table?.kind === 'table') {
+        expect(table.caption, item.name).toBe('设备清单');
+        expect(table.header, item.name).toEqual(['设备', '数量']);
+        expect(table.rows, item.name).toEqual([['交换机', '2']]);
+        expect(table.diagnostics?.map((d) => d.code), item.name).toContain('ANCHOR_SPLIT');
+      }
+      const r = await compileDocx([{ title: '技术方案', markdown: item.md }], [], '测试投标文件');
+      expect(r.ok, r.error ?? r.code).toBe(true);
+      const xml = zipText(r.docx!, 'word/document.xml');
+      const tableXml = tableWith(xml, '交换机');
+      expect(tableXml, item.name).toContain('<w:tbl>');
+      expect((tableXml.match(/<w:tr>/g) ?? []).length, item.name).toBe(2);
+      expect(r.warnings.some((w) => w.includes('ANCHOR_SPLIT')), item.name).toBe(true);
+      const findings = manuscriptHealthFindings([{ title: '技术方案', markdown: item.md }]);
+      expect(findings.map((f) => f.code), item.name).toContain('TABLE_MALFORMED');
+      expect(findings.map((f) => f.code), item.name).not.toContain('TABLE_CAPTION_MISSING');
+    }
+  });
+
+  it('first anchor between caption and table keeps the caption in preview/export and no false health errors', async () => {
+    const md = [
+      '表：设备清单',
+      '<!-- block:tbl-c -->',
+      '| 设备 | 数量 |',
+      '| --- | --- |',
+      '| 交换机 | 2 |',
+    ].join('\n');
+    const container = renderWysiwyg({ value: md });
+    expect(container.querySelectorAll('.bw-block-view table')).toHaveLength(1);
+    expect(container.querySelector('.bw-table-caption')?.textContent ?? '').toContain('表：设备清单');
+    expect(container.querySelectorAll('.bw-block-view tbody tr')).toHaveLength(1);
+    cleanup();
+
+    const blocks = parseManuscript([{ title: '技术方案', markdown: md }]);
+    const table = blocks.find((b) => b.kind === 'table');
+    expect(table?.kind).toBe('table');
+    if (table?.kind === 'table') expect(table.caption).toBe('设备清单');
+    const r = await compileDocx([{ title: '技术方案', markdown: md }], [], '测试投标文件');
+    expect(r.ok, r.error ?? r.code).toBe(true);
+    const xml = zipText(r.docx!, 'word/document.xml');
+    expect(tableWith(xml, '交换机')).toContain('<w:tbl>');
+    const codes = manuscriptHealthFindings([{ title: '技术方案', markdown: md }]).map((f) => f.code);
+    expect(codes).not.toContain('TABLE_CAPTION_MISSING');
+    expect(codes).not.toContain('TABLE_MALFORMED');
+    expect(codes).not.toContain('NO_SOURCE');
   });
 });

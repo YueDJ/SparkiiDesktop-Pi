@@ -84,15 +84,19 @@ function PendingFigure({ src, alt }: { src: string; alt: string }) {
 
 /**
  * Anchor parsing stores text before the first block anchor in `lead` (it is
- * not part of any anchor block's content). Preview renders it as its own
- * leading block so older files whose first anchor is not on line 1 never lose
- * their opening paragraphs/tables.
+ * not part of any anchor block's content). Merge it back into the first block
+ * BEFORE table-fragment merging and rendering so:
+ *  - the first block keeps its id (chapter heads still render first and
+ *    `stripRepeatedChapterHeading` sees the leading title);
+ *  - a table/caption split by the first anchor is parsed as one table.
  */
-function withLeadingBlock(blocks: Block[]): Block[] {
+function withLeadingContent(blocks: Block[]): Block[] {
   if (blocks.length === 0) return blocks;
   const lead = blocks[0]?.lead;
   if (!lead || !lead.trim()) return blocks;
-  return [{ id: `lead:${blocks[0].id}`, content: lead }, ...blocks];
+  const first = { ...blocks[0], content: `${lead}${blocks[0].content}` };
+  delete first.lead;
+  return [first, ...blocks.slice(1)];
 }
 
 /**
@@ -377,14 +381,14 @@ export default function WysiwygEditor({
   const blocks: Block[] = useMemo(() => {
     const parsed = parseBlocks(value);
     if (!parsed.length) return [{ id: 'blk-1', content: value }];
-    return withLeadingBlock(mergeSplitTableBlocks(parsed));
+    return mergeSplitTableBlocks(withLeadingContent(parsed));
   }, [value]);
 
   const chapterBlocks = useMemo(
     () => (chapters ?? []).map((doc) => {
       const parsed = parseBlocks(doc.markdown);
       const raw = parsed.length
-        ? withLeadingBlock(mergeSplitTableBlocks(parsed))
+        ? mergeSplitTableBlocks(withLeadingContent(parsed))
         : [{ id: 'blk-1', content: doc.markdown }] as Block[];
       return { doc, blocks: raw };
     }),
