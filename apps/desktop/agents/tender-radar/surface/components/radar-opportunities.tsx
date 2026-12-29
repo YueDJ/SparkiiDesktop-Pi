@@ -38,6 +38,13 @@ function withPrefix(prefix: string, message: string): string {
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_TOO_LONG_MESSAGE = '搜索关键词不能超过 128 字';
+
+/** Contract pre-check: raw OR trimmed q over 128 Unicode code points blocks the request locally. */
+function searchTooLong(raw: string): boolean {
+  const trimmed = raw.trim();
+  return [...raw].length > 128 || [...trimmed].length > 128;
+}
 
 export interface RadarOpportunitiesProps {
   client: TenderRadarClient;
@@ -62,6 +69,7 @@ export function RadarOpportunities({
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [debouncedQ, setDebouncedQ] = useState('');
   const [accounts, setAccounts] = useState<AccountListItem[]>([]);
+  const [knownAccounts, setKnownAccounts] = useState<Record<string, AccountListItem>>({});
   const [accountsRequested, setAccountsRequested] = useState(false);
   const [accountQuery, setAccountQuery] = useState('');
   const [debouncedAccountQuery, setDebouncedAccountQuery] = useState('');
@@ -70,6 +78,7 @@ export function RadarOpportunities({
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsLoadingMore, setAccountsLoadingMore] = useState(false);
   const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [accountsErrorMode, setAccountsErrorMode] = useState<'list' | 'more' | null>(null);
   const epochRef = useRef(0);
   const loadingMoreRef = useRef(false);
   const loadedOkRef = useRef(false);
@@ -78,6 +87,7 @@ export function RadarOpportunities({
   const accountsEpochRef = useRef(0);
   const accountsLoadingMoreRef = useRef(false);
   const lastAccountsQueryKeyRef = useRef<string | null>(null);
+  const lastAccountsLoadedQueryRef = useRef('');
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
 
@@ -94,7 +104,22 @@ export function RadarOpportunities({
   }, [accountQuery]);
 
   const appliedQ = debouncedQ.trim();
+  const qInvalid = searchTooLong(debouncedQ);
   const appliedAccountQ = debouncedAccountQuery.trim();
+  const accountQueryInvalid = searchTooLong(debouncedAccountQuery);
+
+  const rememberAccounts = useCallback((list: AccountListItem[]) => {
+    if (!list.length) return;
+    setKnownAccounts((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const account of list) {
+        const existing = next[account.id];
+        if (!existing || existing.name !== account.name) { next[account.id] = account; changed = true; }
+      }
+      return changed ? next : current;
+    });
+  }, []);
 
   const buildAccountsQuery = useCallback((cursor?: string) => ({
     limit: 20,
@@ -102,7 +127,7 @@ export function RadarOpportunities({
     ...(cursor ? { cursor } : {}),
   }), [appliedAccountQ]);
 
-  const accountsQueryKey = JSON.stringify({ q: appliedAccountQ, nonce: accountsReloadNonce });
+  const accountsQueryKey = JSON.stringify({ q: appliedAccountQ, invalid: accountQueryInvalid, nonce: accountsReloadNonce });
 
   useEffect(() => {
     if (!accountsRequested) return;
@@ -112,24 +137,35 @@ export function RadarOpportunities({
     accountsLoadingMoreRef.current = false;
     setAccountsLoadingMore(false);
     if (queryChanged) setAccountsPage({ hasMore: false });
+    if (accountQueryInvalid) {
+      setAccountsLoading(false);
+      setAccountsError(SEARCH_TOO_LONG_MESSAGE);
+      setAccountsErrorMode('list');
+      return () => { accountsEpochRef.current += 1; };
+    }
     setAccountsLoading(true);
     setAccountsError(null);
+    setAccountsErrorMode(null);
     void (async () => {
       try {
         const result = await client.listAccounts(buildAccountsQuery());
         if (epoch !== accountsEpochRef.current) return;
         setAccounts(result.items);
+        rememberAccounts(result.items);
+        lastAccountsLoadedQueryRef.current = appliedAccountQ;
         setAccountsPage(result.page.hasMore === true && result.page.cursor ? { hasMore: true, cursor: result.page.cursor } : { hasMore: false });
       } catch (reason) {
         if (epoch !== accountsEpochRef.current) return;
         const code = forbiddenCodeOf(reason);
         if (code) { onForbiddenRef.current(code); return; }
         setAccountsError(describeError(reason));
+        setAccountsErrorMode('list');
       } finally {
         if (epoch === accountsEpochRef.current) setAccountsLoading(false);
       }
     })();
-  }, [accountsRequested, accountsQueryKey, buildAccountsQuery, client]);
+    return () => { accountsEpochRef.current += 1; accountsLoadingMoreRef.current = false; };
+  }, [accountsRequested, accountsQueryKey, accountQueryInvalid, appliedAccountQ, buildAccountsQuery, client, rememberAccounts]);
 
   const loadMoreAccounts = useCallback(async () => {
     if (accountsLoadingMoreRef.current || accountsLoading || !accountsPage.hasMore || !accountsPage.cursor) return;
@@ -145,6 +181,7 @@ export function RadarOpportunities({
         const appended = result.items.filter((account) => { if (seen.has(account.id)) return false; seen.add(account.id); return true; });
         return appended.length ? [...current, ...appended] : current;
       });
+      rememberAccounts(result.items);
       const nextCursor = result.page.hasMore === true && result.page.cursor && result.page.cursor !== cursor
         ? result.page.cursor : undefined;
       setAccountsPage(nextCursor && result.items.length > 0 ? { hasMore: true, cursor: nextCursor } : { hasMore: false });
@@ -153,11 +190,12 @@ export function RadarOpportunities({
       const code = forbiddenCodeOf(reason);
       if (code) { onForbiddenRef.current(code); return; }
       setAccountsError(describeError(reason));
+      setAccountsErrorMode('more');
     } finally {
       accountsLoadingMoreRef.current = false;
       if (epoch === accountsEpochRef.current) setAccountsLoadingMore(false);
     }
-  }, [accountsLoading, accountsPage.cursor, accountsPage.hasMore, buildAccountsQuery, client]);
+  }, [accountsLoading, accountsPage.cursor, accountsPage.hasMore, buildAccountsQuery, client, rememberAccounts]);
 
   const buildQuery = useCallback((cursor?: string): OpportunityListQuery => {
     const query: OpportunityListQuery = {
@@ -172,7 +210,7 @@ export function RadarOpportunities({
     return query;
   }, [filters.scope, filters.stage, filters.accountId, filters.mine, appliedQ]);
 
-  const queryKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, mine: filters.mine, q: appliedQ });
+  const queryKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, mine: filters.mine, q: appliedQ, invalid: qInvalid });
   const nonQKey = JSON.stringify({ scope: filters.scope, stage: filters.stage, accountId: filters.accountId, mine: filters.mine });
 
   useEffect(() => {
@@ -193,6 +231,11 @@ export function RadarOpportunities({
     } else if (queryChanged) {
       // A debounced q change starts a new query: reset cursor but keep old rows until the result arrives.
       setPage({ hasMore: false });
+    }
+    if (qInvalid) {
+      setLoading(false);
+      setError({ code: 'VALIDATION_ERROR', message: SEARCH_TOO_LONG_MESSAGE });
+      return () => { epochRef.current += 1; };
     }
     setLoading(true);
     setError(null);
@@ -222,8 +265,8 @@ export function RadarOpportunities({
       }
     };
     void run();
-    return () => { /* epoch fences stale responses */ };
-  }, [queryKey, nonQKey, refreshNonce, client]);
+    return () => { epochRef.current += 1; loadingMoreRef.current = false; };
+  }, [queryKey, nonQKey, qInvalid, refreshNonce, client]);
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || loading || !page.hasMore || !page.cursor) return;
@@ -262,6 +305,37 @@ export function RadarOpportunities({
     }
   }, [client, items, loading, page.cursor, page.hasMore, queryKey]);
 
+  const retryAccounts = () => {
+    setAccountsError(null);
+    if (accountsErrorMode === 'more' && accountsPage.hasMore && accountsPage.cursor) {
+      setAccountsErrorMode(null);
+      void loadMoreAccounts();
+      return;
+    }
+    setAccountsErrorMode(null);
+    setAccountsRequested(true);
+    setAccountsReloadNonce((value) => value + 1);
+  };
+  const closeAccountsError = () => {
+    setAccountsError(null);
+    if (accountsErrorMode === 'more') { setAccountsErrorMode(null); return; }
+    setAccountsErrorMode(null);
+    const restored = lastAccountsLoadedQueryRef.current;
+    setAccountQuery(restored);
+    setDebouncedAccountQuery(restored);
+    setAccountsRequested(false);
+  };
+  const clearAccountSearch = () => {
+    setAccountsRequested(true);
+    setAccountQuery('');
+  };
+  const selectedAccountFallback: AccountListItem | null = filters.accountId && !accounts.some((account) => account.id === filters.accountId)
+    ? (knownAccounts[filters.accountId] ?? {
+      id: filters.accountId, name: filters.accountId, creditCode: null, creditCodeMissing: false,
+      aliasCount: 0, opportunityCount: 0, revision: 0, updatedAt: '',
+    })
+    : null;
+  const accountOptions = selectedAccountFallback ? [...accounts, selectedAccountFallback] : accounts;
   const clearFilters = () => setFilters({ ...DEFAULT_OPPORTUNITY_FILTERS, scope: filters.scope });
   const filtered = filters.stage !== '' || filters.accountId !== '' || filters.q.trim() !== '' || filters.mine;
   const showOfflineEmpty = Boolean(items.length === 0 && ((error && networkCode(error.code)) || (!error && loadedOk === false && loading === false && offline)));
@@ -290,16 +364,16 @@ export function RadarOpportunities({
           onChange={(event) => patch({ accountId: event.target.value })}
         >
           <option value="">全部客户</option>
-          {accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
+          {accountOptions.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
         </select>
         {accountsPage.hasMore && accountsPage.cursor ? <button type="button" className="btn small" disabled={accountsLoadingMore} onClick={() => void loadMoreAccounts()}>{accountsLoadingMore ? '加载中…' : '加载更多客户'}</button> : null}
-        <label className="search crm-account-search"><Icon name="search" size={14} /><input aria-label="搜索客户" placeholder="搜索客户名称" value={accountQuery} onFocus={() => setAccountsRequested(true)} onChange={(event) => { setAccountsRequested(true); setAccountQuery(event.target.value); }} />{accountQuery ? <button type="button" aria-label="清除客户搜索" onClick={() => { setAccountsRequested(true); setAccountQuery(''); }}><Icon name="close" size={12} /></button> : null}</label>
+        <label className="search crm-account-search"><Icon name="search" size={14} /><input aria-label="搜索客户" placeholder="搜索客户名称" value={accountQuery} onFocus={() => setAccountsRequested(true)} onChange={(event) => { setAccountsRequested(true); setAccountQuery(event.target.value); }} />{accountQuery ? <button type="button" aria-label="清除客户搜索" onClick={clearAccountSearch}><Icon name="close" size={12} /></button> : null}</label>
         <label className="search"><Icon name="search" size={14} /><input aria-label="搜索机会" placeholder="搜索机会标题" value={filters.q} onChange={(event) => patch({ q: event.target.value })} />{filters.q ? <button type="button" aria-label="清除搜索" onClick={() => patch({ q: '' })}><Icon name="close" size={12} /></button> : null}</label>
         <label className="check-label"><input type="checkbox" checked={filters.mine} onChange={(event) => patch({ mine: event.target.checked })} />仅我负责</label>
       </div>
       {accountsError ? <DecisionCard tone="error" testId="crm-accounts-filter-error" title="客户读取失败" detail={withPrefix('客户读取失败：', accountsError)} actions={<>
-        <button type="button" className="btn small" onClick={() => { setAccountsError(null); setAccountsRequested(true); setAccountsReloadNonce((value) => value + 1); }}>重试</button>
-        <button type="button" className="btn small ghost" onClick={() => { setAccountsError(null); setAccountsRequested(false); }}>关闭</button>
+        <button type="button" className="btn small" onClick={retryAccounts}>重试</button>
+        <button type="button" className="btn small ghost" onClick={closeAccountsError}>关闭</button>
       </>} /> : null}
       {error && !showForbidden ? <div role="alert">
         {showOfflineEmpty ? <DecisionCard

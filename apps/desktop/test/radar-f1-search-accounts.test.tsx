@@ -67,6 +67,32 @@ describe('F1 B-04 · search q is sent trimmed (or omitted when blank)', () => {
     expect(listAccounts.mock.calls[2]![0]).toEqual({ limit: 20 });
     expect(listAccounts.mock.calls[2]![0]).not.toHaveProperty('q');
   });
+
+  it('opportunities: blocks raw >128 even when trimmed q is <=128 with zero request', async () => {
+    const listOpportunities = vi.fn(async () => ({ items: [OPPORTUNITY], page: { hasMore: false } }));
+    render(<RadarOpportunities
+      client={noopClient({ listOpportunities, listAccounts: vi.fn(async () => ({ items: [], page: { hasMore: false } })) })}
+      onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await waitFor(() => expect(listOpportunities).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('搜索机会'), { target: { value: ` ${'字'.repeat(128)}` } });
+    await screen.findByText('搜索关键词不能超过 128 字', {}, { timeout: 1500 });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(listOpportunities).toHaveBeenCalledTimes(1);
+  });
+
+  it('accounts: blocks raw >128 even when trimmed q is <=128 with zero request', async () => {
+    const listAccounts = vi.fn(async () => ({ items: [ACCOUNT], page: { hasMore: false } }));
+    render(<RadarAccounts
+      client={noopClient({ listAccounts })}
+      selectedAccountId={null} onSelectAccount={vi.fn()} onOpenOpportunity={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await waitFor(() => expect(listAccounts).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('搜索客户'), { target: { value: ` ${'字'.repeat(128)}` } });
+    await screen.findByText(/搜索关键词不能超过 128 字/, {}, { timeout: 1500 });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(listAccounts).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('F1 C-07 · search debounce keeps the old list and fences stale responses', () => {
@@ -209,5 +235,137 @@ describe('F1 B-05 · opportunity customer filter searches and paginates beyond t
     fireEvent.click(within(card).getByRole('button', { name: '重试' }));
     await waitFor(() => expect(screen.getByRole('option', { name: '某客户有限公司' })).toBeTruthy());
     expect(listAccounts).toHaveBeenCalledTimes(2);
+  });
+
+  it('customer search blocks raw >128 even when trimmed q is <=128 with zero request', async () => {
+    const accounts: AccountListItem[] = Array.from({ length: 25 }, (_, index) => ({
+      ...ACCOUNT, id: `acc_${index + 1}`, name: `客户 ${String(index + 1).padStart(2, '0')}`,
+    }));
+    const listAccounts = vi.fn(async (query: { q?: string; limit?: number; cursor?: string } = {}) => {
+      const q = (query.q ?? '').trim();
+      const matched = accounts.filter((account) => !q || account.name.includes(q));
+      const start = query.cursor ? Number(query.cursor) : 0;
+      const limit = query.limit ?? 20;
+      const items = matched.slice(start, start + limit);
+      const next = start + limit < matched.length ? String(start + limit) : undefined;
+      return { items, page: next ? { hasMore: true, cursor: next } : { hasMore: false } };
+    });
+    render(<RadarOpportunities
+      client={noopClient({ listOpportunities: vi.fn(async () => ({ items: [OPPORTUNITY], page: { hasMore: false } })), listAccounts })}
+      onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await screen.findByText('旧机会');
+    fireEvent.focus(screen.getByLabelText('客户'));
+    await waitFor(() => expect(listAccounts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('搜索客户'), { target: { value: ` ${'字'.repeat(128)}` } });
+    await screen.findByText(/搜索关键词不能超过 128 字/, {}, { timeout: 1500 });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(listAccounts).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the selected customer option and accountId when the customer search is cleared', async () => {
+    const accounts: AccountListItem[] = Array.from({ length: 25 }, (_, index) => ({
+      ...ACCOUNT, id: `acc_${index + 1}`, name: `客户 ${String(index + 1).padStart(2, '0')}`,
+    }));
+    const listAccounts = vi.fn(async (query: { q?: string; limit?: number; cursor?: string } = {}) => {
+      const q = (query.q ?? '').trim();
+      const matched = accounts.filter((account) => !q || account.name.includes(q));
+      const start = query.cursor ? Number(query.cursor) : 0;
+      const limit = query.limit ?? 20;
+      const items = matched.slice(start, start + limit);
+      const next = start + limit < matched.length ? String(start + limit) : undefined;
+      return { items, page: next ? { hasMore: true, cursor: next } : { hasMore: false } };
+    });
+    const listOpportunities = vi.fn(async () => ({ items: [OPPORTUNITY], page: { hasMore: false } }));
+    render(<RadarOpportunities
+      client={noopClient({ listOpportunities, listAccounts })}
+      onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await screen.findByText('旧机会');
+    fireEvent.focus(screen.getByLabelText('客户'));
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('搜索客户'), { target: { value: '  客户 25  ' } });
+    await waitFor(() => expect(listAccounts.mock.calls.at(-1)?.[0]).toEqual({ limit: 20, q: '客户 25' }), { timeout: 1500 });
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 25' })).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('客户'), { target: { value: 'acc_25' } });
+    await waitFor(() => expect(listOpportunities.mock.calls.at(-1)?.[0]).toMatchObject({ accountId: 'acc_25' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '清除客户搜索' }));
+    await waitFor(() => expect(listAccounts.mock.calls.at(-1)?.[0]).toEqual({ limit: 20 }), { timeout: 1500 });
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy());
+    const select = screen.getByLabelText('客户') as HTMLSelectElement;
+    expect(select.value).toBe('acc_25');
+    expect(within(select).getByRole('option', { name: '客户 25' })).toBeTruthy();
+    const callsBeforeRefresh = listOpportunities.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(listOpportunities.mock.calls.length).toBe(callsBeforeRefresh + 1));
+    expect(listOpportunities.mock.calls.at(-1)?.[0]).toMatchObject({ accountId: 'acc_25' });
+  });
+
+  it('restores the customer search text to the last successful query when closing a search error card', async () => {
+    const accounts: AccountListItem[] = Array.from({ length: 25 }, (_, index) => ({
+      ...ACCOUNT, id: `acc_${index + 1}`, name: `客户 ${String(index + 1).padStart(2, '0')}`,
+    }));
+    let failSearch = false;
+    const listAccounts = vi.fn(async (query: { q?: string; limit?: number; cursor?: string } = {}) => {
+      if (failSearch) throw new Error('search down');
+      const q = (query.q ?? '').trim();
+      const matched = accounts.filter((account) => !q || account.name.includes(q));
+      const start = query.cursor ? Number(query.cursor) : 0;
+      const limit = query.limit ?? 20;
+      const items = matched.slice(start, start + limit);
+      const next = start + limit < matched.length ? String(start + limit) : undefined;
+      return { items, page: next ? { hasMore: true, cursor: next } : { hasMore: false } };
+    });
+    render(<RadarOpportunities
+      client={noopClient({ listOpportunities: vi.fn(async () => ({ items: [OPPORTUNITY], page: { hasMore: false } })), listAccounts })}
+      onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await screen.findByText('旧机会');
+    fireEvent.focus(screen.getByLabelText('客户'));
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy());
+    failSearch = true;
+    const input = screen.getByLabelText('搜索客户') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '客户 25' } });
+    const card = await screen.findByTestId('crm-accounts-filter-error');
+    expect(card.textContent).toContain('客户读取失败');
+    expect(input.value).toBe('客户 25');
+    fireEvent.click(within(card).getByRole('button', { name: '关闭' }));
+    expect(input.value).toBe('');
+    expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy();
+  });
+
+  it('retries only the failed load-more page without dropping already loaded customers', async () => {
+    const accounts: AccountListItem[] = Array.from({ length: 25 }, (_, index) => ({
+      ...ACCOUNT, id: `acc_${index + 1}`, name: `客户 ${String(index + 1).padStart(2, '0')}`,
+    }));
+    let failCursor = true;
+    const listAccounts = vi.fn(async (query: { q?: string; limit?: number; cursor?: string } = {}) => {
+      if (query.cursor && failCursor) { failCursor = false; throw new Error('page down'); }
+      const q = (query.q ?? '').trim();
+      const matched = accounts.filter((account) => !q || account.name.includes(q));
+      const start = query.cursor ? Number(query.cursor) : 0;
+      const limit = query.limit ?? 20;
+      const items = matched.slice(start, start + limit);
+      const next = start + limit < matched.length ? String(start + limit) : undefined;
+      return { items, page: next ? { hasMore: true, cursor: next } : { hasMore: false } };
+    });
+    render(<RadarOpportunities
+      client={noopClient({ listOpportunities: vi.fn(async () => ({ items: [OPPORTUNITY], page: { hasMore: false } })), listAccounts })}
+      onOpenOpportunity={vi.fn()} onViewAnnouncements={vi.fn()} onForbidden={vi.fn()}
+    />);
+    await screen.findByText('旧机会');
+    fireEvent.focus(screen.getByLabelText('客户'));
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '加载更多客户' }));
+    const card = await screen.findByTestId('crm-accounts-filter-error');
+    expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy();
+    const callsBeforeRetry = listAccounts.mock.calls.length;
+    fireEvent.click(within(card).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.getByRole('option', { name: '客户 25' })).toBeTruthy());
+    expect(listAccounts.mock.calls.length).toBe(callsBeforeRetry + 1);
+    expect(listAccounts.mock.calls.at(-1)?.[0]).toEqual({ limit: 20, cursor: '20' });
+    expect(screen.getByRole('option', { name: '客户 01' })).toBeTruthy();
   });
 });

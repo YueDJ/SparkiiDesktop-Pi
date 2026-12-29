@@ -51,6 +51,13 @@ function withPrefix(prefix: string, message: string): string {
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_TOO_LONG_MESSAGE = '搜索关键词不能超过 128 字';
+
+/** Contract pre-check: raw OR trimmed q over 128 Unicode code points blocks the request locally. */
+function searchTooLong(raw: string): boolean {
+  const trimmed = raw.trim();
+  return [...raw].length > 128 || [...trimmed].length > 128;
+}
 
 function newKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `ct-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -164,13 +171,14 @@ export function RadarAccounts({
     return () => clearTimeout(timer);
   }, [query]);
   const appliedQuery = debouncedQuery.trim();
+  const queryInvalid = searchTooLong(debouncedQuery);
 
   const buildListQuery = useCallback((cursor?: string): { q?: string; limit: number; cursor?: string } => ({
     limit: 20,
     ...(appliedQuery ? { q: appliedQuery } : {}),
     ...(cursor ? { cursor } : {}),
   }), [appliedQuery]);
-  const queryKey = appliedQuery;
+  const queryKey = JSON.stringify({ q: appliedQuery, invalid: queryInvalid });
 
   useEffect(() => {
     if (selectedAccountId !== null) return;
@@ -183,6 +191,11 @@ export function RadarAccounts({
     if (queryChanged) {
       // Debounced q change: reset cursor but keep visible rows until the new result arrives.
       setPage({ hasMore: false });
+    }
+    if (queryInvalid) {
+      setLoading(false);
+      setListError({ code: 'VALIDATION_ERROR', message: SEARCH_TOO_LONG_MESSAGE });
+      return () => { listEpochRef.current += 1; };
     }
     setLoading(true);
     setListError(null);
@@ -211,7 +224,8 @@ export function RadarAccounts({
         if (epoch === listEpochRef.current) setLoading(false);
       }
     })();
-  }, [selectedAccountId, queryKey, refreshNonce, client]);
+    return () => { listEpochRef.current += 1; listLoadingMoreRef.current = false; };
+  }, [selectedAccountId, queryKey, queryInvalid, refreshNonce, client]);
 
   const loadMoreAccounts = useCallback(async () => {
     if (listLoadingMoreRef.current || loading || !page.hasMore || !page.cursor) return;
