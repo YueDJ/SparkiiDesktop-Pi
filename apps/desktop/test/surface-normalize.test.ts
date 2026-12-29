@@ -88,9 +88,54 @@ describe('surface normalize', () => {
     expect(extractWorkflowResult(entries)).toEqual({ review: { riskFindings: [] } });
   });
 
+  it('reopen snapshot with failed attempt + context_edit(null) + success does not surface a permanent error entry', () => {
+    const out = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      { type: 'custom', id: 'c1', customType: 'workflow_step_start', data: { stepId: 'review' } },
+      { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+    ]);
+    expect(JSON.stringify(out)).not.toContain('Request timed out.');
+    expect(out.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+    expect(out.some((e) => e.kind === 'custom' && e.customType === 'workflow_step_start')).toBe(true);
+  });
+
   it('maps a compaction event from history into a typed lifecycle entry', () => {
     const next = normalizeSessionEntries([{ type: 'compaction', summary: '已压缩', tokensBefore: 1000 }]);
     expect(next.at(-1)).toMatchObject({ kind: 'event', event: 'compaction' });
+  });
+
+  it('does not drop failed/empty assistant messages; keeps errorMessage for visible error bar', () => {
+    const failedHistory = normalizeSessionEntries([
+      { type: 'message', id: 'm1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+    ]);
+    expect(failedHistory[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '', errorMessage: 'Request timed out.' });
+    const emptyHistory = normalizeSessionEntries([
+      { type: 'message', id: 'm2', message: { role: 'assistant', content: [], stopReason: 'stop' } },
+    ]);
+    expect((emptyHistory[0] as any).errorMessage).toContain('空响应');
+    // 流式开始/更新不误报空响应；message_end 失败/空响应才保留错误
+    let entries = applySurfaceEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    expect(entries.some((e: any) => e.errorMessage)).toBe(false);
+    entries = applySurfaceEvent(entries, { type: 'message_update', message: { role: 'assistant', content: [{ type: 'text', text: '正文' }] } });
+    expect(entries[0]).toMatchObject({ kind: 'message', text: '正文' });
+    const failedLive = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } });
+    expect(failedLive[0]).toMatchObject({ kind: 'message', role: 'assistant', errorMessage: '400 Bad Request' });
+    const emptyLive = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+    expect((emptyLive[0] as any).errorMessage).toContain('空响应');
+    // 自动重试：失败尝试被 auto_retry_start 清理，重试成功不留错误条
+    let retry = applySurfaceEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
+    retry = applySurfaceEvent(retry, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } });
+    expect(retry.some((e: any) => e.errorMessage === 'Request timed out.')).toBe(true);
+    retry = applySurfaceEvent(retry, { type: 'auto_retry_start', attempt: 1 });
+    expect(retry.some((e: any) => e.kind === 'message' && e.role === 'assistant' && e.errorMessage)).toBe(false);
+    retry = applySurfaceEvent(retry, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } });
+    expect(retry.some((e: any) => e.errorMessage)).toBe(false);
+    expect(retry.some((e: any) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+    // 用户主动停止（aborted）不当错误条目
+    const aborted = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+    expect(aborted.some((e: any) => e.errorMessage)).toBe(false);
   });
 
   it('maps a live runtime_error event into a typed lifecycle entry', () => {

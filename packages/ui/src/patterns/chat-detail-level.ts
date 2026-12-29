@@ -60,6 +60,7 @@ export async function saveChatDetailLevel(
 /** 只列已知事件；查不到的（Pi 新加的、我们还没认的）落到 `?? 'debug'`，留在列表但不刷标准视图。 */
 const EVENT_MIN_LEVEL: Record<string, ChatDetailLevel | undefined> = {
   runtime_error: 'minimal',
+  prompt_error: 'minimal',
   compaction_start: 'standard',
   compaction_end: 'standard',
   compaction: 'standard',

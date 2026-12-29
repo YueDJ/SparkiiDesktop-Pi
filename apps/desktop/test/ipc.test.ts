@@ -35,6 +35,7 @@ import type { Runtime } from '../electron/main/runtime.js';
 import { downloadDocumentParseModule } from '../electron/main/document-parse-modules.js';
 import { AgentDataSessionRegistry } from '../electron/main/agent-data-service.js';
 import { createWindowsPathProbe } from '../electron/main/security/windows-platform.js';
+import { ErrorStore } from '../electron/main/error-store.js';
 
 vi.mock('@sparkii/agent-host', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sparkii/agent-host')>();
@@ -5501,8 +5502,10 @@ describe('ipc provider handlers', () => {
     expect((out as { error?: string }).error).toContain('已加密');
     expect(logger.log).toHaveBeenCalledWith(expect.objectContaining({
       msg: 'document parse preview failed',
-      ctx: expect.objectContaining({ sessionId: 's-parse', fileName: 'encrypted.pdf', code: 'CONNECTOR_IO' }),
+      ctx: expect.objectContaining({ sessionId: 's-parse', fileKey: expect.stringMatching(/^[0-9a-f]{12}$/), code: 'CONNECTOR_IO' }),
     }));
+    const parseLogCtx = JSON.stringify((logger.log as ReturnType<typeof vi.fn>).mock.calls);
+    expect(parseLogCtx).not.toContain('encrypted.pdf');
     expect(rt.errors.append).toHaveBeenCalledWith(expect.objectContaining({
       source: '文档解析',
       message: expect.stringContaining('encrypted.pdf'),
@@ -12763,5 +12766,136 @@ describe('platform llm A-state IPC guards', () => {
     expect(controller.view().state).toBe('A');
     expect(controller.view().localMode).toBe(false);
     controller.close();
+  });
+});
+
+
+describe('PR #247 review BLOCK fixes (Main integration)', () => {
+  it('runtime_error / prompt_error intake records authoritative ErrorStore row, problemCode, traceId and forwards error-updated', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-runtime-error-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const errors = new ErrorStore(join(dataDir, 'errors.db'));
+    const windowSent: any[] = [];
+    const client = new FakeHandle(async (command: any) => {
+      if (command.type === 'get_state') {
+        return { success: true, data: { sessionId: 's-err', sessionFile: null, isStreaming: false } };
+      }
+      return { success: true };
+    });
+    try {
+      const rt = await makeRuntime({
+        dataDir, piAgentDir, client, errors: errors as any,
+        chatSession: { profileId: 'general', model: null },
+        getWindow: () => ({
+          on: () => {},
+          isDestroyed: () => false,
+          webContents: { send: (...args: unknown[]) => { windowSent.push(args); } },
+        }) as any,
+      });
+      const handlers = await registeredHandlers();
+      await handlers.get('sparkii:updateWorkflowState')!(null, 's-err', { action: 'noop' });
+      windowSent.length = 0;
+      client.emit({ type: 'runtime_error', command: 'prompt', message: '400 Bad Request: invalid tool schema' });
+      await waitUntil(() => windowSent.some((c) => c[0] === 'sparkii:event:chat-event' && c[1]?.type === 'runtime_error' && typeof c[1]?.errorId === 'string'));
+      const forwarded = windowSent.find((c) => c[0] === 'sparkii:event:chat-event' && c[1]?.type === 'runtime_error')[1] as Record<string, any>;
+      expect(forwarded.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+      expect(forwarded.errorId).toMatch(/\S/);
+      expect(forwarded.traceId).toMatch(/\S/);
+      expect(forwarded.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(forwarded.error?.id).toBe(forwarded.errorId);
+      const page = errors.listPage();
+      expect(page.totalGroups).toBe(1);
+      expect(page.items[0]!.id).toBe(forwarded.errorId);
+      expect(page.items[0]!.problemCode).toBe(forwarded.problemCode);
+      expect(windowSent.some((c) => c[0] === 'sparkii:event:error-updated' && c[1]?.fingerprint === forwarded.fingerprint)).toBe(true);
+
+      client.emit({ type: 'prompt_error', command: 'prompt', promptId: 'p-1', terminal: true, message: 'No model selected' });
+      await waitUntil(() => windowSent.some((c) => c[0] === 'sparkii:event:chat-event' && c[1]?.type === 'prompt_error' && typeof c[1]?.errorId === 'string'));
+      const pe = windowSent.find((c) => c[0] === 'sparkii:event:chat-event' && c[1]?.type === 'prompt_error')[1] as Record<string, any>;
+      expect(pe.promptId).toBe('p-1');
+      expect(pe.terminal).toBe(true);
+      expect(pe.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+      expect(errors.listPage().totalGroups).toBe(2);
+      expect(rt).toBeTruthy();
+    } finally {
+      errors.close();
+    }
+  });
+
+  it('decideApprovalsBatch skips requireApproval (individual-only) and high-risk, decides ordinary deny, audits counts, keeps pending intact', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-batch-individual-'));
+    dirs.push(dataDir);
+    const audits: Array<Record<string, any>> = [];
+    const audit: any = {
+      append: vi.fn(async (event: any) => { audits.push(event); return event; }),
+      query: vi.fn(async () => []),
+      redactValue: vi.fn((value: unknown) => ({ value, redacted: false })),
+      containsValue: vi.fn(() => false),
+      redactText: vi.fn((value: string) => value),
+    };
+    const rbac = new Rbac([{ name: 'admin', pages: [], tools: [], canApprove: ['write', 'high-risk'] }]);
+    const policy = { requireApproval: ['fs.write'], timeoutMs: 60_000, highRiskDoubleConfirm: true };
+    const gate = new ApprovalGate({ audit, policy, rbac });
+    gate.configureProfile('general', { policy, rbac });
+    const reqProp = await gate.submit({
+      requestId: 'r-req', toolName: 'write', targetSystem: 'platform:fs.write', summary: 'Profile 强制逐条',
+      payload: { path: 'C:/outside/a.txt' }, risk: 'write', executionMode: 'caller',
+      capability: 'fs.write', resourceKind: 'path', memoryEligible: null,
+      ruleId: 'profile.require-approval', individualOnly: true,
+    } as any, { profileId: 'general', sessionId: 's1', actor: 'tester' });
+    const highProp = await gate.submit({
+      requestId: 'r-high', toolName: 'bash', targetSystem: 'platform:process.exec', summary: '高危删除',
+      payload: {}, risk: 'high-risk', executionMode: 'caller',
+    }, { profileId: 'general', sessionId: 's1', actor: 'tester' });
+    const ordinary = await gate.submit({
+      requestId: 'r-ordinary', toolName: 'write', targetSystem: 'platform:fs.write', summary: '普通外部写',
+      payload: { path: 'C:/outside/b.txt' }, risk: 'write', executionMode: 'caller',
+      capability: 'fs.write', resourceKind: 'path', memoryEligible: null,
+      ruleId: 'platform.external-write',
+    }, { profileId: 'general', sessionId: 's1', actor: 'tester' });
+
+    const rt = await makeRuntime({ dataDir, piAgentDir: join(dataDir, 'pi-agent'), client: new FakeHandle(), gate, audit });
+    expect(rt.gate.get(reqProp.id)?.ruleId).toBe('profile.require-approval');
+    expect(rt.gate.get(reqProp.id)?.individualOnly).toBe(true);
+    const handlers = await registeredHandlers();
+    const result = await handlers.get('sparkii:decideApprovalsBatch')!(null, [reqProp.id, highProp.id, ordinary.id], false) as any;
+    expect(result).toMatchObject({ ok: true, decided: 1, skippedHighRisk: 1, skippedRequiresIndividual: 1 });
+    const byId = new Map(result.results.map((item: any) => [item.id, item]));
+    expect(byId.get(reqProp.id)).toMatchObject({ status: 'skipped', error: 'REQUIRES_INDIVIDUAL_CONFIRM' });
+    expect(byId.get(highProp.id)).toMatchObject({ status: 'skipped', error: 'HIGH_RISK_REQUIRES_INDIVIDUAL_CONFIRM' });
+    expect(byId.get(ordinary.id)).toMatchObject({ status: 'denied' });
+    expect(rt.gate.get(reqProp.id)?.status).toBe('pending');
+    expect(rt.gate.get(highProp.id)?.status).toBe('pending');
+    expect(rt.gate.get(ordinary.id)?.status).toBe('denied');
+    const batchAudit = audits.find((e) => e.action === 'approval.batch-denied');
+    expect(batchAudit?.payloadSummary).toContain('"skippedRequiresIndividual":1');
+    expect(batchAudit?.payloadSummary).toContain('"skippedHighRisk":1');
+  });
+
+  it('appendError IPC whitelist ignores renderer-forged fingerprint/read/messageTemplate', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'ipc-append-whitelist-'));
+    dirs.push(dataDir);
+    const piAgentDir = join(dataDir, 'pi-agent');
+    await mkdir(piAgentDir, { recursive: true });
+    const errors = new ErrorStore(join(dataDir, 'errors.db'));
+    try {
+      const rt = await makeRuntime({ dataDir, piAgentDir, client: new FakeHandle(), errors: errors as any });
+      const handlers = await registeredHandlers();
+      const forged = await handlers.get('sparkii:appendError')!(null, {
+        id: 'renderer-id', message: '渲染层错误 机密标书 解析失败', source: '标书写作智能体', createdAt: Date.now(),
+        fingerprint: 'f'.repeat(64), read: true, messageTemplate: 'FORGED_TEMPLATE',
+      }) as any;
+      expect(forged.fingerprint).not.toBe('f'.repeat(64));
+      expect(forged.read).toBe(false);
+      expect(forged.messageTemplate).not.toBe('FORGED_TEMPLATE');
+      expect(forged.messageTemplate).toContain('<FILE>');
+      expect(JSON.stringify(errors.listReadOnly())).not.toContain('机密标书');
+      expect(JSON.stringify(errors.listReadOnly())).not.toContain('f'.repeat(64));
+      expect(rt).toBeTruthy();
+    } finally {
+      errors.close();
+    }
   });
 });

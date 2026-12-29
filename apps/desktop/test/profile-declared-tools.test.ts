@@ -43,7 +43,6 @@ describe('P0b-A9 declared tools', () => {
     expect(src).toContain('declaredToolsOf:');
     expect(src).toMatch(/memory_remember['"],\s*['"]memory_search['"],\s*['"]memory_forget/);
     expect(src).toMatch(/declaredToolsOf:|declaredToolsOf\(/);
-    expect(src).toContain('errorStore: { append:');
-    expect(src).toContain('errorStore: { append: (event) => rt.errors.append');
+    expect(src).toContain('errorStore: rt.errors');
   });
 });

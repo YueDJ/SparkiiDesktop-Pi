@@ -72,6 +72,64 @@ describe('trailing [DONE] defense in timeline normalization', () => {
   });
 });
 
+describe('recovered failed attempts do not leave permanent error bars after reopen/replay', () => {
+  it('normalizeSessionEntries consumes context_edit(null) and removes the failed attempt from history', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } },
+    ]);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+    const history = normalizeHistoricalSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'context_length_exceeded' } },
+      { type: 'context_edit', id: 'ce1', targetId: 'f1', replacement: null },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '压缩后成功' }], stopReason: 'stop' } },
+    ]);
+    expect(history.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+  });
+
+  it('later success in the same turn clears recovered failures even without context_edit', () => {
+    const entries = normalizeSessionEntries([
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '继续' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      { type: 'message', id: 's1', message: { role: 'assistant', content: [{ type: 'text', text: '成功回复' }], stopReason: 'stop' } },
+      // 下一轮用户消息后仍失败：这是真正未恢复的终态错误，应该保留。
+      { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '再来一次' }] } },
+      { type: 'message', id: 'f2', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } },
+    ]);
+    const assistantErrors = entries.filter((e) => e.kind === 'message' && e.role === 'assistant' && e.errorMessage);
+    expect(assistantErrors).toHaveLength(1);
+    expect(assistantErrors[0]).toMatchObject({ errorMessage: '400 Bad Request' });
+  });
+
+  it('live context-overflow recovery clears the failed attempt before and after success', () => {
+    let entries = applyChatEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'context_length_exceeded' } });
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(true);
+    entries = applyChatEvent(entries, { type: 'agent_end', willRetry: false });
+    entries = applyChatEvent(entries, { type: 'compaction_start', reason: 'overflow' });
+    entries = applyChatEvent(entries, { type: 'entry_appended', entry: { type: 'context_edit', id: 'ce1', targetId: 'm2', replacement: null } });
+    entries = applyChatEvent(entries, { type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: true, result: { tokensBefore: 1000, estimatedTokensAfter: 200 } });
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    entries = applyChatEvent(entries, { type: 'message_update', message: { role: 'assistant', content: [{ type: 'text', text: '压缩后成功' }], stopReason: 'stop' } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '压缩后成功' }], stopReason: 'stop' } });
+    entries = applyChatEvent(entries, { type: 'agent_end', willRetry: false });
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '压缩后成功')).toBe(true);
+  });
+
+  it('direct success message_end without a streaming slot clears the current-turn failure', () => {
+    let entries = applyChatEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '直接成功正文' }], stopReason: 'stop' } });
+    expect(entries.some((e) => e.kind === 'message' && e.errorMessage)).toBe(false);
+    expect(entries.some((e) => e.kind === 'message' && e.role === 'assistant' && e.text === '直接成功正文')).toBe(true);
+  });
+});
+
 describe('normalizeHistoricalSessionEntries', () => {
   it('adds Pi start, end, and settled lifecycle cards around persisted entries', () => {
     const entries = normalizeHistoricalSessionEntries([

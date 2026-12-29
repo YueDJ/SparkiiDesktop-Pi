@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
 import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
@@ -24,7 +23,7 @@ import { knowledgeConnector } from "@sparkii/connectors";
 import { createUtilityHostHandle, createForkHostHandle } from "../pi-runtime/transports.js";
 import { registerConnectorHandlers } from "./connector-registry.js";
 import { ChatSessionStore } from "./chat-session-store.js";
-import { ErrorStore } from "./error-store.js";
+import { ErrorStore, recordError } from "./error-store.js";
 import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
@@ -385,6 +384,7 @@ export async function assemble(opts: {
       : radarAttachments.clearTenderAttachments(accountKey, tenderId, principal, reason);
   });
   const radarSnapshots = new TenderRadarViewSnapshots();
+  // eslint-disable-next-line prefer-const -- 先声明供同步配置闭包捕获，稍后装配控制器实例
   let platformLlmRef: PlatformLlmController | undefined;
   let modelConfigTail: Promise<void> = Promise.resolve();
   const syncPiModelConfig = (): Promise<void> => {
@@ -428,7 +428,7 @@ export async function assemble(opts: {
       }).catch(() => undefined);
     },
     registerError: (rec) => {
-      void errors.append({ id: randomUUID(), message: rec.message, source: rec.source, createdAt: Date.now() });
+      recordError(errors, { message: rec.message, source: rec.source, createdAt: Date.now() });
     },
     disableLegacyServices: async () => { await runtimeRef.current?.externalServices?.supersedeLegacy(); },
     clearLegacyRuntimeRefs: () => { /* keyStore/knowledge caches are unreachable behind the source gate */ },
@@ -595,7 +595,7 @@ export async function assemble(opts: {
     containsValue: (value: unknown) => runtimeRef.current?.audit.containsValue(value) ?? audit.containsValue(value),
     recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
       try {
-        errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() });
+        recordError(errors, { message: JSON.stringify(info), source: 'memory-preview', component: 'memory', errorCode: 'MEMORY_PREVIEW_DROPPED', createdAt: Date.now() });
       } catch { /* best effort */ }
     },
   };

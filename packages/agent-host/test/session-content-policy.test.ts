@@ -137,24 +137,117 @@ describe('write/edit reference redaction', () => {
     }
   });
 
-  it('item332: legacy/unrecognized plain-text write/edit toolResults are still replaced by the marker', () => {
+  it('B-item371: legacy/unrecognized plain-text write/edit toolResults are safely omitted without serialize-error errors', () => {
     for (const [toolName, text] of [
       ['write', 'LEGACY_WRITE_BODY_SECRET'],
       ['edit', 'Successfully replaced 1 block(s) in C:/ws/a.txt.\nRAW_EDIT_BODY_SECRET'],
     ] as const) {
       const out = redactSessionEntryForPersistence(toolResult(toolName, text), NOW);
       expect(out.changed, text).toBe(true);
-      expect(out.error, text).toMatchObject({ code: 'serialize-error' });
+      expect(out.errors, text).toBeUndefined();
+      expect(out.action, text).toBe('omitted');
       expect(JSON.stringify(out.value), text).not.toContain('SECRET');
-      expect(resultTextOf(out.value)).toContain('"redacted":"serialize-error"');
-      // 已经是标记后再次处理：幂等且不再报错
+      expect(JSON.stringify(out.value), text).not.toContain('serialize-error');
+      // 已经是中性省略标记后再次处理：幂等且不再报错
       const again = redactSessionEntryForPersistence(out.value, NOW);
       expect(again.changed).toBe(false);
       expect(again.errors).toBeUndefined();
     }
   });
 
-  it('B4 fail-safe covers non-array toolResult content, marker-substring malformed JSON and non-text parts', () => {
+  it('B-item371: isError write/edit results keep bounded readable summaries with zero error-center errors', () => {
+    for (const [toolName, text] of [
+      ['edit', 'Could not find the exact text in C:/ws/secret-name.txt. The old text must match exactly.'],
+      ['edit', 'Found 2 occurrences in C:/ws/a.txt; specify more context.'],
+      ['write', 'Error: EACCES: permission denied, open C:/Users/alice/confidential/a.txt'],
+      ['write', 'Operation aborted'],
+      ['write', '写入未执行:denied:用户拒绝'],
+      ['edit', '编辑未执行:failed:越界'],
+    ] as const) {
+      const entry = { ...toolResult(toolName, text), message: { ...(toolResult(toolName, text) as any).message, isError: true } };
+      const out = redactSessionEntryForPersistence(entry, NOW);
+      expect(out.errors, text).toBeUndefined();
+      expect(out.error, text).toBeUndefined();
+      expect(JSON.stringify(out.value), text).not.toContain('serialize-error');
+      const result = resultTextOf(out.value);
+      expect(result.length, text).toBeLessThanOrEqual(1100);
+      expect(result, text).not.toContain('\u0000');
+      // 保留可读失败语义（或明确省略占位），绝不出现「内容序列化失败」误导。
+      expect(result, text).not.toContain('内容序列化失败');
+      if (out.changed) expect(result.length, text).toBeGreaterThan(0);
+    }
+  });
+
+  it('B-item371 details: scrubs write/edit toolResult details.diff/patch while keeping ack + safe metadata, idempotent', () => {
+    const ack = 'Successfully replaced 1 block(s) in C:/ws/a.txt.';
+    const entry = {
+      ...toolResult('edit', ack),
+      message: {
+        ...(toolResult('edit', ack) as any).message,
+        details: {
+          diff: '+SECRET_NEW_LINE\n-SECRET_OLD_LINE',
+          patch: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-SECRET_OLD_LINE\n+SECRET_NEW_LINE',
+          firstChangedLine: 12,
+        },
+      },
+    };
+    const out = redactSessionEntryForPersistence(entry as any, NOW);
+    expect(out.errors).toBeUndefined();
+    expect(out.changed).toBe(true);
+    expect(out.action).toBe('omitted');
+    expect(resultTextOf(out.value)).toBe(ack);
+    expect(JSON.stringify(out.value)).not.toContain('SECRET_');
+    const details = (out.value as any).message.details;
+    expect(details.firstChangedLine).toBe(12);
+    expect(details.redacted).toBe('omitted');
+    expect(details.diff).toBeUndefined();
+    expect(details.patch).toBeUndefined();
+    const again = redactSessionEntryForPersistence(out.value, NOW);
+    expect(again.changed).toBe(false);
+    expect(again.errors).toBeUndefined();
+  });
+
+  it('B-item371 details: legacy marker content still scrubs nested details and non-object details fail closed', () => {
+    const marker = JSON.stringify({ redacted: 'serialize-error', note: '内容序列化失败，已省略原始正文' });
+    const legacy = {
+      ...toolResult('edit', marker),
+      message: { ...(toolResult('edit', marker) as any).message, details: { patch: 'RAW_DIFF_SECRET', nested: { body: 'NESTED_SECRET' } } },
+    };
+    const out = redactSessionEntryForPersistence(legacy as any, NOW);
+    expect(out.errors).toBeUndefined();
+    expect(JSON.stringify(out.value)).not.toContain('RAW_DIFF_SECRET');
+    expect(JSON.stringify(out.value)).not.toContain('NESTED_SECRET');
+    expect(JSON.stringify(out.value)).not.toContain('serialize-error');
+    expect(redactSessionEntryForPersistence(out.value, NOW).changed).toBe(false);
+
+    const stringDetails = {
+      ...toolResult('write', 'Successfully wrote to C:/ws/a.txt'),
+      message: { ...(toolResult('write', 'Successfully wrote to C:/ws/a.txt') as any).message, details: 'RAW_DETAILS_SECRET' },
+    };
+    const stringOut = redactSessionEntryForPersistence(stringDetails as any, NOW);
+    expect(JSON.stringify(stringOut.value)).not.toContain('RAW_DETAILS_SECRET');
+    expect(stringOut.action).toBe('omitted');
+  });
+
+  it('B-item371 details: provider history normalization strips nested diff/patch too', () => {
+    const message = {
+      role: 'toolResult', toolCallId: 'c1', toolName: 'edit',
+      content: [{ type: 'text', text: 'Successfully replaced 1 block(s) in C:/ws/a.txt.' }],
+      details: { diff: '+SECRET', patch: 'PATCH_SECRET', firstChangedLine: 3 },
+    };
+    const out = normalizeHistoryMessagesForProvider([
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'edit', arguments: { path: 'a.txt', edits: [{ oldText: 'a', newText: 'b' }] } }] },
+      message,
+    ]);
+    const text = JSON.stringify(out);
+    expect(text).not.toContain('SECRET');
+    expect(text).toContain('firstChangedLine');
+    const normalizedResult = (out as any[]).find((m) => m.role === 'toolResult');
+    expect(normalizedResult.content[0].text).toContain('Successfully replaced 1 block');
+    expect(JSON.stringify(normalizeHistoryMessagesForProvider(out))).toBe(text);
+  });
+
+  it('B-item371: fail-safe covers non-array toolResult content, malformed marker and non-text parts with diagnostics only', () => {
     for (const toolName of ['write', 'edit']) {
       const stringResult = redactSessionEntryForPersistence({
         type: 'message', id: 'r-string', timestamp: new Date(FRESH).toISOString(),
@@ -162,13 +255,15 @@ describe('write/edit reference redaction', () => {
       }, NOW);
       expect(stringResult.changed).toBe(true);
       expect(JSON.stringify(stringResult.value)).not.toContain('RAW_CONTENT_SECRET');
-      expect(stringResult.errors?.length).toBeGreaterThanOrEqual(1);
+      expect(stringResult.errors).toBeUndefined();
+      expect(stringResult.diagnostic?.code).toBe('write-result-content-not-array');
       expect(redactSessionEntryForPersistence(stringResult.value, NOW).changed).toBe(false);
     }
     const markerSubstring = redactSessionEntryForPersistence(toolResult('write', '{"redacted":"serialize-error" RAW_BODY_SECRET_BROKEN'), NOW);
     expect(markerSubstring.changed).toBe(true);
     expect(JSON.stringify(markerSubstring.value)).not.toContain('RAW_BODY_SECRET_BROKEN');
-    expect(markerSubstring.error).toMatchObject({ code: 'serialize-error' });
+    expect(markerSubstring.errors).toBeUndefined();
+    expect(JSON.stringify(markerSubstring.value)).not.toContain('serialize-error');
     expect(redactSessionEntryForPersistence(markerSubstring.value, NOW).changed).toBe(false);
 
     const oddParts = redactSessionEntryForPersistence({
@@ -179,20 +274,21 @@ describe('write/edit reference redaction', () => {
       },
     } as any, NOW);
     expect(oddParts.changed).toBe(true);
-    expect(oddParts.errors?.length).toBeGreaterThanOrEqual(2);
+    expect(oddParts.errors).toBeUndefined();
     expect(JSON.stringify(oddParts.value)).not.toContain('RAW_');
     expect(redactSessionEntryForPersistence(oddParts.value, NOW).changed).toBe(false);
   });
 
-  it('fail-safe marks malformed write/edit arguments as serialize-error and never keeps raw body', () => {
+  it('B-item371: malformed write/edit arguments fail closed to omitted placeholders without serialize-error', () => {
     const writeBad = redactSessionEntryForPersistence(assistantToolCall('write', {
       path: 'C:/ws/a.txt', content: { secret: 'RAW_WRITE_OBJECT' } as unknown as string,
     }), NOW);
     expect(writeBad.changed).toBe(true);
-    expect(writeBad.error).toMatchObject({ code: 'serialize-error' });
-    expect(writeBad.errors).toHaveLength(1);
+    expect(writeBad.error).toBeUndefined();
+    expect(writeBad.errors).toBeUndefined();
     expect(JSON.stringify(writeBad.value)).not.toContain('RAW_WRITE_OBJECT');
-    expect(argsOf(writeBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'serialize-error', note: '内容序列化失败，已省略原始正文' });
+    expect(argsOf(writeBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'omitted' });
+    expect(JSON.stringify(writeBad.value)).not.toContain('serialize-error');
     expect(redactSessionEntryForPersistence(writeBad.value, NOW).changed).toBe(false);
 
     const editBad = redactSessionEntryForPersistence(assistantToolCall('edit', {
@@ -200,17 +296,17 @@ describe('write/edit reference redaction', () => {
       edits: [{ oldText: 'VALID_OLD_SECRET', newText: 'x' }, { oldText: 123, newText: 'y' }],
     }), NOW);
     expect(editBad.changed).toBe(true);
-    expect(editBad.error).toMatchObject({ code: 'serialize-error' });
+    expect(editBad.error).toBeUndefined();
     expect(JSON.stringify(editBad.value)).not.toContain('VALID_OLD_SECRET');
-    expect(argsOf(editBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'serialize-error' });
+    expect(argsOf(editBad.value)).toMatchObject({ path: 'C:/ws/a.txt', redacted: 'omitted' });
     expect(redactSessionEntryForPersistence(editBad.value, NOW).changed).toBe(false);
 
     const stringArgs = assistantToolCall('write', 'RAW_STRING_ARGS' as unknown as Record<string, unknown>);
     const stringOut = redactSessionEntryForPersistence(stringArgs, NOW);
     expect(stringOut.changed).toBe(true);
-    expect(stringOut.error).toMatchObject({ code: 'serialize-error' });
+    expect(stringOut.error).toBeUndefined();
     expect(JSON.stringify(stringOut.value)).not.toContain('RAW_STRING_ARGS');
-    expect(argsOf(stringOut.value)).toMatchObject({ redacted: 'serialize-error' });
+    expect(argsOf(stringOut.value)).toMatchObject({ redacted: 'omitted' });
   });
 });
 
@@ -331,16 +427,16 @@ describe('legacy approval removal and fail-safe behavior', () => {
 
   it('leaves unknown entries and unrelated messages untouched', () => {
     const unknown = { type: 'future_entry', payload: { content: 'keep-me' } };
-    expect(redactSessionEntryForPersistence(unknown, NOW)).toEqual({ value: unknown, changed: false });
+    expect(redactSessionEntryForPersistence(unknown, NOW)).toMatchObject({ value: unknown, changed: false, action: 'unchanged' });
     const user = { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } };
-    expect(redactSessionEntryForPersistence(user, NOW)).toEqual({ value: user, changed: false });
+    expect(redactSessionEntryForPersistence(user, NOW)).toMatchObject({ value: user, changed: false, action: 'unchanged' });
   });
 });
 
 describe('context projection normalization', () => {
-  it('fills note for redacted write/edit and synthetic command for TTL bash without changing other keys', () => {
+  it('rebuilds schema-valid placeholders for redacted write/edit, keeps TTL bash, pairs toolResults, and is idempotent', () => {
     const writeArgs = { path: 'a.txt', sha256: 'a'.repeat(64), bytes: 1, lineCount: 1, redacted: true };
-    const editArgs = { path: 'b.txt', sha256After: 'b'.repeat(64), redacted: true };
+    const editArgs = { path: 'b.txt', sha256After: 'b'.repeat(64), redacted: true, edits: [{ range: { startLine: 1, endLine: 1 }, oldTextSha256: 'b'.repeat(64), newTextSha256: 'c'.repeat(64) }] };
     const bashArgs = { commandSha256: 'c'.repeat(64), commandLength: 3, redacted: 'ttl-expired' };
     const messages = [
       { role: 'assistant', content: [
@@ -348,17 +444,28 @@ describe('context projection normalization', () => {
         { type: 'toolCall', id: '2', name: 'edit', arguments: editArgs },
         { type: 'toolCall', id: '3', name: 'bash', arguments: bashArgs },
       ] },
-      { role: 'toolResult', toolName: 'read', content: [{ type: 'text', text: 'head\n[truncated: totalBytes=99, sha256=' + 'd'.repeat(64) + ']' }] },
+      { role: 'toolResult', toolCallId: '3', toolName: 'bash', content: [{ type: 'text', text: '{\"redacted\":\"ttl-expired\",\"sha256\":\"e\",\"bytes\":5,\"note\":\"输出已过 TTL\"}' }] },
     ];
     const normalized = normalizeHistoryMessagesForProvider(messages) as any[];
-    expect(normalized[0].content[0].arguments.note).toBe(WRITE_REFERENCE_NOTE);
-    expect(normalized[0].content[1].arguments.note).toBe(WRITE_REFERENCE_NOTE);
-    expect(normalized[0].content[2].arguments.command).toBe(BASH_TTL_COMMAND_PLACEHOLDER);
-    expect(normalized[0].content[2].arguments.commandSha256).toBe('c'.repeat(64));
-    expect(normalized[1].content[0].text).toContain('[truncated: totalBytes=99');
-    // 不修改原数组对象
+    const calls = normalized[0].content as any[];
+    expect(calls[0].arguments.path).toBe('a.txt');
+    expect(typeof calls[0].arguments.content).toBe('string');
+    expect(calls[0].arguments.content).toContain('历史写入正文已省略');
+    expect(calls[1].arguments.path).toBe('b.txt');
+    expect(Array.isArray(calls[1].arguments.edits)).toBe(true);
+    expect(typeof calls[1].arguments.edits[0].oldText).toBe('string');
+    expect(typeof calls[1].arguments.edits[0].newText).toBe('string');
+    expect(calls[2].arguments.command).toBe(BASH_TTL_COMMAND_PLACEHOLDER);
+    expect(calls[2].arguments.commandSha256).toBe('c'.repeat(64));
+    const toolResults = normalized.filter((m: any) => m.role === 'toolResult');
+    expect(toolResults.map((m: any) => m.toolCallId).sort()).toEqual(['1', '2', '3']);
+    expect(toolResults.find((m: any) => m.toolCallId === '3').content[0].text).toContain('ttl-expired');
+    expect(JSON.stringify(normalized)).not.toContain('serialize-error');
+    // 不修改原数组对象；输出幂等
     expect((messages[0] as any).content[0].arguments.note).toBeUndefined();
     expect((messages[0] as any).content[2].arguments.command).toBeUndefined();
+    const again = normalizeHistoryMessagesForProvider(normalized);
+    expect(JSON.stringify(again)).toBe(JSON.stringify(normalized));
   });
 
   it('B5 replaces a non-placeholder TTL bash command with the synthetic placeholder even when note exists', () => {

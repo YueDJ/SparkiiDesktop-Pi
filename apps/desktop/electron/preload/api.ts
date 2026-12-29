@@ -142,6 +142,12 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     listPendingApprovals: () => invoke('listPendingApprovals') as Promise<unknown[]>,
     decideApproval: (id, approved, note, approvalScope) =>
       invoke('decideApproval', id, approved, note, approvalScope),
+    decideApprovalsBatch: (ids, approved, note) =>
+      invoke('decideApprovalsBatch', ids, approved, note) as ReturnType<NonNullable<SparkiiApi['decideApprovalsBatch']>>,
+    listSessionApprovals: () => invoke('listSessionApprovals') as ReturnType<NonNullable<SparkiiApi['listSessionApprovals']>>,
+    revokeSessionApproval: (input) => invoke('revokeSessionApproval', input) as ReturnType<NonNullable<SparkiiApi['revokeSessionApproval']>>,
+    revokeAllSessionApprovals: (sessionId) => invoke('revokeAllSessionApprovals', sessionId) as ReturnType<NonNullable<SparkiiApi['revokeAllSessionApprovals']>>,
+    auditApprovalUiAction: (action) => invoke('auditApprovalUiAction', action) as ReturnType<NonNullable<SparkiiApi['auditApprovalUiAction']>>,
     listTrustedDirs: () => invoke('listTrustedDirs') as ReturnType<SparkiiApi['listTrustedDirs']>,
     addTrustedDir: (path) => invoke('addTrustedDir', path) as ReturnType<SparkiiApi['addTrustedDir']>,
     removeTrustedDir: (path) => invoke('removeTrustedDir', path) as ReturnType<SparkiiApi['removeTrustedDir']>,
@@ -188,6 +194,8 @@ export function buildApi(ipc: IpcLike): SparkiiApi {
     contractSaveDecision: (req) => invoke('contractSaveDecision', req) as ReturnType<SparkiiApi['contractSaveDecision']>,
     contractExport: (req) => invoke('contractExport', req) as ReturnType<SparkiiApi['contractExport']>,
     listErrors: () => invoke('listErrors') as Promise<ErrorRecord[]>,
+    listErrorsPage: (opts) => invoke('listErrorsPage', opts) as Promise<import('./api-types.js').ErrorPage>,
+    listErrorPage: (opts) => invoke('listErrorsPage', opts) as Promise<import('./api-types.js').ErrorPage>,
     appendError: (rec) => invoke('appendError', rec) as Promise<ErrorRecord>,
     clearError: (id) => invoke('clearError', id) as Promise<{ ok: boolean }>,
     clearErrors: () => invoke('clearErrors') as Promise<{ ok: boolean }>,

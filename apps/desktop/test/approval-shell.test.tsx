@@ -93,16 +93,16 @@ describe('App approval shell', () => {
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
   });
 
-  it('keeps only the high-risk modal when the approvals entry is clicked (no ApprovalCenter page)', async () => {
+  it('opens the real approvals center page when the approvals entry is clicked', async () => {
     const { channels } = makeApi();
     render(<App />);
     await screen.findByTestId('home-greeting');
     act(() => { channels['approval'](highProposal()); });
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
-    // Shell 顶部「审批」入口改为打开抽屉；不再有 ApprovalCenter 页面。
     fireEvent.click(screen.getByRole('button', { name: /^审批/ }));
-    await waitFor(() => expect(screen.queryByRole('heading', { name: '审批中心' })).toBeNull());
-    expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: '审批中心' })).toBeTruthy();
+    expect(screen.getByTestId('approval-center-highrisk').textContent).toContain('1 条高风险');
+    // 高风险仍在单独模态里逐条确认。
     expect(screen.getByRole('dialog', { name: '永久删除 reports/' })).toBeTruthy();
   });
 

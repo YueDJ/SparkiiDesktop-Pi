@@ -7,6 +7,11 @@ export const HIGH_RISK_WARNING_COPY =
 
 export type ApprovalViewModel = {
   title: string;
+  ruleId: string | null;
+  reason: string | null;
+  impact: string | null;
+  noiseHint: string | null;
+  individualOnly: boolean;
   subtitle: string | null;
   highRiskCategory: string | null;
   preview: {
@@ -46,25 +51,54 @@ function previewKind(preview: unknown): ApprovalPreviewKind | 'none' {
   return rec.kind === 'diff' || rec.kind === 'text' ? rec.kind : 'none';
 }
 
+export function isIndividualOnlyApproval(proposal: unknown): boolean {
+  const rec = recordOf(proposal);
+  return rec.risk === 'high-risk'
+    || rec.ruleId === 'profile.require-approval'
+    || rec.individualOnly === true;
+}
+
 export function present(proposal: unknown): ApprovalViewModel {
   const rec = recordOf(proposal);
   const highRisk = rec.risk === 'high-risk';
+  const requireApprovalRule = !highRisk && isIndividualOnlyApproval(rec);
+  const individualOnly = highRisk || requireApprovalRule;
   const capability = typeof rec.capability === 'string' ? rec.capability : '';
   const resourceKind = typeof rec.resourceKind === 'string' ? rec.resourceKind : '';
   const memoryEligible = rec.memoryEligible === 'session-shell' || rec.memoryEligible === 'session-tool'
     ? rec.memoryEligible : null;
   const kind = previewKind(rec.preview);
   const lines = kind === 'none' ? [] : previewLines(rec.preview);
-  const externalPathWrite = !highRisk && capability === 'fs.write' && resourceKind === 'path';
-  const session = !highRisk && memoryEligible === 'session-shell'
+  const externalPathWrite = !individualOnly && capability === 'fs.write' && resourceKind === 'path';
+  const session = !individualOnly && memoryEligible === 'session-shell'
     ? '本会话允许普通 Shell'
-    : !highRisk && memoryEligible === 'session-tool'
+    : !individualOnly && memoryEligible === 'session-tool'
       ? '本会话允许此工具'
       : null;
   const trustDir = externalPathWrite && memoryEligible === null ? '信任此目录' : null;
+  const ruleId = typeof rec.ruleId === 'string' && rec.ruleId.trim() ? rec.ruleId.trim() : null;
+  const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : null;
+  const impactParts = [capability, resourceKind].filter((part) => typeof part === 'string' && part.trim().length > 0);
+  const impact = impactParts.length ? impactParts.join(' · ') : null;
+  const noiseHint = highRisk
+    ? '高危操作永远逐次确认（不可关闭/不可批量/不受静音影响）'
+    : requireApprovalRule
+      ? '该 Profile 要求每次确认（不可关闭/不可批量/不可暂停绕过，仅可逐条允许一次或拒绝）'
+      : session
+        ? `如何以后不再弹：点「${session}」（仅本次会话有效，重启失效）`
+        : trustDir
+          ? '如何以后不再弹：点「信任此目录」（高危目录不可信任；设置→权限与审批可撤销）'
+          : '如何以后不再弹：在「设置 → 运行 → 权限与审批」管理信任目录与会话级授权';
   return {
     title: (typeof rec.summary === 'string' ? rec.summary : '').trim() || '需要你确认',
-    subtitle: highRisk ? HIGH_RISK_WARNING_COPY : null,
+    ruleId,
+    reason,
+    impact,
+    noiseHint,
+    individualOnly,
+    subtitle: highRisk
+      ? HIGH_RISK_WARNING_COPY
+      : requireApprovalRule ? '该 Profile 要求每次确认（不可关闭/不可批量/不受静音影响）' : null,
     highRiskCategory: typeof rec.highRiskCategory === 'string' ? rec.highRiskCategory : null,
     preview: {
       kind,
@@ -81,7 +115,7 @@ export function present(proposal: unknown): ApprovalViewModel {
     actions: {
       reject: '拒绝',
       allow: '允许',
-      allowOnce: highRisk ? '允许' : session ? '允许一次' : trustDir ? '仅本次' : '允许',
+      allowOnce: highRisk ? '允许' : session ? '允许一次' : trustDir || requireApprovalRule ? '仅本次' : '允许',
       confirmAllow: '再次确认允许',
       session,
       trustDir,

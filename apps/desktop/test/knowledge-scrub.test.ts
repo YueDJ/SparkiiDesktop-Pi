@@ -377,7 +377,7 @@ describe('knowledge session scrub', () => {
     expect(second).toEqual({ ok: true, changed: false });
   });
 
-  it('P2-A4/B13: malformed write/edit arguments persist only serialize-error marker and report policy errors', async () => {
+  it('B-item371: malformed write/edit arguments fail closed to omitted placeholders with zero error-center policy errors', async () => {
     dir = await mkdtemp(join(tmpdir(), 'scrub-serialize-error-'));
     const file = join(dir, 'bad.jsonl');
     const now = 1_800_000_000_000;
@@ -394,11 +394,9 @@ describe('knowledge session scrub', () => {
     expect(cleaned).not.toContain('BAD_WRITE_RAW');
     expect(cleaned).not.toContain('not-an-array');
     expect(cleaned).not.toContain('RAW_RESULT_BODY');
-    expect(cleaned).toContain('"redacted":"serialize-error"');
-    expect(policyErrors).toEqual([
-      expect.objectContaining({ code: 'serialize-error' }),
-      expect.objectContaining({ code: 'serialize-error' }),
-    ]);
+    expect(cleaned).not.toContain('serialize-error');
+    expect(cleaned).toContain('"redacted":"omitted"');
+    expect(policyErrors).toEqual([]);
     expect(await scrubKnowledgeSessionFile(file, { now })).toEqual({ ok: true, changed: false });
   });
 
@@ -433,20 +431,18 @@ describe('knowledge session scrub', () => {
     expect(first.scanned).toBe(3);
     expect(first.scrubbed).toBe(3);
     expect(first.failed).toEqual([]);
-    // 一轮只允许一条汇总告警（文件 3 / entry 6 / failed 0），不再逐 entry 刷 6 条。
-    expect(logs.filter((entry) => entry.msg === 'session content serialization failed')).toHaveLength(1);
+    // 正常省略/脱敏不再算 serialization error：零错误中心记录，仅一条聚合 info 诊断日志。
+    expect(errors).toEqual([]);
     expect(logs).toHaveLength(1);
-    expect(logs[0]!.ctx).toMatchObject({ files: 3, entries: 6, failed: 0 });
-    // errors.db 一轮至多一条聚合记录。
-    expect(errors).toHaveLength(1);
-    expect(errors[0]!.source).toBe('session-content-policy');
-    expect(errors[0]!.message).toContain('6 条 entry');
+    expect(logs[0]).toMatchObject({ level: 'info', msg: 'session content redaction applied' });
+    expect(logs[0]!.ctx).toMatchObject({ files: 3, entries: 6 });
     for (const file of files) {
       const text = await readFile(file, 'utf8');
       expect(text).not.toContain('LEGACY_PLAINTEXT_BODY');
+      expect(text).not.toContain('serialize-error');
       for (const line of text.trim().split('\n')) {
         const entry = JSON.parse(line) as { message: { content: Array<{ text: string }> } };
-        expect(entry.message.content[0]!.text).toBe('{"redacted":"serialize-error","note":"内容序列化失败，已省略原始正文"}');
+        expect(entry.message.content[0]!.text).toContain('"redacted":"omitted"');
       }
     }
     // 已是标记的文件再跑一轮：零告警、零新增 error、文件内容与 mtime 均不变。
@@ -496,7 +492,7 @@ describe('knowledge session scrub', () => {
     expect(await readFile(file, 'utf8')).toBe(raw);
   });
 
-  it('KnowledgeScrubber.sweep records serialize-error policy errors in error-store with source session-content-policy', async () => {
+  it('B-item371: KnowledgeScrubber.sweep treats malformed write args as omission diagnostics (no error-center storm)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'scrub-policy-errorstore-'));
     const sessions = join(dir, 'sessions');
     await mkdir(sessions, { recursive: true });
@@ -510,8 +506,11 @@ describe('knowledge session scrub', () => {
     const scrubber = new KnowledgeScrubber({ dirs: [sessions], now: () => now, registerError });
     const result = await scrubber.sweep();
     expect(result).toMatchObject({ scanned: 1, scrubbed: 1, failed: [] });
-    expect(registerError).toHaveBeenCalledWith(expect.objectContaining({ source: 'session-content-policy' }));
-    expect(await readFile(file, 'utf8')).not.toContain('42');
+    expect(registerError).not.toHaveBeenCalled();
+    const cleaned = await readFile(file, 'utf8');
+    expect(cleaned).not.toContain('42');
+    expect(cleaned).not.toContain('serialize-error');
+    expect(cleaned).toContain('"redacted":"omitted"');
   });
 
   it('P2-A3: keeps content within 30 days unchanged while TTLing older entries', async () => {

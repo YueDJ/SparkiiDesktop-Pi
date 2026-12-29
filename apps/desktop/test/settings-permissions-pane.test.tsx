@@ -37,4 +37,20 @@ describe('SettingsPermissionsPane', () => {
     render(<SettingsPermissionsPane api={api([])} />);
     expect(await screen.findByText('还没有信任目录')).toBeTruthy();
   });
+
+  it('lists revocable session-level grants (restart clears) and shows hard-boundary note', async () => {
+    const listSessionApprovals = vi.fn(async () => [
+      { sessionId: 's1', kind: 'shell' as const, sessionTitle: '投标项目' },
+      { sessionId: 's1', kind: 'tool' as const, toolName: 'tender.status', resourceKey: 't1' },
+    ]);
+    const revokeSessionApproval = vi.fn(async () => ({ ok: true, revoked: true }));
+    render(<SettingsPermissionsPane api={{ ...api([]), listSessionApprovals, revokeSessionApproval } as any} />);
+    expect(await screen.findByText(/本会话允许普通 Shell/)).toBeTruthy();
+    expect(screen.getByText(/本会话允许此工具 · tender.status/)).toBeTruthy();
+    expect(screen.getByTestId('approval-hard-boundary-note').textContent).toContain('不可关闭');
+    const rows = screen.getAllByTestId('session-approval-row');
+    fireEvent.click(rows[0]!.querySelector('button')!);
+    await waitFor(() => expect(revokeSessionApproval).toHaveBeenCalledWith({ sessionId: 's1', kind: 'shell' }));
+    expect(screen.queryAllByTestId('session-approval-row')).toHaveLength(1);
+  });
 });

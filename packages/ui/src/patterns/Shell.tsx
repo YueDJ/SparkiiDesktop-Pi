@@ -186,7 +186,7 @@ function isRunningStatus(status: string | undefined): boolean {
 
 export function Shell(props: ShellProps) {
   const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', platform, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
-  const { unreadCount, toast, dismissToast } = useErrors();
+  const { unreadCount, totalGroups, toast, dismissToast } = useErrors();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [renaming, setRenaming] = useState<{ agentId: string; sessionId: string } | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -459,18 +459,26 @@ export function Shell(props: ShellProps) {
           <span className="ui-topbar-title">{title}</span>
         </div>
         <div className="ui-topbar-right">
-          <Button variant="ghost" size="sm" onClick={() => onNavigate('approvals')}><ShieldIcon /> 审批 {pendingApprovals > 0 && <Badge>{pendingApprovals}</Badge>}</Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ui-approval-trigger"
+            aria-label={`审批${pendingApprovals > 0 ? ` · ${pendingApprovals} 条待审批` : ''}`}
+            onClick={() => onNavigate('approvals')}
+          >
+            <ShieldIcon /> 审批 {pendingApprovals > 0 && <Badge>{pendingApprovals > 99 ? '99+' : pendingApprovals}</Badge>}
+          </Button>
           <Button
             variant="ghost"
             size="sm"
             className="ui-error-trigger"
-            aria-label={`通知${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
-            title={`通知${unreadCount > 0 ? ` · ${unreadCount} 条未读` : ''}`}
+            aria-label={unreadCount > 0 ? `通知 · 未读问题组 ${unreadCount}（共 ${totalGroups} 组）` : '通知'}
+            title={unreadCount > 0 ? `通知 · 未读问题组 ${unreadCount}（共 ${totalGroups} 组）` : '通知'}
             onClick={() => openDrawer('errors')}
           >
             <span className="ui-error-trigger-icon">
               <BellIcon />
-              {unreadCount > 0 && <span className="ui-error-trigger-badge">{unreadCount}</span>}
+              {unreadCount > 0 && <span className="ui-error-trigger-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
             </span>
           </Button>
           <IconButton label="账号" onClick={() => openDrawer('account')}><UserIcon /></IconButton>

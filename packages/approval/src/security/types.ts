@@ -147,6 +147,8 @@ export interface PolicyOutcome {
   reason: string;
   risk?: SecurityRisk;
   memoryEligible?: 'session-shell' | 'session-tool' | null;
+  /** 必须逐条确认：不可批量、不可暂停/静音绕过（高危 / profile.require-approval）。 */
+  individualOnly?: boolean;
 }
 
 export interface WorkspacePathInfo {

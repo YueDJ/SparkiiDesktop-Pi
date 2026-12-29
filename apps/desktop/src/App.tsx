@@ -7,6 +7,8 @@ import { SettingsView, type SettingsPaneRequest } from './shell/SettingsView.js'
 import { PlatformDisconnectDialog, PlatformLlmRecoveryToast, PlatformLlmStatusStrip } from './shell/PlatformLlmFeedback.js';
 import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
+import { ApprovalCenter } from './trust/ApprovalCenter.js';
+import { isIndividualOnlyApproval } from './trust/present.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
 import { HomeView } from './platform/HomeView.js';
@@ -144,10 +146,21 @@ export function mapUpdateSummary(state: unknown): UpdateStatusSummary | null {
 function makeErrorStore(api: SparkiiApi): ErrorStoreAdapter {
   return {
     load: () => api.listErrors(),
+    loadPage: async (opts?: { limit?: number; cursor?: number | string; offset?: number }) => {
+      if (typeof api.listErrorsPage === 'function') return api.listErrorsPage(opts);
+      const items = await api.listErrors();
+      return {
+        items,
+        totalGroups: items.length,
+        unreadGroups: items.filter((item) => !item.read).length,
+        hasMore: false,
+      };
+    },
     append: (rec) => api.appendError(rec),
     clearOne: (id) => api.clearError(id).then(() => {}),
     clearAll: () => api.clearErrors().then(() => {}),
     markAllRead: () => api.markAllErrorsRead().then(() => {}),
+    subscribe: (handler) => typeof api.on === 'function' ? api.on('error-updated', (record) => handler(record as never)) : () => {},
   };
 }
 
@@ -328,12 +341,13 @@ function AppShell() {
   // surface 抛错时写进错误中心：白屏的现场证据必须能在「通知」里回看，而不是只在 console。
   const reportSurfaceError = useCallback((message: string, agentId: string) => {
     const name = agents.find((agent) => agent.id === agentId)?.name ?? agentId;
-    reportError(message, { source: name });
+    reportError(message, { source: name, component: 'ui', errorCode: 'AGENT_ERROR' });
   }, [agents, reportError]);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [drawerDismissed, setDrawerDismissed] = useState(false);
+  const [approvalPopupPaused, setApprovalPopupPaused] = useState(false);
   const { proposals, claimed, onDecided } = useApprovalInbox();
   const [runtimePool, setRuntimePool] = useState<RuntimePoolSummary>({
     active: 0,
@@ -389,7 +403,11 @@ function AppShell() {
   const surfaceTypeOf = (agentId: string) => agents.find((agent) => agent.id === agentId)?.surfaceType;
 
   const unclaimedRoutine = useMemo(
-    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !claimed.has(p.id)),
+    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !isIndividualOnlyApproval(p) && !claimed.has(p.id)),
+    [proposals, claimed],
+  );
+  const unclaimedIndividual = useMemo(
+    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && isIndividualOnlyApproval(p) && !claimed.has(p.id)),
     [proposals, claimed],
   );
   const pendingList = useMemo(() => [...proposals.values()], [proposals]);
@@ -408,11 +426,6 @@ function AppShell() {
     refreshSessions(result.agentId);
   }), [api, agents, reportError]);
 
-  const prevUnclaimedRef = useRef(unclaimedRoutine.length);
-  useEffect(() => {
-    if (unclaimedRoutine.length > prevUnclaimedRef.current) setDrawerDismissed(false);
-    prevUnclaimedRef.current = unclaimedRoutine.length;
-  }, [unclaimedRoutine.length]);
 
   useEffect(() => api.on('chat-event', (p: any) => {
     if (p?.sessionId) {
@@ -816,7 +829,9 @@ function AppShell() {
 
   const navigate = (s: ScreenId) => {
     if (s === 'approvals') {
-      setDrawerDismissed(false);
+      // 顶部「审批」入口真正打开审批中心页面（不再只重置 dismissed 的空操作）。
+      setDrawerDismissed(true);
+      commitCurrent(openPage('approvals'));
       return;
     }
     const isAgent = agents.some((a) => a.id === s);
@@ -929,6 +944,17 @@ function AppShell() {
     };
   };
 
+  const highlightApprovalUiAction = (action: 'pause-auto-popup' | 'resume-auto-popup' | 'dismiss-drawer') => {
+    const audit = (api as { auditApprovalUiAction?: (a: string) => Promise<unknown> }).auditApprovalUiAction;
+    if (typeof audit === 'function') void audit.call(api, action).catch(() => undefined);
+  };
+  const toggleApprovalPopupPaused = (paused: boolean) => {
+    setApprovalPopupPaused(paused);
+    if (paused) setDrawerDismissed(true);
+    else setDrawerDismissed(false);
+    highlightApprovalUiAction(paused ? 'pause-auto-popup' : 'resume-auto-popup');
+  };
+
   const surfaces: Partial<Record<ScreenId, ReactNode>> = {
     home: (
       <HomeView
@@ -941,7 +967,15 @@ function AppShell() {
         onNavigate={navigate}
         onOpenSession={onOpenSession}
         onFocusSessionSearch={() => setRailSearchSignal((n) => n + 1)}
-        onOpenApprovals={() => setDrawerDismissed(false)}
+        onOpenApprovals={() => navigate('approvals')}
+      />
+    ),
+    approvals: (
+      <ApprovalCenter
+        currentSessionId={isSession(current) ? current.sessionId ?? '' : ''}
+        paused={approvalPopupPaused}
+        onPauseToggle={toggleApprovalPopupPaused}
+        onOpenPermissions={() => openSettings('permissions')}
       />
     ),
     settings: (
@@ -1071,9 +1105,14 @@ function AppShell() {
         onClose={() => setUpdateDialogOpen(false)}
       />
       <ApprovalDrawer
-        open={unclaimedRoutine.length > 0 && !drawerDismissed}
+        open={(unclaimedRoutine.length > 0 && !drawerDismissed && !approvalPopupPaused) || unclaimedIndividual.length > 0}
         currentSessionId={isSession(current) ? current.sessionId ?? '' : ''}
-        onClose={() => setDrawerDismissed(true)}
+        onClose={() => {
+          setDrawerDismissed(true);
+          highlightApprovalUiAction('dismiss-drawer');
+        }}
+        paused={approvalPopupPaused}
+        onPauseToggle={toggleApprovalPopupPaused}
       />
       <HighRiskApprovalDialog />
       <PlatformLlmStatusStrip

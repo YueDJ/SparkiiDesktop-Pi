@@ -21,6 +21,8 @@ export interface SendNoticeOptions {
 export interface SendNotice {
   /** 一句话：为什么没发出 + 下一步做什么。 */
   reason: string;
+  /** 主进程回传的问题编号（可复制定位）。 */
+  problemCode?: string;
   /** 一键打开设置时落在哪个 pane；没有去处时不带动作。 */
   pane?: SendNoticePane;
   actionLabel?: string;

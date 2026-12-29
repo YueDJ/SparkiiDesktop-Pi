@@ -17,6 +17,7 @@ interface InboxValue {
     note?: string,
     scope?: 'once' | 'session' | 'trust-dir',
   ): Promise<ApprovalDecisionResult>;
+  decideMany(ids: string[], approved: boolean, note?: string): Promise<{ ok: boolean; decided: number; skipped: number }>;
   onDecided(cb: () => void): () => void;
 }
 
@@ -120,14 +121,59 @@ export function ApprovalInboxProvider({ api, children }: { api: SparkiiApi; chil
     }
   }, [api]);
 
+  const decideMany = useCallback(async (ids: string[], approved: boolean, note?: string) => {
+    const batch = (api as unknown as {
+      decideApprovalsBatch?: (ids: string[], approved: boolean, note?: string) => Promise<{
+        ok: true; results: Array<{ id: string; status: string }>; decided: number; skippedHighRisk: number; skippedRequiresIndividual?: number;
+      }>;
+    }).decideApprovalsBatch;
+    if (typeof batch === 'function') {
+      try {
+        const res = await batch.call(api, ids, approved, note);
+        // 仅移除真正已决（approved/denied）的提案；skipped（高风险/requireApproval/已失效）保留在本地等待逐条处理。
+        const removed = new Set(
+          (res?.results ?? [])
+            .filter((item) => item.status === 'approved' || item.status === 'denied')
+            .map((item) => item.id),
+        );
+        for (const id of ids) {
+          if (!res?.results) removed.add(id); // 兼容旧 mock 未返回 results
+        }
+        setProposals((prev) => {
+          const next = new Map(prev);
+          let changed = false;
+          for (const id of removed) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+        for (const cb of decidedCbs.current) cb();
+        return {
+          ok: true,
+          decided: res?.decided ?? removed.size,
+          skipped: (res?.skippedHighRisk ?? 0) + (res?.skippedRequiresIndividual ?? 0),
+        };
+      } catch (e) {
+        return { ok: false, decided: 0, skipped: 0 };
+      }
+    }
+    let decided = 0;
+    for (const id of ids) {
+      const res = await decide(id, approved, note);
+      if (res.ok) decided += 1;
+    }
+    return { ok: true, decided, skipped: ids.length - decided };
+  }, [api, decide]);
+
   const value = useMemo<InboxValue>(() => ({
     proposals,
     claimed,
     claim,
     release,
     decide,
+    decideMany,
     onDecided,
-  }), [proposals, claimed, claim, release, decide, onDecided]);
+  }), [proposals, claimed, claim, release, decide, decideMany, onDecided]);
 
   return <InboxContext.Provider value={value}>{children}</InboxContext.Provider>;
 }
@@ -136,6 +182,11 @@ export function useApprovalInbox(): InboxValue {
   const value = useContext(InboxContext);
   if (!value) throw new Error('useApprovalInbox must be used within ApprovalInboxProvider');
   return value;
+}
+
+/** 设置页等可选嵌入点：不在审批 Provider 内时返回 null，不破坏独立渲染/测试。 */
+export function useOptionalApprovalInbox(): InboxValue | null {
+  return useContext(InboxContext);
 }
 
 export function useSessionApprovals(sessionId: string | null) {

@@ -42,6 +42,7 @@ import type {
   KnowledgeSettingsPartial,
   PlatformStatusView,
   ProviderProbeOverrideInput,
+  SessionApprovalView,
   SparkiiApi,
   TrustedDirView,
 } from '../../electron/preload/api-types.js';
@@ -140,6 +141,9 @@ export interface SettingsApi {
   listTrustedDirs?: () => Promise<TrustedDirView[]>;
   addTrustedDir?: (path: string) => Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
   removeTrustedDir?: (path: string) => Promise<{ ok: boolean }>;
+  listSessionApprovals?: () => Promise<SessionApprovalView[]>;
+  revokeSessionApproval?: (input: { sessionId: string; kind: 'shell' | 'tool'; toolName?: string; resourceKey?: string }) => Promise<{ ok: boolean; revoked?: boolean }>;
+  revokeAllSessionApprovals?: (sessionId: string) => Promise<{ ok: boolean; revoked?: number }>;
   chooseWorkspace?: (opts?: { defaultPath?: string }) => Promise<{ path?: string }>;
   on?: SparkiiApi['on'];
 }

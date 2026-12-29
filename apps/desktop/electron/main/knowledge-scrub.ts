@@ -17,7 +17,7 @@ import {
   scrubKnowledgeEntry,
   scrubKnowledgeSessionText,
 } from '@sparkii/agent-host';
-import type { SessionContentPolicyError } from '@sparkii/agent-host';
+import type { SessionContentPolicyDiagnostic, SessionContentPolicyError } from '@sparkii/agent-host';
 
 export { scrubKnowledgeEntry, scrubKnowledgeSessionText };
 
@@ -47,6 +47,7 @@ export interface ScrubFileOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: number;
   onPolicyError?: (error: SessionContentPolicyError) => void;
+  onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void;
 }
 
 /** 文件在我们读取后发生变化：外层重读并基于最新内容重做，绝不覆盖新追加的行。 */
@@ -175,6 +176,7 @@ export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOption
           raw,
           options.now ?? Date.now(),
           options.onPolicyError,
+          options.onDiagnostic,
         );
         if (!changed) return { ok: true, changed: false };
         try {
@@ -207,15 +209,27 @@ export async function scrubSessionFileBestEffort(
     now?: number;
     scrubFile?: (path: string) => Promise<ScrubResult>;
     log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
-    registerError?: (rec: { message: string; source: string }) => void;
+    registerError?: (rec: { message: string; source: string; component?: string; errorCode?: string }) => void;
   } = {},
 ): Promise<void> {
   const policyErrors: SessionContentPolicyError[] = [];
+  const policyDiagnostics: SessionContentPolicyDiagnostic[] = [];
   const reportPolicyError = (error: SessionContentPolicyError): void => { policyErrors.push(error); };
+  const reportDiagnostic = (diagnostic: SessionContentPolicyDiagnostic): void => { policyDiagnostics.push(diagnostic); };
   const reportPolicySummary = (): void => {
+    if (policyDiagnostics.length > 0) {
+      const codes: Record<string, number> = {};
+      for (const diagnostic of policyDiagnostics) codes[diagnostic.code] = (codes[diagnostic.code] ?? 0) + 1;
+      options.log?.('info', 'session content redaction applied', {
+        path: '<PATH>',
+        files: 1,
+        entries: policyDiagnostics.length,
+        codes,
+      });
+    }
     if (policyErrors.length === 0) return;
     options.log?.('warn', 'session content serialization failed', {
-      path,
+      path: '<PATH>',
       files: 1,
       entries: policyErrors.length,
       code: 'serialize-error',
@@ -227,6 +241,7 @@ export async function scrubSessionFileBestEffort(
       ?? ((target: string) => scrubKnowledgeSessionFile(target, {
         ...(options.now !== undefined ? { now: options.now } : {}),
         onPolicyError: reportPolicyError,
+        onDiagnostic: reportDiagnostic,
       })))(path);
     reportPolicySummary();
     if (result.ok) {
@@ -239,7 +254,7 @@ export async function scrubSessionFileBestEffort(
       return;
     }
     const error = result.error ?? 'unknown';
-    options.log?.('warn', 'session content scrub failed before read', { path, error });
+    options.log?.('warn', 'session content scrub failed before read', { path: '<PATH>', error });
     options.registerError?.({
       message: policyErrors.length > 0
         ? `会话内容清扫失败：${error}（另有 ${policyErrors.length} 条 entry 序列化失败）`
@@ -249,7 +264,7 @@ export async function scrubSessionFileBestEffort(
   } catch (error) {
     reportPolicySummary();
     const message = error instanceof Error ? error.message : String(error);
-    options.log?.('warn', 'session content scrub failed before read', { path, error: message });
+    options.log?.('warn', 'session content scrub failed before read', { path: '<PATH>', error: message });
     options.registerError?.({
       message: policyErrors.length > 0
         ? `会话内容清扫失败：${message}（另有 ${policyErrors.length} 条 entry 序列化失败）`
@@ -277,7 +292,7 @@ export interface KnowledgeScrubberOptions {
   dirs: string[];
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 清扫失败必须可见：写 error-store（30 天保留）+ 设置 → 诊断。 */
-  registerError?: (rec: { message: string; source: string }) => void;
+  registerError?: (rec: { message: string; source: string; component?: string; errorCode?: string }) => void;
   /** 测试注入点；生产用模块内的原子重写。 */
   scrubFile?: (path: string) => Promise<ScrubResult>;
   now?: () => number;
@@ -296,6 +311,8 @@ export class KnowledgeScrubber {
     const result: SweepResult = { scanned: files.length, scrubbed: 0, failed: [] };
     const policyErrors: SessionContentPolicyError[] = [];
     const policyErrorFiles = new Set<string>();
+    const policyDiagnostics: SessionContentPolicyDiagnostic[] = [];
+    const policyDiagnosticFiles = new Set<string>();
     const scrubFile = this.options.scrubFile
       ?? ((path: string) => scrubKnowledgeSessionFile(path, {
         ...(this.options.now ? { now: this.options.now() } : {}),
@@ -303,15 +320,28 @@ export class KnowledgeScrubber {
           policyErrors.push(error);
           policyErrorFiles.add(path);
         },
+        onDiagnostic: (diagnostic) => {
+          policyDiagnostics.push(diagnostic);
+          policyDiagnosticFiles.add(path);
+        },
       }));
     for (const file of files) {
       const one = await scrubFile(file);
       if (!one.ok) {
         result.failed.push({ path: file, error: one.error ?? 'unknown' });
-        this.options.log?.('warn', 'knowledge session scrub failed', { path: file, error: one.error });
+        this.options.log?.('warn', 'knowledge session scrub failed', { path: '<PATH>', error: one.error });
       } else if (one.changed) {
         result.scrubbed += 1;
       }
+    }
+    if (policyDiagnostics.length > 0) {
+      const codes: Record<string, number> = {};
+      for (const diagnostic of policyDiagnostics) codes[diagnostic.code] = (codes[diagnostic.code] ?? 0) + 1;
+      this.options.log?.('info', 'session content redaction applied', {
+        files: policyDiagnosticFiles.size,
+        entries: policyDiagnostics.length,
+        codes,
+      });
     }
     const entries = policyErrors.length;
     const filesWithPolicyErrors = policyErrorFiles.size;
@@ -330,7 +360,7 @@ export class KnowledgeScrubber {
       }
       if (result.failed.length > 0) {
         const first = result.failed[0]!;
-        parts.push(`会话知识正文清扫失败：${result.failed.length} 个文件（首个 ${first.path}: ${first.error}）`);
+        parts.push(`会话知识正文清扫失败：${result.failed.length} 个文件（首个 <PATH>: ${first.error}）`);
       }
       this.options.registerError?.({
         message: parts.join('；'),

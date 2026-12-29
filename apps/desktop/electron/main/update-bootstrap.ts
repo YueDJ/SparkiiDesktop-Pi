@@ -12,6 +12,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { recordError, type ErrorStore } from './error-store.js';
 import { logUpdateEvent } from './update/audit.js';
 import { ACTIVE_WORK_DEFER_MS, jitterDelay } from './update/scheduler.js';
 import type { UpdateService, UpdateShutdownController } from './update/service.js';
@@ -101,12 +102,20 @@ export function createUpdateAuditSink(
         // 于是同一条现场当天会被反复重新提交到审计库：限流（§7.9 的防刷库手段）在这种复合故障下被整个旁路。
         // 审计行此刻已经落库，是既成事实；镜像只是一个只读展示副本，它的失败不许回头改留痕语义。
         try {
-          errors.append({
+          const input = {
             id: `update-verify-failed-${createdAt}`,
             message,
             source: 'update',
+            component: 'update',
+            errorCode: 'UPDATE_VERIFY_FAILED',
             createdAt,
-          });
+          };
+          if (errors && typeof (errors as Partial<ErrorStore>).upsert === 'function') {
+            recordError(errors as ErrorStore, input);
+          } else {
+            // 兼容测试注入的最小 { append } mock。
+            (errors as { append(rec: unknown): unknown }).append(input);
+          }
         } catch { /* 镜像失败不回滚审计，也不影响限流键 */ }
       }
       return undefined;

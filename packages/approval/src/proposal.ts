@@ -22,8 +22,18 @@ export interface ProposalRequest {
   parentProposalId?: string;
   parentActionId?: string;
   presentation?: ApprovalPresentation;
+  ruleId?: string;
+  reason?: string;
+  individualOnly?: boolean;
 }
 export type ProposalSubmission = ProposalRequest & { requestId: string };
+
+/** 必须逐条确认：高风险 / profile.require-approval / 显式标记，绝不可批量或暂停绕过。 */
+export function isIndividualOnlyProposal(proposal: Pick<Proposal, 'risk' | 'ruleId' | 'individualOnly'>): boolean {
+  return proposal.risk === 'high-risk'
+    || proposal.ruleId === 'profile.require-approval'
+    || proposal.individualOnly === true;
+}
 export interface Proposal {
   id: string; requestId: string; profileId: string; sessionId: string;
   taskId?: string;
@@ -44,6 +54,9 @@ export interface Proposal {
   parentProposalId?: string;
   parentActionId?: string;
   presentation?: ApprovalPresentation;
+  ruleId?: string;
+  reason?: string;
+  individualOnly?: boolean;
 }
 
 export function toPreviewLines(text: string): string[] {
@@ -104,6 +117,9 @@ export function createProposal(req: ProposalSubmission, meta: { profileId: strin
     ...(req.highRiskCategory !== undefined ? { highRiskCategory: req.highRiskCategory } : {}),
     ...(req.parentProposalId !== undefined ? { parentProposalId: req.parentProposalId } : {}),
     ...(req.parentActionId !== undefined ? { parentActionId: req.parentActionId } : {}),
+    ...(req.ruleId !== undefined ? { ruleId: req.ruleId } : {}),
+    ...(req.reason !== undefined ? { reason: req.reason } : {}),
+    ...(req.individualOnly !== undefined ? { individualOnly: req.individualOnly } : {}),
   };
 }
 

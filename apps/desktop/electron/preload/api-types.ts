@@ -163,6 +163,23 @@ export interface ErrorRecord {
   source: string;
   createdAt: number;
   read: boolean;
+  fingerprint?: string;
+  problemCode?: string;
+  component?: string;
+  errorCode?: string;
+  messageTemplate?: string;
+  occurrences?: number;
+  firstSeen?: number;
+  lastSeen?: number;
+  lastTraceId?: string | null;
+}
+
+export interface ErrorPage {
+  items: ErrorRecord[];
+  totalGroups: number;
+  unreadGroups: number;
+  hasMore: boolean;
+  nextOffset?: number;
 }
 
 export interface OpenChatSessionResult {
@@ -1013,6 +1030,11 @@ export interface SparkiiApi {
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
   decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir'): Promise<unknown>;
+  decideApprovalsBatch?(ids: string[], approved: boolean, note?: string): Promise<{ ok: true; results: Array<{ id: string; status: 'approved' | 'denied' | 'skipped' | 'failed'; error?: string }>; decided: number; skippedHighRisk: number; skippedRequiresIndividual?: number }>;
+  listSessionApprovals?(): Promise<SessionApprovalView[]>;
+  revokeSessionApproval?(input: { sessionId: string; kind: 'shell' | 'tool'; toolName?: string; resourceKey?: string }): Promise<{ ok: boolean; revoked?: boolean }>;
+  revokeAllSessionApprovals?(sessionId: string): Promise<{ ok: boolean; revoked?: number }>;
+  auditApprovalUiAction?(action: 'pause-auto-popup' | 'resume-auto-popup' | 'dismiss-drawer'): Promise<{ ok: boolean }>;
   listTrustedDirs(): Promise<TrustedDirView[]>;
   addTrustedDir(path: string): Promise<{ ok: true; entry: TrustedDirView } | { ok: false; error: { code: string; message: string } }>;
   removeTrustedDir(path: string): Promise<{ ok: boolean }>;
@@ -1094,8 +1116,12 @@ export interface SparkiiApi {
   contractSaveDecision(req: ContractSaveDecisionRequest): Promise<ContractSaveDecisionResult>;
   /** W5 导出入口（本 PR 仅暴露 preload invoke；handler 由 W5 合并后 Append）。 */
   contractExport(req: ContractExportRequest): Promise<ContractExportResult>;
+  /** @deprecated 兼容旧 IPC：内部会 prune；新代码/通知中心/372 请使用 listErrorsPage。 */
   listErrors(): Promise<ErrorRecord[]>;
-  appendError(rec: { id: string; message: string; source: string; createdAt: number }): Promise<ErrorRecord>;
+  listErrorsPage(opts?: { limit?: number; cursor?: number | string; offset?: number }): Promise<ErrorPage>;
+  /** @deprecated 旧拼写别名；新代码用 listErrorsPage。 */
+  listErrorPage?(opts?: { limit?: number; cursor?: number | string; offset?: number }): Promise<ErrorPage>;
+  appendError(rec: { id: string; message: string; source: string; createdAt: number; component?: string; errorCode?: string; traceId?: string }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;
   clearErrors(): Promise<{ ok: boolean }>;
   markAllErrorsRead(): Promise<{ ok: boolean }>;
@@ -1122,5 +1148,13 @@ export interface TrustedDirView {
   path: string;
   addedAt: number;
   source: 'settings' | 'approval-card';
+}
+
+export interface SessionApprovalView {
+  sessionId: string;
+  sessionTitle?: string;
+  kind: 'shell' | 'tool';
+  toolName?: string;
+  resourceKey?: string;
 }
 

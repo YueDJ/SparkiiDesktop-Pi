@@ -32,6 +32,7 @@ import {
   DEFAULT_CHAT_DETAIL_LEVEL,
   isChatDetailLevel,
   isFoldedToolCall,
+  isRecoveredAssistantFailure,
   shouldShowEntry,
   saveChatDetailLevel,
   type ChatEntry,
@@ -63,6 +64,7 @@ import {
   type ToolChatEntry,
 } from '../../../src/surface/chat-timeline-rows.js';
 import { createFollowingCustomsIndex, type FollowingCustomsIndex } from '../../../src/surface/chat-following-customs.js';
+import { ChatErrorBanner } from '../../../src/surface/chat-error-banner.js';
 
 export type ChatSuggestion = string | { label: string; prompt: string; skill?: string };
 
@@ -284,6 +286,10 @@ export function StandardChatSurface(props: StandardChatProps) {
   const { reportError } = useErrors();
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [surfaceError, setSurfaceError] = useState<{ id: string; reason: string; problemCode?: string; traceId?: string } | null>(null);
+  const [sessionInterrupted, setSessionInterrupted] = useState<{ id: string; reason: string; problemCode?: string } | null>(null);
+  const [dismissedErrorIds, setDismissedErrorIds] = useState<Set<string>>(new Set());
+  const lastSentTextRef = useRef('');
   const [queues, setQueues] = useState<QueueMap>({ steering: [], followUp: [] });
   const [drafts, setDrafts] = useState<QueueMap>({ steering: [], followUp: [] });
   const [models, setModels] = useState<string[]>([]);
@@ -321,6 +327,8 @@ export function StandardChatSurface(props: StandardChatProps) {
   const modelRef = useRef(model);
   const sessionIdRef = useRef(sessionId);
   const isBusy = busy || session.streaming;
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
   const suggestionItems = (suggestions ?? []).map((entry) => typeof entry === 'string' ? { label: entry, prompt: entry, skill: undefined } : entry);
   const skillNames = useMemo(
     () => (skills === null ? undefined : skills?.map((row) => row.name)),
@@ -520,6 +528,10 @@ export function StandardChatSurface(props: StandardChatProps) {
     setSendNotice(null);
     setUnsent(false);
     setBlockedForModel(false);
+    setSurfaceError(null);
+    setSessionInterrupted(null);
+    setDismissedErrorIds(new Set());
+    lastSentTextRef.current = '';
     // 会话换了，上一个会话的判定结果不再适用：等下次发送时按当前模型重新判。
     setModelNotice(null);
     setDismissedHintModel(null);
@@ -538,6 +550,23 @@ export function StandardChatSurface(props: StandardChatProps) {
     }).catch((e: any) => reportError(String(e?.message ?? e), { source: agent.name }));
     const off1 = api.on('chat-event', (p: any) => {
       if (p?.sessionId !== sessionId) return;
+      if (p?.type === 'message_end' || p?.type === 'message_update') {
+        const msg = p?.message;
+        if (msg && msg.role === 'assistant') {
+          const blocks = Array.isArray(msg.content) ? msg.content : [];
+          const hasContent = blocks.some((block: any) =>
+            (block?.type === 'text' && String(block.text ?? '').trim().length > 0)
+            || (block?.type === 'thinking' && String(block.thinking ?? '').trim().length > 0)
+            || block?.type === 'toolCall');
+          const failed = msg.stopReason === 'error' || msg.stopReason === 'aborted'
+            || (typeof msg.errorMessage === 'string' && msg.errorMessage.trim().length > 0);
+          if (hasContent && !failed) {
+            // 自动重试/续写已产出成功 assistant 回复：清掉陈旧错误条。
+            setSurfaceError(null);
+            setSessionInterrupted(null);
+          }
+        }
+      }
       if (p?.type === 'queue_update') {
         setQueues({ steering: p?.steering ?? [], followUp: p?.followUp ?? [] });
         return;
@@ -552,10 +581,25 @@ export function StandardChatSurface(props: StandardChatProps) {
         setBusy(true);
         return;
       }
+      if (p?.type === 'session_unbound') {
+        const wasBusy = isBusyRef.current;
+        setBusy(false);
+        setStopping(false);
+        if (wasBusy) {
+          setSessionInterrupted({ id: `interrupt-${sessionId}`, reason: '会话进程已中断（可能已空闲释放或异常退出），本轮回答未完成，可重试。' });
+        }
+        return;
+      }
       if (p?.type === 'runtime_error') {
-        // 带 errorId 的是主进程已经写入错误中心的那一行，由 App 统一上报；这里只管 Pi 自己的报错。
-        if (typeof p?.errorId === 'string') return;
-        reportError(typeof p?.message === 'string' ? p.message : 'Pi 运行时错误', { source: agent.name });
+        setBusy(false);
+        setStopping(false);
+        const reason = typeof p?.message === 'string' && p.message.trim() ? p.message : '模型请求失败（未返回详细原因）';
+        setSurfaceError({
+          id: typeof p?.errorId === 'string' ? p.errorId : `runtime-${Date.now()}`,
+          reason,
+          ...(typeof p?.problemCode === 'string' ? { problemCode: p.problemCode } : {}),
+          ...(typeof p?.traceId === 'string' ? { traceId: p.traceId } : {}),
+        });
         return;
       }
       if (p?.type === 'prompt_error') {
@@ -563,7 +607,8 @@ export function StandardChatSurface(props: StandardChatProps) {
         // （见 packages/agent-host/src/pi-sdk-runtime.ts）。不接它，发送就彻底静默了。
         setBusy(false);
         setStopping(false);
-        setSendNotice(noticeForPromptError(typeof p?.message === 'string' ? p.message : '', { platformManaged: platformManagedRef.current }));
+        const notice = noticeForPromptError(typeof p?.message === 'string' ? p.message : '', { platformManaged: platformManagedRef.current });
+        setSendNotice({ ...notice, ...(typeof p?.problemCode === 'string' ? { problemCode: p.problemCode } : {}) });
         setBlockedForModel(false);
         return;
       }
@@ -626,6 +671,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       setBlockedForModel(true);
       return { ok: false };
     }
+    lastSentTextRef.current = text;
     setUnsent(false);
     setSendNotice(null);
     setBlockedForModel(false);
@@ -644,8 +690,21 @@ export function StandardChatSurface(props: StandardChatProps) {
         chatAttachments.length ? chatAttachments : undefined,
         ...(followUpExtra !== undefined ? [followUpExtra] : []),
       )
-        .then((res: any) => ({ ok: res?.ok !== false }))
+        .then((res: any) => {
+          if (res?.ok === false) {
+            setUnsent(true);
+            setSendNotice(noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
+              ?? { reason: `这条消息没有发出：${String(res?.error ?? 'followUp 失败')}`, pane: 'llm', actionLabel: '打开设置' });
+            setBlockedForModel(false);
+            reportError(String(res?.error ?? 'followUp 失败'), { source: agent.name });
+            return { ok: false };
+          }
+          return { ok: true };
+        })
         .catch((e: any) => {
+          setUnsent(true);
+          setSendNotice(noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' }));
+          setBlockedForModel(false);
           reportError(String(e?.message ?? e), { source: agent.name });
           return { ok: false };
         });
@@ -690,6 +749,9 @@ export function StandardChatSurface(props: StandardChatProps) {
       setUnsent(false);
       setSendNotice(null);
       setBlockedForModel(false);
+      setSurfaceError(null);
+      setSessionInterrupted(null);
+      if (res?.promptId) setQueues({ steering: [], followUp: [] });
       if (!sessionId && res?.sessionId) {
         actions.openSession(res.sessionId);
         onSessionCreated?.(res.sessionId, display);
@@ -824,6 +886,13 @@ export function StandardChatSurface(props: StandardChatProps) {
   }
 
   const timeline: ReactNode[] = [];
+  let lastUserText = '';
+  const retryLast = () => {
+    const text = lastSentTextRef.current || lastUserText;
+    setSurfaceError(null);
+    setSessionInterrupted(null);
+    if (text.trim()) void send(text);
+  };
   // 界面分隔行（上下文切换）：只活在消息流里，不是 SessionEntry —— 不落库、不进模型上下文。
   // 按 afterEntryId 挂在“切换那一刻的最后一条”后面；会话变了（条目对不上）就挂到末尾，
   // 宁可位置差一行，也不要把它插到别人会话的中间。
@@ -869,6 +938,24 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (i > 0) pushMarkers(markersByEntry.get(entries[i - 1]!.id));
     const entry = entries[i];
     if (entry.kind === 'message' && entry.role === 'assistant') {
+      const failure = (entry as AssistantChatEntry).errorMessage;
+      const recovered = failure ? isRecoveredAssistantFailure(entries as ChatEntry[], i) : false;
+      const duplicateError = surfaceError?.reason === failure || sessionInterrupted?.reason === failure;
+      if (failure && !recovered && !dismissedErrorIds.has(entry.id) && !duplicateError) {
+        timeline.push(
+          <ChatErrorBanner
+            key={`err-${entry.id}`}
+            id={entry.id}
+            reason={failure}
+            problemCode={(entry as AssistantChatEntry).problemCode}
+            traceId={(entry as AssistantChatEntry).traceId}
+            onDismiss={() => setDismissedErrorIds((prev) => new Set(prev).add(entry.id))}
+            onRetry={retryLast}
+          />,
+        );
+        visibleCount += 1;
+        if (!(entry as AssistantChatEntry).text.trim() && !((entry as AssistantChatEntry).thinking ?? '').trim()) continue;
+      }
       const following = followingCustoms.get(entry.id);
       timeline.push(
         <AssistantRow
@@ -892,6 +979,7 @@ export function StandardChatSurface(props: StandardChatProps) {
     if (entry.kind === 'message') {
       // 用户发话：上一轮答复到此为止，摘要落在用户这句话之前。
       flushFoldedTools();
+      lastUserText = entry.text;
       timeline.push(<UserRow key={entry.id} text={entry.text} skillNames={skillNames} />);
       visibleCount += 1;
       continue;
@@ -928,6 +1016,27 @@ export function StandardChatSurface(props: StandardChatProps) {
       )}
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
+        {surfaceError && (
+          <ChatErrorBanner
+            key={surfaceError.id}
+            id={surfaceError.id}
+            reason={surfaceError.reason}
+            problemCode={surfaceError.problemCode}
+            traceId={surfaceError.traceId}
+            onDismiss={() => setSurfaceError(null)}
+            onRetry={retryLast}
+          />
+        )}
+        {sessionInterrupted && !surfaceError && (
+          <ChatErrorBanner
+            key={sessionInterrupted.id}
+            id={sessionInterrupted.id}
+            reason={sessionInterrupted.reason}
+            problemCode={sessionInterrupted.problemCode}
+            onDismiss={() => setSessionInterrupted(null)}
+            onRetry={retryLast}
+          />
+        )}
         {unsent && (
           <div className="chat-unsent-marker" data-testid="send-unsent-marker">
             未发送 · 内容与附件已保留在输入框
@@ -935,7 +1044,7 @@ export function StandardChatSurface(props: StandardChatProps) {
         )}
         {activeNotice && (
           <div className="chat-error" data-testid="send-blocked" role={sendNotice ? 'alert' : 'status'}>
-            <span>{activeNotice.reason}</span>
+            <span>{activeNotice.reason}{activeNotice.problemCode ? ` · ${activeNotice.problemCode}` : ''}</span>
             {actions.openSettings && activeNotice.pane && activeNotice.actionLabel && (
               <Button variant="secondary" onClick={() => actions.openSettings?.(activeNotice.pane)}>
                 {activeNotice.actionLabel}

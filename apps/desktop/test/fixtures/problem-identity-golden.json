@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "messages": [
+    {
+      "message": "机密标书.docx 解析失败",
+      "template": "<FILE> 解析失败"
+    },
+    {
+      "message": "机密标书 解析失败",
+      "template": "<FILE> 解析失败"
+    },
+    {
+      "message": "另一个名字 解析失败",
+      "template": "<FILE> 解析失败"
+    },
+    {
+      "message": "我的 方案.docx 解析失败",
+      "template": "<FILE> 解析失败"
+    },
+    {
+      "message": "别的 文档.docx 解析失败",
+      "template": "<FILE> 解析失败"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/secret.docx",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "写入失败：C:\\Users\\alice\\secret.docx",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "读取 \\\\server\\share\\机密\\a.txt 失败",
+      "template": "读取 <PATH> 失败"
+    },
+    {
+      "message": "file:///C:/Users/alice/机密 标书.docx",
+      "template": "<URL>"
+    },
+    {
+      "message": "path=C:/Users/alice/我的 方案.txt",
+      "template": "path=<PATH>"
+    },
+    {
+      "message": "path=C:/Users/alice/secret.txt",
+      "template": "path=<PATH>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案.docx",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案",
+      "template": "写入失败：<PATH>"
+    },
+    {
+      "message": "打开 机密标书 出错",
+      "template": "打开 <FILE> 出错"
+    },
+    {
+      "message": "打开 另一份 出错",
+      "template": "打开 <FILE> 出错"
+    },
+    {
+      "message": "机密标书 未找到",
+      "template": "<FILE> 未找到"
+    },
+    {
+      "message": "另一份 未找到",
+      "template": "<FILE> 未找到"
+    },
+    {
+      "message": "file=我的 方案.docx 解析失败",
+      "template": "file=<FILE> 解析失败"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/secret 于 2026-12-01 10:00:00",
+      "template": "写入失败：<PATH> 于 <TIME>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "写入失败：<PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 /Users/alice/a 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 /Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 \\\\server\\share\\a 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "读取 \\\\server\\share\\我的 方案 于 2026-12-01 10:00:00",
+      "template": "读取 <PATH> 于 <TIME>"
+    },
+    {
+      "message": "path=C:/Users/alice/foo 于 2026-12-01 10:00:00",
+      "template": "path=<PATH> 于 <TIME>"
+    },
+    {
+      "message": "path=C:/Users/alice/我的 方案 于 2026-12-01 10:00:00",
+      "template": "path=<PATH> 于 <TIME>"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案，请检查",
+      "template": "写入失败：<PATH>，请检查"
+    },
+    {
+      "message": "写入失败：C:/Users/alice/我的 方案：请检查",
+      "template": "写入失败：<PATH>：请检查"
+    },
+    {
+      "message": "{\"file\":\"我的 方案.docx\",\"message\":\"失败\"}",
+      "template": "{\"<QUOTED>\":\"<QUOTED>\",\"<QUOTED>\":\"<QUOTED>\"}"
+    },
+    {
+      "message": "marker [已删除] [REDACTED] [removed]",
+      "template": "marker <REDACTED> <REDACTED> <REDACTED>"
+    },
+    {
+      "message": "auth sk-spk-abc123456 and Bearer tok_zzz api_key=supersecret",
+      "template": "auth <REDACTED> and <REDACTED> api_key=<REDACTED>"
+    },
+    {
+      "message": "Request timed out after 30000ms session 01a26f35-3376-75a8-af31-38b8cd62ec4b sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "template": "Request timed out after <N>ms session <ID> sha<N> <HEX>"
+    }
+  ],
+  "identities": [
+    {
+      "component": "agent-host",
+      "errorCode": "serialize-error",
+      "message": "write/edit toolResult 不是合法 JSON",
+      "canonical": "v1|agent-host|SERIALIZE_ERROR|write/edit toolResult 不是合法 JSON",
+      "fingerprint": "54c866451b4308d992185510b28d7b706067717f06b5013e66536498bfb0e873",
+      "problemCode": "E-54C866451B43"
+    },
+    {
+      "component": "ui",
+      "errorCode": "AGENT_ERROR",
+      "message": "步骤记录写入失败（review）：disk full",
+      "canonical": "v1|ui|AGENT_ERROR|步骤记录写入失败（review）：disk full",
+      "fingerprint": "068cf80ead5c0e295779cc1867cf5059fcf0f9346a13680df841efcc3f4af797",
+      "problemCode": "E-068CF80EAD5C"
+    },
+    {
+      "component": "unknown",
+      "errorCode": "UNKNOWN_DEADBEEF",
+      "message": "模型返回了空响应（没有正文、思考或工具调用）",
+      "canonical": "v1|unknown|UNKNOWN_DEADBEEF|模型返回了空响应（没有正文、思考或工具调用）",
+      "fingerprint": "fb2280a701a893cd86d6348c1bb24eeed9ac146aef2ecb9b2e2faec935c41a16",
+      "problemCode": "E-FB2280A701A8"
+    }
+  ],
+  "sources": [
+    {
+      "source": "通用智能体",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "标书写作智能体",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "合同审核智能体",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "企业知识问答",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "财务采购审核",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "招标雷达",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "运行中心",
+      "component": "ui",
+      "errorCode": "RUNTIME_ERROR"
+    },
+    {
+      "source": "合同审核",
+      "component": "ui",
+      "errorCode": "CONTRACT_REVIEW_ERROR"
+    },
+    {
+      "source": "platform-session.settings",
+      "component": "platform-session",
+      "errorCode": "PLATFORM_SESSION_SETTINGS"
+    },
+    {
+      "source": "weird.source",
+      "component": "unknown",
+      "errorCode": "UNKNOWN_FE4F0A99"
+    },
+    {
+      "source": "未知神秘来源",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "My Agent",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    },
+    {
+      "source": "Custom Builder",
+      "component": "ui",
+      "errorCode": "AGENT_ERROR"
+    }
+  ],
+  "collisionFingerprints": [
+    "aaaaaaaaaaaa1000000000000000000000000000000000000000000000000000",
+    "aaaaaaaaaaaa2000000000000000000000000000000000000000000000000000",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ]
+}

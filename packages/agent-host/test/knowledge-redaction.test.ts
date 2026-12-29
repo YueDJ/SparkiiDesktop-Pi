@@ -294,8 +294,9 @@ describe('knowledge redaction at persistence layer', () => {
     } as never);
     const raw = await readFile(file!, 'utf8');
     expect(raw).not.toContain('RAW_BODY_SECRET');
-    expect(raw).toContain('serialize-error');
-    expect(errors).toEqual([expect.objectContaining({ code: 'serialize-error' })]);
+    expect(raw).not.toContain('"redacted":"serialize-error"');
+    expect(raw).toContain('"redacted":"omitted"');
+    expect(errors).toEqual([]);
   });
 
   it('P2-A3: scrubKnowledgeSessionText applies TTL and removes legacy approval custom entries idempotently', async () => {
@@ -377,9 +378,13 @@ describe('knowledge redaction at persistence layer', () => {
       await settled;
       expect(errors).toEqual([]);
       expect(captured[0]).not.toContain('BASH_OLD_OUTPUT');
-      expect(captured[0]).toContain('正文已引用化，需要时请重新 read 该文件');
+      expect(captured[0]).toContain('历史写入正文已省略');
       expect(captured[0]).toContain('<命令正文已过 TTL，已省略>');
-      expect(captured[0]).toContain('[truncated: totalBytes=999');
+      expect(captured[0]).not.toContain('serialize-error');
+      const providerMessages = JSON.parse(captured[0]);
+      const callIds = providerMessages.flatMap((m: any) => m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b: any) => b.type === 'toolCall').map((b: any) => b.id) : []).sort();
+      const resultIds = providerMessages.filter((m: any) => m.role === 'toolResult').map((m: any) => m.toolCallId).sort();
+      expect(resultIds).toEqual(callIds);
     } finally {
       host.current().dispose();
       streamSpy.mockRestore();

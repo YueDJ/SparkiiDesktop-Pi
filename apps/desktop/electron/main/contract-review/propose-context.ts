@@ -5,6 +5,7 @@ import type { BrokerMeta } from '../workflow.js';
 import type { TaskAdmissionToken } from '../security/task-lifecycle.js';
 import type { ExportProposeInput, ContractExportProposeResult } from './export-service.js';
 import type { Runtime } from '../runtime.js';
+import { recordError } from '../error-store.js';
 
 export interface ContractExportProposeContextDeps {
   rt: Pick<Runtime, 'security' | 'errors' | 'gate' | 'chatSessions'>;
@@ -43,12 +44,12 @@ export function createContractExportProposeContext(deps: ContractExportProposeCo
         if (!g) { revoked = true; return Promise.resolve(); }
         const lc = rt.security?.taskLifecycle;
         if (!lc) {
-          try { rt.errors.append({ id: randomUUID(), message: 'revokeTask skipped: security unavailable task=' + g.taskId + ' session=' + sessionId, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+          try { recordError(rt.errors, { message: 'revokeTask skipped: security unavailable task=' + g.taskId + ' session=' + sessionId, source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_REVOKE_SKIPPED' }); } catch { /* best effort */ }
           revoked = true;
           return Promise.resolve();
         }
         revokeTry = lc.revokeTask(g.taskId, 'runtime-released', a).then(() => { revoked = true; }).catch((e) => {
-          try { rt.errors.append({ id: randomUUID(), message: 'revokeTask failed: task=' + g.taskId + ' error=' + String(e) + ' session=' + sessionId, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+          try { recordError(rt.errors, { message: 'revokeTask failed: task=' + g.taskId + ' error=' + String(e) + ' session=' + sessionId, source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_REVOKE_FAILED' }); } catch { /* best effort */ }
           throw e;
         }).finally(() => { revokeTry = undefined; });
       }
@@ -57,11 +58,11 @@ export function createContractExportProposeContext(deps: ContractExportProposeCo
     try {
       try { capturedBinding = captureRuntimeBinding(sessionId); }
       catch (e) {
-        try { rt.errors.append({ id: randomUUID(), message: 'captureRuntimeBinding failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+        try { recordError(rt.errors, { message: 'captureRuntimeBinding failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_BINDING_FAILED' }); } catch { /* best effort */ }
         throw e;
       }
       const started = await startSessionTask(sessionId, profileId, true, assertBinding).catch((e) => {
-        try { rt.errors.append({ id: randomUUID(), message: 'startSessionTask failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+        try { recordError(rt.errors, { message: 'startSessionTask failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_TASK_FAILED' }); } catch { /* best effort */ }
         return {} as { grant?: TaskGrant; admission?: TaskAdmissionToken };
       });
       grant = started.grant;
@@ -70,7 +71,7 @@ export function createContractExportProposeContext(deps: ContractExportProposeCo
       let mainAdmission: MainAdmissionToken;
       try { mainAdmission = toMainAdmissionToken(admission); }
       catch (e) {
-        try { rt.errors.append({ id: randomUUID(), message: 'toMainAdmissionToken failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+        try { recordError(rt.errors, { message: 'toMainAdmissionToken failed: session=' + sessionId + ' error=' + String(e), source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_ADMISSION_FAILED' }); } catch { /* best effort */ }
         throw new Error('INVALID_ADMISSION_TOKEN');
       }
       if (!isCurrentAdmissionToken(sessionId, mainAdmission)) throw new Error('TASK_REVOKED');

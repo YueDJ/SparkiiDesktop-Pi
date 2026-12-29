@@ -24,7 +24,7 @@ import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import { normalizeHistoryMessagesForProvider } from "./session-content-policy.js";
-import { contentPolicyErrorEnvelope } from "./pi-runtime-transport.js";
+import { contentPolicyDiagnosticsEnvelope, contentPolicyErrorsEnvelope } from "./pi-runtime-transport.js";
 import {
   runtimeActionEnvelope,
   type ActionExecutionResult,
@@ -161,6 +161,111 @@ export function clearSessionQueue(session: {
   return {
     steering: cleared?.steering ? [...cleared.steering] : [],
     followUp: cleared?.followUp ? [...cleared.followUp] : [],
+  };
+}
+
+/** 从 Pi assistant message_end 检测模型/流失败与空响应（Pi 不 reject prompt，只发失败消息）。 */
+export function detectAssistantFailureEvent(event: any): { message: string; code: string } | null {
+  if (!event || event.type !== "message_end") return null;
+  const message = event.message;
+  if (!message || message.role !== "assistant") return null;
+  const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
+  const rawError = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+  const content = Array.isArray(message.content) ? message.content : [];
+  const hasText = content.some((block: any) => block?.type === "text" && String(block.text ?? "").trim().length > 0);
+  const hasThinking = content.some((block: any) => block?.type === "thinking" && String(block.thinking ?? "").trim().length > 0);
+  const hasToolCall = content.some((block: any) => block?.type === "toolCall");
+  if (stopReason === "aborted") {
+    return { code: "STREAM_ABORTED", message: rawError || "模型输出已中断" };
+  }
+  if (stopReason === "error" || rawError) {
+    return { code: "MODEL_REQUEST_FAILED", message: rawError || "模型请求失败（未返回详细原因）" };
+  }
+  if (!hasText && !hasThinking && !hasToolCall) {
+    return { code: "EMPTY_ASSISTANT_RESPONSE", message: "模型返回了空响应（没有正文、思考或工具调用）" };
+  }
+  return null;
+}
+
+export interface AssistantFailure {
+  message: string;
+  code: string;
+}
+
+/**
+ * 终态失败追踪器（Pi 默认自动重试 up to 3 次，且 agent_end(willRetry:false) 后仍可能做
+ * context-overflow 自动压缩并 continue）：
+ *  - message_end 的失败（error/空响应）只暂存，不在该时刻发 runtime_error；
+ *  - agent_end / auto_retry_end / compaction_end(willRetry:true) 都不是终态：Pi 还会继续重试/压缩续写；
+ *  - 后续成功 message_end / auto_retry_end(success=true) 清掉暂存失败，不告警；
+ *  - 用户主动 aborted / compaction aborted / auto_retry_end(finalError=Retry cancelled) 清掉失败，不当错误；
+ *  - 只有 agent_settled（且非 aborted）才把剩余失败 emit 一次。
+ */
+export function createAssistantFailureTracker(emit: (failure: AssistantFailure) => void): (event: any) => void {
+  let pending: AssistantFailure | null = null;
+  const flush = (): void => {
+    if (!pending) return;
+    const failure = pending;
+    pending = null;
+    emit(failure);
+  };
+  return (event: any): void => {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      const failure = detectAssistantFailureEvent(event);
+      if (!failure || failure.code === "STREAM_ABORTED") {
+        // 成功响应或用户主动停止：清掉暂存失败，不报错误。
+        pending = null;
+        return;
+      }
+      pending = failure;
+      return;
+    }
+    if (event.type === "auto_retry_start") {
+      if (!pending && typeof event.errorMessage === "string" && event.errorMessage.trim()) {
+        pending = { code: "MODEL_REQUEST_FAILED", message: event.errorMessage.trim() };
+      }
+      return;
+    }
+    if (event.type === "auto_retry_end") {
+      if (event.success === true) {
+        pending = null;
+        return;
+      }
+      const finalError = typeof event.finalError === "string" ? event.finalError.trim() : "";
+      if (/retry cancelled|abort/i.test(finalError)) {
+        pending = null;
+        return;
+      }
+      if (!pending && finalError) pending = { code: "MODEL_REQUEST_FAILED", message: finalError };
+      // 重试耗尽后 Pi 仍需走完 post-run/settle；等 agent_settled 再 emit，避免在 compaction 等恢复路径提前报错。
+      return;
+    }
+    if (event.type === "compaction_start") {
+      return;
+    }
+    if (event.type === "compaction_end") {
+      if (event.aborted === true) {
+        pending = null;
+        return;
+      }
+      if (event.willRetry === true) return; // 溢出压缩恢复中：后续成功会清掉 pending。
+      if (typeof event.errorMessage === "string" && event.errorMessage.trim()) {
+        pending = { code: "MODEL_REQUEST_FAILED", message: event.errorMessage.trim() };
+      }
+      return;
+    }
+    if (event.type === "agent_end") {
+      // Pi 会在 agent_end(willRetry:false) 之后执行 overflow compaction 续写；不是终态。
+      return;
+    }
+    if (event.type === "agent_settled") {
+      if (event.aborted === true) {
+        pending = null;
+        return;
+      }
+      flush();
+    }
   };
 }
 
@@ -406,12 +511,49 @@ export async function createPiSdkSessionHost(
     sessionStartEvent,
   }) => {
     // 知识检索正文只在本轮内存上下文里；写会话 JSONL 前先剥成元数据。
-    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
-      onError: (error) => {
-        options.transport.postMessage(contentPolicyErrorEnvelope(
-          error,
+    // 真错误批量/一次 flush 聚合一条 envelope（不再逐条 IPC 风暴）。
+    const pendingPolicyErrors = new Map<string, { code: string; message: string; count: number }>();
+    const pendingPolicyDiagnostics = new Map<string, { code: string; severity: "info" | "warn"; message: string; count: number }>();
+    let policyFlushScheduled = false;
+    const flushPolicyErrors = () => {
+      policyFlushScheduled = false;
+      if (pendingPolicyErrors.size > 0) {
+        const list = [...pendingPolicyErrors.values()];
+        pendingPolicyErrors.clear();
+        options.transport.postMessage(contentPolicyErrorsEnvelope(
+          list,
           options.transport.sessionGeneration ?? 0,
         ));
+      }
+      if (pendingPolicyDiagnostics.size > 0) {
+        const list = [...pendingPolicyDiagnostics.values()];
+        pendingPolicyDiagnostics.clear();
+        options.transport.postMessage(contentPolicyDiagnosticsEnvelope(
+          list,
+          options.transport.sessionGeneration ?? 0,
+        ));
+      }
+    };
+    const schedulePolicyFlush = () => {
+      if (policyFlushScheduled) return;
+      policyFlushScheduled = true;
+      queueMicrotask(flushPolicyErrors);
+    };
+    wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
+      onError: (error) => {
+        const key = `${error.code}|${error.message}`;
+        const existing = pendingPolicyErrors.get(key);
+        if (existing) existing.count += 1;
+        else pendingPolicyErrors.set(key, { code: error.code, message: error.message, count: 1 });
+        schedulePolicyFlush();
+      },
+      onDiagnostic: (diagnostic) => {
+        const severity = diagnostic.severity === "warn" ? "warn" : "info";
+        const key = `${diagnostic.code}|${severity}|${diagnostic.message}`;
+        const existing = pendingPolicyDiagnostics.get(key);
+        if (existing) existing.count += 1;
+        else pendingPolicyDiagnostics.set(key, { code: diagnostic.code, severity, message: diagnostic.message, count: 1 });
+        schedulePolicyFlush();
       },
     });
     const saddle = pendingSaddle;
@@ -641,7 +783,22 @@ export async function createPiSdkSessionHost(
             oauthAuth: Boolean(provider.auth?.oauth),
           };
         }),
-      subscribe: (callback) => session.subscribe(callback),
+      subscribe: (callback) => {
+        const onTerminalFailure = (failure: AssistantFailure): void => {
+          callback({
+            type: "runtime_error",
+            message: failure.message,
+            command: "prompt",
+            code: failure.code,
+            errorCode: failure.code,
+          });
+        };
+        const trackFailure = createAssistantFailureTracker(onTerminalFailure);
+        return session.subscribe((event: any) => {
+          callback(event);
+          trackFailure(event);
+        });
+      },
       onRuntimeError: (callback) => {
         runtimeErrorListeners.add(callback);
         return () => runtimeErrorListeners.delete(callback);
