@@ -758,7 +758,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     expect(grantDroppedDocument).toHaveBeenCalledWith(file);
     expect(grantDroppedDocument.mock.invocationCallOrder[0]).toBeLessThan(api.contractPreflight.mock.invocationCallOrder[0]);
     expect(api.contractPreflight).toHaveBeenCalledWith({ sessionId: 's-1', documentPath: path, source: 'drop' });
-    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('s-1', '采购合同（2026）.pdf', 'agent'));
+    await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith('s-1', '采购合同（2026）', 'agent'));
   });
 
   it('新 surface 选择文件即发布标题（不依赖 LegacySurface）', async () => {
@@ -768,7 +768,7 @@ describe('W6 上传确认（03/04）与 preflight/startReview', () => {
     await screen.findByTestId('confirm-contract-type');
     await waitFor(() => expect(api.setChatTitle).toHaveBeenCalledWith(
       's-1',
-      '软件委托开发合同（2026-03）.docx',
+      '软件委托开发合同（2026-03）'.slice(0, 20),
       'agent',
     ));
     expect(api.grantDroppedDocument).not.toHaveBeenCalled();

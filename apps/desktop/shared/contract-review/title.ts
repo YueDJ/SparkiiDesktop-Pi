@@ -2,12 +2,14 @@ export function stripLastExt(fileName: string): string {
   return fileName.replace(/\.[^./\\]+$/, '');
 }
 
-const MAX_TITLE_LENGTH = 24;
+const MAX_TITLE_LENGTH = 20;
+/** 泛化 ASCII 文件名 stem：`contract.docx` 只显示 `contract` 会像工作区目录名（缺陷 #18）。 */
+const GENERIC_ASCII_STEMS = new Set(['contract']);
 
 /**
- * 合同会话标题：保留可读文件名（含扩展名，与结果页文件条一致）。
- * 以前剥掉扩展名会把 `contract.docx` 显示成裸 `contract`（像工作区目录名，缺陷 #18）；
- * 现在保留最后一次扩展名，超过 24 字时截主文件名、保留扩展名。
+ * 合同会话标题：既有契约 = 审核文件名去掉扩展名后的 stem（最长 20 字），
+ * 主进程 preflight/startReview、历史回填与侧栏共用这一口径。
+ * 唯一例外：`contract.docx` 这类泛化 stem 保留扩展名，避免侧栏只显示裸 `contract`。
  */
 export function contractSessionTitle(fileName: string): string {
   const rawPath = String(fileName ?? '').trim();
@@ -15,9 +17,6 @@ export function contractSessionTitle(fileName: string): string {
   if (!raw) return '合同审核';
   const base = stripLastExt(raw).trim();
   if (!base) return '合同审核';
-  const extMatch = /\.[^./\\]+$/.exec(raw);
-  const ext = extMatch ? extMatch[0] : '';
-  if (!ext || ext.length >= MAX_TITLE_LENGTH) return `${base}${ext}`.slice(0, MAX_TITLE_LENGTH);
-  const room = Math.max(1, MAX_TITLE_LENGTH - ext.length);
-  return `${base.slice(0, room)}${ext}`;
+  if (GENERIC_ASCII_STEMS.has(base.toLowerCase())) return raw.slice(0, MAX_TITLE_LENGTH);
+  return base.slice(0, MAX_TITLE_LENGTH);
 }

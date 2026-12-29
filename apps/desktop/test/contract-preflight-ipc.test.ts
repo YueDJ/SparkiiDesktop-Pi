@@ -164,7 +164,7 @@ describe('contractPreflight IPC (R3/R6)', () => {
     expect(ensureFresh).not.toHaveBeenCalled();
     expect(pinForReview).not.toHaveBeenCalled();
     // 领域层发布标题（不依赖 surface），同文件重复 preflight 幂等
-    expect(setupResult.publishSessionTitle).toHaveBeenCalledWith('sess-1', 'golden-software-01.txt', 'agent');
+    expect(setupResult.publishSessionTitle).toHaveBeenCalledWith('sess-1', 'golden-software-01', 'agent');
     await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {
       sessionId: 'sess-1',
       documentPath: 'C:/ws/contract.txt',

@@ -389,7 +389,7 @@ describe('contract review IPC (B13/B15/R4/R6 + decisions)', () => {
       input: { contractType: 'procurement' },
     });
     expect(started.ok).toBe(true);
-    expect(ctx.publishSessionTitle).toHaveBeenCalledWith('sess-1', '采购合同（2026）.pdf', 'agent');
+    expect(ctx.publishSessionTitle).toHaveBeenCalledWith('sess-1', '采购合同（2026）', 'agent');
     // preflight 之前已发布过同一标题时 startReview 不重复写
     ctx.publishSessionTitle.mockClear();
     await handler(CONTRACT_IPC_CHANNELS.preflight)({}, {

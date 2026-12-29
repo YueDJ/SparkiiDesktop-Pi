@@ -382,7 +382,7 @@ describe('ContractAgentSurface', () => {
     expect(screen.getByTestId('workflow-status').textContent).toBe('审核完成');
   });
 
-  it('names the session after the readable contract filename (with extension)', async () => {
+  it('names the session after the stripped contract filename', async () => {
     const setChatTitle = vi.fn().mockResolvedValue({ ok: true });
     (window as any).sparkii = {
       getModelOptions: async () => ({ models: [], defaultModel: null, provider: 'deepseek' }),
@@ -400,7 +400,7 @@ describe('ContractAgentSurface', () => {
         actions={makeActions()}
       />,
     );
-    await waitFor(() => expect(setChatTitle).toHaveBeenCalledWith('s-title', '采购合同.pdf', 'agent'));
+    await waitFor(() => expect(setChatTitle).toHaveBeenCalledWith('s-title', '采购合同', 'agent'));
     delete (window as any).sparkii;
   });
 
@@ -765,7 +765,7 @@ describe('ContractAgentSurface', () => {
     await screen.findByTestId('remove-document');
     fireEvent.click(screen.getByTestId('review'));
     await waitFor(() => expect(startWorkflow).toHaveBeenCalled());
-    await waitFor(() => expect(setChatTitle).toHaveBeenCalledWith('ws-left', '采购合同.pdf', 'agent'));
+    await waitFor(() => expect(setChatTitle).toHaveBeenCalledWith('ws-left', '采购合同', 'agent'));
     delete (window as any).sparkii;
   });
 
