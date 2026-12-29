@@ -494,6 +494,23 @@ export function StandardChatSurface(props: StandardChatProps) {
     }).catch((e: any) => reportError(String(e?.message ?? e), { source: agent.name }));
     const off1 = api.on('chat-event', (p: any) => {
       if (p?.sessionId !== sessionId) return;
+      if (p?.type === 'message_end' || p?.type === 'message_update') {
+        const msg = p?.message;
+        if (msg && msg.role === 'assistant') {
+          const blocks = Array.isArray(msg.content) ? msg.content : [];
+          const hasContent = blocks.some((block: any) =>
+            (block?.type === 'text' && String(block.text ?? '').trim().length > 0)
+            || (block?.type === 'thinking' && String(block.thinking ?? '').trim().length > 0)
+            || block?.type === 'toolCall');
+          const failed = msg.stopReason === 'error' || msg.stopReason === 'aborted'
+            || (typeof msg.errorMessage === 'string' && msg.errorMessage.trim().length > 0);
+          if (hasContent && !failed) {
+            // 自动重试/续写已产出成功 assistant 回复：清掉陈旧错误条。
+            setSurfaceError(null);
+            setSessionInterrupted(null);
+          }
+        }
+      }
       if (p?.type === 'queue_update') {
         setQueues({ steering: p?.steering ?? [], followUp: p?.followUp ?? [] });
         return;

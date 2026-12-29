@@ -17,22 +17,22 @@ export function ChatErrorBanner({ id, reason, problemCode, traceId, onDismiss, o
     <div className="chat-error-banner" role="alert" data-testid="chat-error-banner" data-error-id={id ?? ''}>
       <div className="chat-error-banner-body">
         <div className="chat-error-banner-reason">{reason}</div>
-        {(problemCode || traceId) && (
-          <div className="chat-error-banner-meta">
-            {problemCode && (
-              <button
-                type="button"
-                className="chat-error-banner-code"
-                data-testid="chat-error-problem-code"
-                title="复制问题编号"
-                onClick={() => { try { void navigator.clipboard?.writeText(problemCode); } catch { /* ignore */ } }}
-              >
-                {problemCode}
-              </button>
-            )}
-            {traceId && <span className="chat-error-banner-trace">Trace {traceId.slice(0, 8)}</span>}
-          </div>
-        )}
+        <div className="chat-error-banner-meta">
+          {problemCode ? (
+            <button
+              type="button"
+              className="chat-error-banner-code"
+              data-testid="chat-error-problem-code"
+              title="复制问题编号"
+              onClick={() => { try { void navigator.clipboard?.writeText(problemCode); } catch { /* ignore */ } }}
+            >
+              {problemCode}
+            </button>
+          ) : (
+            <span className="chat-error-banner-code-fallback" data-testid="chat-error-problem-code-fallback">历史记录 · 问题编号见通知中心</span>
+          )}
+          {traceId && <span className="chat-error-banner-trace">Trace {traceId.slice(0, 8)}</span>}
+        </div>
       </div>
       <div className="chat-error-banner-actions">
         {onRetry && (

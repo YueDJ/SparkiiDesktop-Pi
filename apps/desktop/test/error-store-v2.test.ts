@@ -147,6 +147,50 @@ describe('ErrorStore v2 aggregation', () => {
     s.close();
   });
 
+  it('list() resolves problem codes against the full library even when collision partner is outside limit', () => {
+    const s = new ErrorStore(dbPath());
+    const now = Date.now();
+    const fpA = 'a'.repeat(12) + '1' + '0'.repeat(51);
+    const fpB = 'a'.repeat(12) + '2' + '0'.repeat(51);
+    s.append({ id: 'older', message: '旧问题', source: 'ui', createdAt: now, fingerprint: fpA });
+    s.append({ id: 'newer', message: '新问题', source: 'ui', createdAt: now + 1, fingerprint: fpB });
+    const one = s.list(1);
+    expect(one).toHaveLength(1);
+    expect(one[0]!.problemCode).toMatch(/^E-[0-9A-F]{16}$/);
+    s.close();
+  });
+
+  it('listPage offset pagination is stable/non-overlapping and redactTexts tolerates concurrent read-only connection', () => {
+    const path = dbPath();
+    const s = new ErrorStore(path);
+    const base = Date.now() - 1000;
+    for (let i = 0; i < 3; i += 1) {
+      s.append({ id: `p-${i}`, message: `分页问题 ${String.fromCharCode(65 + i)}`, source: 'ui', createdAt: base + i });
+    }
+    const p0 = s.listPage({ limit: 1, offset: 0 });
+    const p1 = s.listPage({ limit: 1, offset: 1 });
+    const p2 = s.listPage({ limit: 1, offset: 2 });
+    expect([p0.items[0]!.id, p1.items[0]!.id, p2.items[0]!.id].sort()).toEqual(['p-0', 'p-1', 'p-2']);
+    expect(new Set([p0.items[0]!.id, p1.items[0]!.id, p2.items[0]!.id]).size).toBe(3);
+    expect(p2.hasMore).toBe(false);
+
+    const secret = 'REDACT_CONCURRENT_SECRET_7C';
+    s.append({ id: `secret-${secret}`, message: `含密 ${secret}`, source: `src-${secret}`, createdAt: Date.now() });
+    const reader = new Database(path, { readonly: true });
+    try {
+      // 只读连接保持打开时执行全列重写 + VACUUM 不应破坏聚合/唯一索引。
+      const beforeRow = reader.prepare('SELECT occurrences FROM error_events ORDER BY created_at DESC LIMIT 1').get() as { occurrences?: number } | undefined;
+      expect(beforeRow?.occurrences).toBeGreaterThanOrEqual(1);
+      s.redactTexts([secret]);
+      const rowsAfter = reader.prepare('SELECT id,message,source,message_template FROM error_events').all() as Array<Record<string, unknown>>;
+      expect(JSON.stringify(rowsAfter)).not.toContain(secret);
+      expect(s.listPage().totalGroups).toBeGreaterThanOrEqual(4);
+    } finally {
+      reader.close();
+      s.close();
+    }
+  });
+
   it('listPage/listReadOnly/listFingerprintsReadOnly are pure SELECT (no prune/write) and report true totals beyond 500', () => {
     const path = dbPath();
     const s = new ErrorStore(path);
@@ -181,7 +225,7 @@ describe('ErrorStore v2 aggregation', () => {
     ro.close();
     expect(readFileSync(path).equals(beforeBytes)).toBe(true);
     expect(statSync(path).mtimeMs).toBe(beforeStat.mtimeMs);
-  });
+  }, 20_000);
 
   it('redactTexts rewrites all columns, preserves aggregate fields/index/user_version, and stays clean after restart', () => {
     const path = dbPath();

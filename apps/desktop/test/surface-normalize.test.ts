@@ -111,6 +111,18 @@ describe('surface normalize', () => {
     expect(failedLive[0]).toMatchObject({ kind: 'message', role: 'assistant', errorMessage: '400 Bad Request' });
     const emptyLive = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
     expect((emptyLive[0] as any).errorMessage).toContain('空响应');
+    // 自动重试：失败尝试被 auto_retry_start 清理，重试成功不留错误条
+    let retry = applySurfaceEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } });
+    retry = applySurfaceEvent(retry, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } });
+    expect(retry.some((e: any) => e.errorMessage === 'Request timed out.')).toBe(true);
+    retry = applySurfaceEvent(retry, { type: 'auto_retry_start', attempt: 1 });
+    expect(retry.some((e: any) => e.kind === 'message' && e.role === 'assistant' && e.errorMessage)).toBe(false);
+    retry = applySurfaceEvent(retry, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '重试成功正文' }], stopReason: 'stop' } });
+    expect(retry.some((e: any) => e.errorMessage)).toBe(false);
+    expect(retry.some((e: any) => e.kind === 'message' && e.role === 'assistant' && e.text === '重试成功正文')).toBe(true);
+    // 用户主动停止（aborted）不当错误条目
+    const aborted = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+    expect(aborted.some((e: any) => e.errorMessage)).toBe(false);
   });
 
   it('maps a live runtime_error event into a typed lifecycle entry', () => {

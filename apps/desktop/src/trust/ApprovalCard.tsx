@@ -82,6 +82,7 @@ export function ApprovalCard({ proposal, onDecide, claimOnMount = false }: Appro
           <div className="ui-approval-queue-item-subtitle">宿主执行，非沙箱</div>
         )}
       </div>
+      {vm.subtitle && <div className="ui-approval-queue-item-subtitle" data-testid="approval-subtitle">{vm.subtitle}</div>}
       {(vm.ruleId || vm.reason) && (
         <div className="ui-approval-queue-item-subtitle ui-approval-reason" data-testid="approval-reason">
           {vm.ruleId && <code className="ui-approval-rule">{vm.ruleId}</code>}

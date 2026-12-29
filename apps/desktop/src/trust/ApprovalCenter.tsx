@@ -1,6 +1,7 @@
 import { Button, EmptyState } from '@sparkii/ui';
 import { ApprovalCard } from './ApprovalCard.js';
 import { useApprovalInbox } from './ApprovalInbox.js';
+import { isIndividualOnlyApproval } from './present.js';
 
 export interface ApprovalCenterProps {
   currentSessionId?: string | null;
@@ -12,7 +13,8 @@ export interface ApprovalCenterProps {
 /** 顶部「审批」入口真正打开的页面（不再是无页面/空操作）。 */
 export function ApprovalCenter({ currentSessionId = null, paused, onPauseToggle, onOpenPermissions }: ApprovalCenterProps) {
   const { proposals, claimed, decide } = useApprovalInbox();
-  const routine = [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !claimed.has(p.id));
+  const routine = [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !isIndividualOnlyApproval(p) && !claimed.has(p.id));
+  const individual = [...proposals.values()].filter((p) => p.risk !== 'high-risk' && isIndividualOnlyApproval(p) && !claimed.has(p.id));
   const highRisk = [...proposals.values()].filter((p) => p.risk === 'high-risk');
   const current = routine.filter((p) => p.sessionId === currentSessionId);
   const others = routine.filter((p) => p.sessionId !== currentSessionId);
@@ -44,7 +46,7 @@ export function ApprovalCenter({ currentSessionId = null, paused, onPauseToggle,
           当前有 {highRisk.length} 条高风险操作需在单独弹窗中逐条二次确认。
         </div>
       )}
-      {routine.length === 0 ? (
+      {routine.length === 0 && individual.length === 0 ? (
         <EmptyState title="当前没有待审批的普通操作" description="有普通审批时会在这里列出，也可在顶部审批抽屉中处理。" />
       ) : (
         <>
@@ -60,6 +62,14 @@ export function ApprovalCenter({ currentSessionId = null, paused, onPauseToggle,
             <section className="ui-approval-group">
               <div className="ui-approval-group-title">其他会话</div>
               {others.map((p) => (
+                <ApprovalCard key={p.id} proposal={p} onDecide={(id, ok, note, scope) => decide(id, ok, note, scope)} />
+              ))}
+            </section>
+          )}
+          {individual.length > 0 && (
+            <section className="ui-approval-group" data-testid="approval-individual-group">
+              <div className="ui-approval-group-title">必须逐条确认（不可批量/不可暂停绕过）</div>
+              {individual.map((p) => (
                 <ApprovalCard key={p.id} proposal={p} onDecide={(id, ok, note, scope) => decide(id, ok, note, scope)} />
               ))}
             </section>

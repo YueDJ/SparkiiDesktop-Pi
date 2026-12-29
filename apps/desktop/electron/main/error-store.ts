@@ -167,14 +167,15 @@ export class ErrorStore {
   upsert(rec: AppendErrorInput): UpsertResult {
     this.prune();
     const now = rec.createdAt ?? this.now();
-    const safeMessage = this.redact(String(rec.message ?? ''));
+    const safeRawMessage = this.redact(String(rec.message ?? ''));
+    // 展示列也走同一确定性模板净化，避免文件名/路径/凭据原文进入 errors.db/通知（message_template 已归一化）。
+    const safeMessage = normalizeMessageTemplate(safeRawMessage);
     const safeSource = this.redact(String(rec.source ?? ''));
     const id = this.redact(String(rec.id ?? `err-${randomUUID()}`));
     const mapped = resolveSourceIdentity(safeSource);
     const rawComponent = rec.component ? String(rec.component) : mapped.component;
     const component = (rawComponent.trim().toLowerCase() === 'unknown' ? 'unknown' : rawComponent.trim().toLowerCase());
     const errorCode = normalizeErrorCode(rec.errorCode ?? mapped.errorCode);
-    const messageTemplate = normalizeMessageTemplate(safeMessage);
     const identity = problemIdentity({ component, errorCode, message: safeMessage });
     const providedFingerprint = typeof rec.fingerprint === 'string' && /^[0-9a-f]{64}$/i.test(rec.fingerprint)
       ? rec.fingerprint.toLowerCase()
@@ -230,7 +231,7 @@ export class ErrorStore {
       });
       const row = this.db.prepare(`SELECT ${SELECT_COLUMNS} FROM error_events WHERE fingerprint = ?`).get(fingerprint) as Row;
       const event = toEvent(row, this.problemCodeFor(row.fingerprint));
-      this.notifier?.(event, { created: false, updated: true });
+      try { this.notifier?.(event, { created: false, updated: true }); } catch { /* notifier 失败不得影响错误写入/返回 */ }
       return { event, created: false, updated: true };
     }
 
@@ -255,7 +256,7 @@ export class ErrorStore {
     });
     const row = this.db.prepare(`SELECT ${SELECT_COLUMNS} FROM error_events WHERE fingerprint = ?`).get(fingerprint) as Row;
     const event = toEvent(row, this.problemCodeFor(row.fingerprint));
-    this.notifier?.(event, { created: true, updated: false });
+    try { this.notifier?.(event, { created: true, updated: false }); } catch { /* notifier 失败不得影响错误写入/返回 */ }
     return { event, created: true, updated: false };
   }
 
@@ -282,16 +283,14 @@ export class ErrorStore {
     this.notifier = notifier;
   }
 
-  /** 单 fingerprint 的展示码：默认 12 hex；若库内同前缀碰撞则扩到 16 hex（与全库 resolver 同规则）。 */
+  /** 单 fingerprint 的展示码：只产出合法的 12/16 hex（同前缀碰撞扩到 16，绝不产出 20+ 位）。 */
   private problemCodeFor(fingerprint: string): string {
     const fp = String(fingerprint ?? '').toLowerCase();
-    for (let length = 12; length <= 64; length += 4) {
-      const collision = this.db.prepare(
-        'SELECT 1 AS hit FROM error_events WHERE fingerprint <> ? AND substr(fingerprint, 1, ?) = ? LIMIT 1',
-      ).get(fp, length, fp.slice(0, length)) as { hit?: number } | undefined;
-      if (!collision) return problemCodeOf(fp, length);
-    }
-    return problemCodeOf(fp, 64);
+    const baseCollision = this.db.prepare(
+      'SELECT 1 AS hit FROM error_events WHERE fingerprint <> ? AND substr(fingerprint, 1, 12) = ? LIMIT 1',
+    ).get(fp, fp.slice(0, 12)) as { hit?: number } | undefined;
+    if (!baseCollision) return problemCodeOf(fp, 12);
+    return problemCodeOf(fp, 16);
   }
 
   private eventWithCode(row: Row, codes?: Map<string, string>): ErrorEvent {
@@ -309,7 +308,8 @@ export class ErrorStore {
     const rows = this.db.prepare(
       `SELECT ${SELECT_COLUMNS} FROM error_events ORDER BY created_at DESC, id DESC LIMIT ?`,
     ).all(limit) as unknown as Row[];
-    const codes = resolveProblemCodes(rows.map((row) => row.fingerprint));
+    // 全库作用域解析：碰撞伙伴即使不在 LIMIT 内，展示码仍与 listPage 一致。
+    const codes = this.allResolvedCodes();
     return this.mapRows(rows, codes);
   }
 
@@ -493,6 +493,52 @@ export function recordError(a: ErrorStore | RecordErrorInput, b: RecordErrorInpu
     }
   }
   return output;
+}
+
+/**
+ * 事件转发路径专用：ErrorStore 写入/校验失败不得阻断可见错误事件；
+ * 失败时返回纯函数派生的兜底身份（errorId/problemCode/fingerprint/traceId）供 renderer 展示。
+ */
+export function recordErrorSafe(store: ErrorStore, input: RecordErrorInput): RecordedError {
+  try {
+    return recordError(store, input);
+  } catch {
+    const traceId = input.traceId ?? randomUUID();
+    const id = input.id ?? `err-${randomUUID()}`;
+    const createdAt = input.createdAt ?? Date.now();
+    const mapped = resolveSourceIdentity(String(input.source ?? ''));
+    const component = input.component ?? mapped.component;
+    const errorCode = normalizeErrorCode(input.errorCode ?? mapped.errorCode);
+    const messageTemplate = normalizeMessageTemplate(String(input.message ?? ''));
+    const identity = problemIdentity({ component, errorCode, message: messageTemplate });
+    const record: ErrorEvent = {
+      id,
+      message: messageTemplate,
+      source: String(input.source ?? ''),
+      createdAt,
+      read: false,
+      fingerprint: identity.fingerprint,
+      problemCode: identity.problemCode,
+      component: identity.component,
+      errorCode: identity.errorCode,
+      messageTemplate: identity.messageTemplate,
+      occurrences: 1,
+      firstSeen: createdAt,
+      lastSeen: createdAt,
+      lastTraceId: traceId,
+      traceId,
+    };
+    return {
+      ...record,
+      record,
+      errorId: id,
+      problemCode: identity.problemCode,
+      traceId,
+      lastTraceId: traceId,
+      created: false,
+      updated: false,
+    };
+  }
 }
 
 export function createErrorRecorder(store: ErrorStore): (input: RecordErrorInput) => RecordedError {

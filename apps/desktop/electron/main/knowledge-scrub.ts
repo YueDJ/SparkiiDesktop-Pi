@@ -17,7 +17,7 @@ import {
   scrubKnowledgeEntry,
   scrubKnowledgeSessionText,
 } from '@sparkii/agent-host';
-import type { SessionContentPolicyError } from '@sparkii/agent-host';
+import type { SessionContentPolicyDiagnostic, SessionContentPolicyError } from '@sparkii/agent-host';
 
 export { scrubKnowledgeEntry, scrubKnowledgeSessionText };
 
@@ -47,6 +47,7 @@ export interface ScrubFileOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: number;
   onPolicyError?: (error: SessionContentPolicyError) => void;
+  onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void;
 }
 
 /** 文件在我们读取后发生变化：外层重读并基于最新内容重做，绝不覆盖新追加的行。 */
@@ -175,6 +176,7 @@ export function scrubKnowledgeSessionFile(path: string, options: ScrubFileOption
           raw,
           options.now ?? Date.now(),
           options.onPolicyError,
+          options.onDiagnostic,
         );
         if (!changed) return { ok: true, changed: false };
         try {
@@ -211,8 +213,20 @@ export async function scrubSessionFileBestEffort(
   } = {},
 ): Promise<void> {
   const policyErrors: SessionContentPolicyError[] = [];
+  const policyDiagnostics: SessionContentPolicyDiagnostic[] = [];
   const reportPolicyError = (error: SessionContentPolicyError): void => { policyErrors.push(error); };
+  const reportDiagnostic = (diagnostic: SessionContentPolicyDiagnostic): void => { policyDiagnostics.push(diagnostic); };
   const reportPolicySummary = (): void => {
+    if (policyDiagnostics.length > 0) {
+      const codes: Record<string, number> = {};
+      for (const diagnostic of policyDiagnostics) codes[diagnostic.code] = (codes[diagnostic.code] ?? 0) + 1;
+      options.log?.('info', 'session content redaction applied', {
+        path,
+        files: 1,
+        entries: policyDiagnostics.length,
+        codes,
+      });
+    }
     if (policyErrors.length === 0) return;
     options.log?.('warn', 'session content serialization failed', {
       path,
@@ -227,6 +241,7 @@ export async function scrubSessionFileBestEffort(
       ?? ((target: string) => scrubKnowledgeSessionFile(target, {
         ...(options.now !== undefined ? { now: options.now } : {}),
         onPolicyError: reportPolicyError,
+        onDiagnostic: reportDiagnostic,
       })))(path);
     reportPolicySummary();
     if (result.ok) {
@@ -296,12 +311,18 @@ export class KnowledgeScrubber {
     const result: SweepResult = { scanned: files.length, scrubbed: 0, failed: [] };
     const policyErrors: SessionContentPolicyError[] = [];
     const policyErrorFiles = new Set<string>();
+    const policyDiagnostics: SessionContentPolicyDiagnostic[] = [];
+    const policyDiagnosticFiles = new Set<string>();
     const scrubFile = this.options.scrubFile
       ?? ((path: string) => scrubKnowledgeSessionFile(path, {
         ...(this.options.now ? { now: this.options.now() } : {}),
         onPolicyError: (error) => {
           policyErrors.push(error);
           policyErrorFiles.add(path);
+        },
+        onDiagnostic: (diagnostic) => {
+          policyDiagnostics.push(diagnostic);
+          policyDiagnosticFiles.add(path);
         },
       }));
     for (const file of files) {
@@ -312,6 +333,15 @@ export class KnowledgeScrubber {
       } else if (one.changed) {
         result.scrubbed += 1;
       }
+    }
+    if (policyDiagnostics.length > 0) {
+      const codes: Record<string, number> = {};
+      for (const diagnostic of policyDiagnostics) codes[diagnostic.code] = (codes[diagnostic.code] ?? 0) + 1;
+      this.options.log?.('info', 'session content redaction applied', {
+        files: policyDiagnosticFiles.size,
+        entries: policyDiagnostics.length,
+        codes,
+      });
     }
     const entries = policyErrors.length;
     const filesWithPolicyErrors = policyErrorFiles.size;

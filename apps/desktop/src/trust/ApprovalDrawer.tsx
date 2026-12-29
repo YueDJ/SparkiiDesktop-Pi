@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isIndividualOnlyApproval } from './present.js';
 import { Button, Drawer, EmptyState } from '@sparkii/ui';
 import { ApprovalCard } from './ApprovalCard.js';
 import { useApprovalInbox } from './ApprovalInbox.js';
@@ -19,20 +20,23 @@ export function ApprovalDrawer({ open, currentSessionId = null, onClose, paused 
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchMessage, setBatchMessage] = useState('');
   const unclaimed = [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !claimed.has(p.id));
+  const routine = unclaimed.filter((p) => !isIndividualOnlyApproval(p));
+  const individual = unclaimed.filter((p) => isIndividualOnlyApproval(p));
   const sortList = (list: typeof unclaimed) => [...list].sort((a, b) => {
     if (sortKey === 'tool') return String(a.toolName ?? '').localeCompare(String(b.toolName ?? '')) || (b.createdAt ?? 0) - (a.createdAt ?? 0);
     if (sortKey === 'time') return (b.createdAt ?? 0) - (a.createdAt ?? 0);
     return String(a.sessionId ?? '').localeCompare(String(b.sessionId ?? '')) || (b.createdAt ?? 0) - (a.createdAt ?? 0);
   });
-  const current = sortList(unclaimed.filter((p) => p.sessionId === currentSessionId));
-  const others = sortList(unclaimed.filter((p) => p.sessionId !== currentSessionId));
+  const current = sortList(routine.filter((p) => p.sessionId === currentSessionId));
+  const others = sortList(routine.filter((p) => p.sessionId !== currentSessionId));
+  const individualSorted = sortList(individual);
 
   const runBatch = async (approved: boolean) => {
-    if (batchBusy || unclaimed.length === 0) return;
+    if (batchBusy || routine.length === 0) return;
     setBatchBusy(true);
     setBatchMessage('');
     try {
-      const res = await decideMany(unclaimed.map((p) => p.id), approved);
+      const res = await decideMany(routine.map((p) => p.id), approved);
       if (!res.ok) setBatchMessage('批量操作未完成，请稍后重试');
       else if (res.skipped > 0) setBatchMessage(`已处理 ${res.decided} 条，${res.skipped} 条高风险/已失效项保持逐条处理`);
       else setBatchMessage(`已批量${approved ? '允许' : '拒绝'} ${res.decided} 条普通审批`);
@@ -58,7 +62,7 @@ export function ApprovalDrawer({ open, currentSessionId = null, onClose, paused 
               <option value="time">按时间</option>
             </select>
           </label>
-          {unclaimed.length > 0 && (
+          {routine.length > 0 && (
             <div className="ui-approval-batch-actions">
               <Button size="sm" disabled={batchBusy} onClick={() => void runBatch(true)}>全部允许（普通）</Button>
               <Button size="sm" disabled={batchBusy} onClick={() => void runBatch(false)}>全部拒绝（普通）</Button>
@@ -92,6 +96,14 @@ export function ApprovalDrawer({ open, currentSessionId = null, onClose, paused 
               <section className="ui-approval-group">
                 <div className="ui-approval-group-title">其他会话</div>
                 {others.map((p) => (
+                  <ApprovalCard key={p.id} proposal={p} onDecide={(id, ok, note, scope) => decide(id, ok, note, scope)} />
+                ))}
+              </section>
+            )}
+            {individualSorted.length > 0 && (
+              <section className="ui-approval-group" data-testid="approval-individual-group">
+                <div className="ui-approval-group-title">必须逐条确认（不可批量/不可暂停绕过）</div>
+                {individualSorted.map((p) => (
                   <ApprovalCard key={p.id} proposal={p} onDecide={(id, ok, note, scope) => decide(id, ok, note, scope)} />
                 ))}
               </section>

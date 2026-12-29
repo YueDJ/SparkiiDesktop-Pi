@@ -100,7 +100,14 @@ export const SOURCE_IDENTITY: Record<string, SourceIdentity> = {
   'knowledge-scrub': { component: 'knowledge-scrub', errorCode: 'SCRUB_FAILED' },
   '文档解析': { component: 'document-parse', errorCode: 'DOCUMENT_PARSE_FAILED' },
   '系统设置': { component: 'settings', errorCode: 'SETTINGS_ERROR' },
+  // 真实 agent manifest displayName 与历史来源：统一映射固定 ui/AGENT_ERROR，
+  // 绝不把显示名（或改名后的新显示名）哈希进 errorCode/fingerprint。
   '通用智能体': { component: 'ui', errorCode: 'AGENT_ERROR' },
+  '标书写作智能体': { component: 'ui', errorCode: 'AGENT_ERROR' },
+  '合同审核智能体': { component: 'ui', errorCode: 'AGENT_ERROR' },
+  '企业知识问答': { component: 'ui', errorCode: 'AGENT_ERROR' },
+  '财务采购审核': { component: 'ui', errorCode: 'AGENT_ERROR' },
+  '招标雷达': { component: 'ui', errorCode: 'AGENT_ERROR' },
   '运行中心': { component: 'ui', errorCode: 'RUNTIME_ERROR' },
   '合同审核': { component: 'ui', errorCode: 'CONTRACT_REVIEW_ERROR' },
   'contract-export': { component: 'contract-export', errorCode: 'CONTRACT_EXPORT_ERROR' },
@@ -124,12 +131,12 @@ export const SOURCE_IDENTITY: Record<string, SourceIdentity> = {
   'ui': { component: 'ui', errorCode: 'UI_ERROR' },
 };
 
-const STABLE_SOURCE_SLUGS = new Set(Object.keys(SOURCE_IDENTITY));
-
 /**
- * 旧 source 的有界映射：已知 source 查表；稳定 profile slug（general/bid-writing/
- * tender-radar/knowledge-qa 等，ASCII slug）落到固定 agent-host component；
- * 动态显示名/未知中文/任意自由文本落 unknown + UNKNOWN_<8hex>（不进显示明文）。
+ * 旧 source 的有界映射（v2.1 C-02）：
+ *  - 已知 source / 真实 displayName / 旧测试 source 查固定表；
+ *  - 稳定 profile slug（general/bid-writing/tender-radar/knowledge-qa 等 ASCII slug）→ agent-host/AGENT_<SLUG>；
+ *  - 任意含非 ASCII（中文等）的动态显示名 → 固定 ui/AGENT_ERROR（不按显示名进 hash，改名/换语言不换编号）；
+ *  - 真正未知的 ASCII/自由来源 → unknown + UNKNOWN_<8hex> 兜底。
  */
 export function resolveSourceIdentity(source: string): SourceIdentity {
   const key = String(source ?? '').trim();
@@ -137,7 +144,9 @@ export function resolveSourceIdentity(source: string): SourceIdentity {
   if (/^[a-z][a-z0-9-]{1,48}$/.test(key)) {
     return { component: 'agent-host', errorCode: normalizeErrorCode(`AGENT_${key.replace(/-/g, '_')}`) };
   }
-  if (/^(?:[a-z][a-z0-9-]{1,48})$/.test(key)) return { component: 'agent-host', errorCode: normalizeErrorCode(`AGENT_${key}`) };
+  // 显示名（中文/空格/大写等非 slug 形态）统一映射固定 ui/AGENT_ERROR；只对真正未知的
+  // 小写 ASCII/dotted 来源保留 UNKNOWN_<8hex> 兜底。
+  if (/[^a-z0-9.-]/.test(key) || /[A-Z]/.test(key)) return { component: 'ui', errorCode: 'AGENT_ERROR' };
   return { component: 'unknown', errorCode: `UNKNOWN_${shortHash(key || 'unknown')}` };
 }
 
@@ -145,7 +154,8 @@ export function resolveSourceIdentity(source: string): SourceIdentity {
 const WINDOWS_PATH_RE = /(?:\\\\\?\\|\\\\|file:\/\/\/?)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]}]*)+/g;
 const UNC_PATH_RE = /(?:\\\\|\/\/)[^\s"'`<>|]+(?:[\\/][^\s"'`<>|]+)*/g;
 const UNIX_PATH_RE = /(?:^|[\s(（:：=\[])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'`<>|，。；：）)\]]*/g;
-const FILE_URL_RE = /file:\/\/[^\s"'`<>]+/gi;
+const FILE_URL_WITH_EXT_RE = /\bfile:\/\/[^\r\n"'`<>，。；]*?\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|log|xml|html?)\b/gi;
+const FILE_URL_RE = /\bfile:\/\/[^\s"'`<>]+/gi;
 const HTTP_URL_RE = /\bhttps?:\/\/[^\s"'`<>]+/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -154,7 +164,8 @@ const DATE_TIME_RE = /\b\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2}
 const TIME_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
 const HEX_RE = /\b[0-9a-f]{8,}\b/gi;
 const LONG_RANDOM_RE = /\b(?=[A-Za-z0-9_-]{24,})(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b/g;
-const FILE_EXT_RE = /(?:^|[\s(（:：=\[【"'`「『])([^\s"'`<>|，。；：）)\]】」』/\\]+\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak))(?=$|[\s,.;:!?，。；：！？）)\]】」』])/gi;
+const FILE_EXT_RE = /(?:^|[\s(（:：=\[【"'`「『])((?:[^\s"'`<>|，。；：（）()\[\]【】/\\]+\s+)*[^\s"'`<>|，。；：（）()\[\]【】/\\]+\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak))(?=$|[\s,.;:!?，。；：！？）)\]】」』])/gi;
+const FREE_FILENAME_BEFORE_VERB_RE = /(^|[\s(（:：=\[【,，;；])([^\s"'`<>|，。；：（）()\[\]【】/\\]+(?:\s+[^\s"'`<>|，。；：（）()\[\]【】/\\]+)*?)(?=(?:\s+[：:]?\s*|[：:]\s*)(?:解析失败|读取失败|写入失败|编辑失败|打开失败|保存失败|导入失败|处理失败|编译失败|渲染失败|加载失败|校验失败|失败|不存在|找不到|无法读取|无法打开|无法写入|无法找到|无法访问|不可用|已损坏|为空|已存在|重复|超时|中断))/g;
 const QUOTED_RE = /(["'`「『“”])([^"'`」』“”\r\n]{1,400})(["'`」』“”])/g;
 const PATH_KEY_VALUE_RE = /\b(path|file|filename|fileName|dir|directory|cwd|root|workspace|sessionFile|backupPath)\s*[=:]\s*([^\s,;，；]+)/gi;
 const NUMBER_RE = /\d+(?:\.\d+)?/g;
@@ -165,10 +176,6 @@ const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
   [/\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=<REDACTED>'],
   [/[A-Za-z0-9._%+-]+:[^@\s]+@[A-Za-z0-9.-]+/g, '<REDACTED>'],
 ];
-
-function normalizeSlashes(value: string): string {
-  return value.replace(/\\/g, '/');
-}
 
 /**
  * 消息归一化模板：凭据/marker/路径/文件名/URL/UUID/hex/数字/时间 → 稳定 token。
@@ -182,6 +189,7 @@ export function normalizeMessageTemplate(message: unknown): string {
   text = text.replace(MARKER_RE, '<REDACTED>');
   text = text.replace(/<REDACTED>/g, '\u0000REDACTED\u0000');
   text = text.replace(QUOTED_RE, (_m, open: string, _inner: string, close: string) => `${open}<QUOTED>${close}`);
+  text = text.replace(FILE_URL_WITH_EXT_RE, '<URL>');
   text = text.replace(FILE_URL_RE, '<URL>');
   text = text.replace(HTTP_URL_RE, '<URL>');
   text = text.replace(EMAIL_RE, '<EMAIL>');
@@ -196,6 +204,7 @@ export function normalizeMessageTemplate(message: unknown): string {
   text = text.replace(DATE_TIME_RE, '<TIME>');
   text = text.replace(TIME_RE, '<TIME>');
   text = text.replace(UUID_RE, '<ID>');
+  text = text.replace(FREE_FILENAME_BEFORE_VERB_RE, (_m, prefix: string) => `${prefix}<FILE>`);
   text = text.replace(FILE_EXT_RE, (match, file: string) => {
     const index = match.indexOf(file);
     return `${match.slice(0, index)}<FILE>`;
@@ -265,25 +274,9 @@ export function resolveProblemCodes(allFingerprints: Iterable<string>): Map<stri
       result.set(fps[0]!, problemCodeOf(fps[0]!, PROBLEM_CODE_BASE_LENGTH));
       continue;
     }
-    // 碰撞组统一扩到 16 位；若 16 位仍碰撞（固定 fixture 极端情况）按 fingerprint 字典序加长到 20/24 仅作防御。
-    let length = PROBLEM_CODE_COLLISION_LENGTH;
-    while (length <= 64) {
-      const buckets = new Map<string, string[]>();
-      for (const fp of fps) {
-        const code = problemCodeOf(fp, length);
-        const bucket = buckets.get(code);
-        if (bucket) bucket.push(fp);
-        else buckets.set(code, [fp]);
-      }
-      if ([...buckets.values()].every((bucket) => bucket.length === 1)) {
-        for (const [code, bucket] of buckets) result.set(bucket[0]!, code);
-        break;
-      }
-      length += 4;
-      if (length > 64) {
-        for (const fp of fps) result.set(fp, problemCodeOf(fp, 64));
-      }
-    }
+    // 碰撞组统一扩到 16 位；若极端 fixture 在 16 位仍碰撞，保持合法的 16 位结果（不产出 20+ 位非法码），
+    // 调用方以完整 fingerprint 作为唯一键定位。
+    for (const fp of fps) result.set(fp, problemCodeOf(fp, PROBLEM_CODE_COLLISION_LENGTH));
   }
   // 非 64hex 的 fingerprint 也给出确定性短码，避免调用方拿不到值。
   for (const raw of [...new Set([...allFingerprints].map((fp) => String(fp ?? '').toLowerCase()))]) {

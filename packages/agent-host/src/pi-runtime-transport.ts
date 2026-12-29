@@ -45,7 +45,8 @@ export type PiRuntimeEnvelope =
   | { direction: "main-to-runtime"; requestId: string; actionResult: ActionExecutionResult; sessionGeneration?: number }
   | { direction: "runtime-to-main"; toolAudit: ToolAuditEvent; sessionGeneration?: number; originToken?: RuntimeOriginToken }
   | { direction: "runtime-to-main"; contentPolicyError: { code: string; message: string; count?: number }; sessionGeneration?: number }
-  | { direction: "runtime-to-main"; contentPolicyErrors: Array<{ code: string; message: string; count?: number }>; sessionGeneration?: number };
+  | { direction: "runtime-to-main"; contentPolicyErrors: Array<{ code: string; message: string; count?: number }>; sessionGeneration?: number }
+  | { direction: "runtime-to-main"; contentPolicyDiagnostics: Array<{ code: string; severity: "info" | "warn"; message: string; count?: number }>; sessionGeneration?: number };
 
 export function readyEnvelope(): PiRuntimeEnvelope {
   return { direction: "runtime-to-main", ready: true };
@@ -100,4 +101,11 @@ export function contentPolicyErrorsEnvelope(
   sessionGeneration = 0,
 ): PiRuntimeEnvelope {
   return { direction: "runtime-to-main", contentPolicyErrors, sessionGeneration };
+}
+
+export function contentPolicyDiagnosticsEnvelope(
+  contentPolicyDiagnostics: Array<{ code: string; severity: "info" | "warn"; message: string; count?: number }>,
+  sessionGeneration = 0,
+): PiRuntimeEnvelope {
+  return { direction: "runtime-to-main", contentPolicyDiagnostics, sessionGeneration };
 }

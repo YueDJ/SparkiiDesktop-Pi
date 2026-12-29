@@ -196,6 +196,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
         : '高风险操作，每次都会再次询问',
       risk: 'high-risk',
       memoryEligible: null,
+      individualOnly: true,
     };
   }
   if (action.capability === 'process.exec'
@@ -206,6 +207,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
       reason: action.shellSafety?.reason ?? '高危 shell 命令每次都会再次询问',
       risk: 'high-risk',
       memoryEligible: null,
+      individualOnly: true,
     };
   }
 
@@ -220,6 +222,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyOutcome {
       ruleId: 'profile.require-approval',
       reason: '当前 Profile 要求人工确认此能力',
       memoryEligible: null,
+      individualOnly: true,
     };
   }
   return outcome;

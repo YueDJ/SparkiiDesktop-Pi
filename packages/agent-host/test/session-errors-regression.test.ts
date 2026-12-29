@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
 import {
+  createAssistantFailureTracker,
   detectAssistantFailureEvent,
   createPiSdkSessionHost,
   normalizeHistoryMessagesForProvider,
@@ -19,6 +20,32 @@ afterEach(async () => {
 });
 
 describe('session errors systemic regression', () => {
+  it('reports non-error policy diagnostics once (no error-center alert) across repeated getBranch/rewrite', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'wrap-diag-'));
+    const errors: unknown[] = [];
+    const diagnostics: Array<{ code: string }> = [];
+    const entry = {
+      type: 'message', id: 'legacy-result',
+      message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: 'LEGACY_BODY_SECRET' }] },
+    };
+    const file = join(dir, 'd.jsonl');
+    await writeFile(file, '', 'utf8');
+    const manager: any = {
+      appendMessage() {}, persist: true, sessionFile: file, flushed: true,
+      get fileEntries() { return [entry]; }, getBranch() { return [entry]; },
+    };
+    wrapSessionManagerPersistence(manager, {
+      onError: (e) => errors.push(e),
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+    for (let i = 0; i < 5; i += 1) manager.getBranch();
+    manager._rewriteFile();
+    manager._persist(entry);
+    expect(errors).toEqual([]);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.code).toBe('write-result-body-omitted');
+  });
+
   it('reports the same broken entry once across repeated getBranch/rewrite/persist (dedupe)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'wrap-dedupe-'));
     const errors: Array<{ code: string; message: string }> = [];
@@ -44,6 +71,62 @@ describe('session errors systemic regression', () => {
     manager._persist(bad);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({ code: 'serialize-error', message: 'serialize boom' });
+  });
+
+  it('reports only terminal model failures (auto-retry success / user abort emit nothing)', () => {
+    const failureEvent = (message: string, stopReason = 'error') => ({
+      type: 'message_end', message: { role: 'assistant', content: [], stopReason, ...(message ? { errorMessage: message } : {}) },
+    });
+    const successEvent = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '正文' }], stopReason: 'stop' } };
+
+    // 可恢复超时：Pi 自动重试成功 → 不 emit
+    const recovered: unknown[] = [];
+    const track1 = createAssistantFailureTracker((f) => recovered.push(f));
+    track1(failureEvent('Request timed out.'));
+    track1({ type: 'agent_end', willRetry: true });
+    track1({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3 });
+    track1(successEvent);
+    track1({ type: 'auto_retry_end', success: true, attempt: 1 });
+    track1({ type: 'agent_end', willRetry: false });
+    track1({ type: 'agent_settled' });
+    expect(recovered).toEqual([]);
+
+    // 重试耗尽：只在终态 emit 一次
+    const exhausted: unknown[] = [];
+    const track2 = createAssistantFailureTracker((f) => exhausted.push(f));
+    track2(failureEvent('Request timed out.'));
+    track2({ type: 'agent_end', willRetry: true });
+    track2({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3 });
+    track2(failureEvent('Request timed out.'));
+    track2({ type: 'agent_end', willRetry: false });
+    track2({ type: 'auto_retry_end', success: false, attempt: 1, finalError: 'Request timed out.' });
+    track2({ type: 'agent_settled' });
+    expect(exhausted).toEqual([{ code: 'MODEL_REQUEST_FAILED', message: 'Request timed out.' }]);
+
+    // 用户主动 abort：不 emit
+    const aborted: unknown[] = [];
+    const track3 = createAssistantFailureTracker((f) => aborted.push(f));
+    track3(failureEvent('Operation aborted', 'aborted'));
+    track3({ type: 'agent_end', willRetry: false });
+    track3({ type: 'agent_settled' });
+    expect(aborted).toEqual([]);
+
+    // 重试等待期间用户中止：Retry cancelled 不 emit
+    const cancelled: unknown[] = [];
+    const track4 = createAssistantFailureTracker((f) => cancelled.push(f));
+    track4(failureEvent('timeout'));
+    track4({ type: 'agent_end', willRetry: true });
+    track4({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3 });
+    track4({ type: 'auto_retry_end', success: false, attempt: 1, finalError: 'Retry cancelled' });
+    expect(cancelled).toEqual([]);
+
+    // 空响应：终态 emit 一次
+    const empty: unknown[] = [];
+    const track5 = createAssistantFailureTracker((f) => empty.push(f));
+    track5({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+    track5({ type: 'agent_end', willRetry: false });
+    expect(empty).toHaveLength(1);
+    expect(empty[0]).toMatchObject({ code: 'EMPTY_ASSISTANT_RESPONSE' });
   });
 
   it('detects Pi model/stream failures and empty assistant responses', () => {
@@ -130,6 +213,79 @@ describe('session errors systemic regression', () => {
     expect(raw).not.toContain('serialize-error');
     expect(errors).toEqual([]);
   });
+
+  it('normalizeHistory outputs existing toolResults before synthesizing missing ones (order stable)', () => {
+    const out = normalizeHistoryMessagesForProvider([
+      { role: 'assistant', content: [
+        { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a' } },
+        { type: 'toolCall', id: 'c2', name: 'read', arguments: { path: 'b' } },
+      ] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'EXISTING_C1' }] },
+    ]) as any[];
+    const results = out.filter((m) => m.role === 'toolResult');
+    expect(results.map((m) => m.toolCallId)).toEqual(['c1', 'c2']);
+    expect(results[0].content[0].text).toBe('EXISTING_C1');
+    expect(results[1].isError).toBe(true);
+  });
+
+  it('idle release/resume continues successfully with schema-valid history and renders model reply', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'resume-ok-'));
+    await writeFile(join(dir, 'auth.json'), '{"anthropic":{"type":"apiKey","apiKey":"test-only"}}', 'utf8');
+    const manager = SessionManager.create(dir, dir);
+    const file = manager.getSessionFile()!;
+    wrapSessionManagerPersistence(manager, { now: () => 1_800_000_000_000 });
+    manager.appendMessage({ role: 'user', content: [{ type: 'text', text: '写第一章' }], timestamp: 1_800_000_000_000 } as never);
+    manager.appendMessage({
+      role: 'assistant', timestamp: 1_800_000_000_000,
+      content: [{ type: 'toolCall', id: 'w1', name: 'write', arguments: { path: 'C:/ws/ch1.txt', content: 'CHAPTER_BODY_SECRET' } }],
+    } as never);
+    manager.appendMessage({
+      role: 'toolResult', toolCallId: 'w1', toolName: 'write', timestamp: 1_800_000_000_000, isError: true,
+      content: [{ type: 'text', text: 'Could not find the exact text in C:/ws/ch1.txt' }],
+      details: { diff: '+DETAIL_SECRET', patch: 'PATCH_SECRET', firstChangedLine: 4 },
+    } as never);
+    const disk = await readFile(file, 'utf8');
+    expect(disk).not.toContain('CHAPTER_BODY_SECRET');
+    expect(disk).not.toContain('DETAIL_SECRET');
+    expect(disk).not.toContain('PATCH_SECRET');
+    expect(disk).toContain('Could not find the exact text');
+
+    const captured: any[] = [];
+    let calls = 0;
+    vi.spyOn(ModelRuntime.prototype, 'streamSimple').mockImplementation(((model: any, context: any) => {
+      calls += 1;
+      captured.push(context.messages);
+      const message = {
+        role: 'assistant', content: [{ type: 'text', text: '续写成功正文' }],
+        api: model.api, provider: model.provider, model: model.id,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        stopReason: 'stop', timestamp: Date.now(),
+      };
+      return { async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'stop' }; }, result: async () => message };
+    }) as any);
+    const transport = { postMessage: (_e: PiRuntimeEnvelope) => {}, onMessage: () => () => {} };
+    const host = await createPiSdkSessionHost({ transport, cwd: dir, agentDir: dir });
+    try {
+      await host.current().setApiKey('anthropic', 'test-only');
+      await host.configureSaddle({ tools: [], cwd: dir, workspaceRoot: dir, systemPrompt: 'test', model: { provider: 'anthropic', modelId: 'claude-haiku-4-5' } });
+      await host.switchSession(file);
+      const emitted: any[] = [];
+      host.current().subscribe((ev: any) => emitted.push(ev));
+      await host.current().prompt('继续', { originToken: 'origin', promptId: 'resume-1' });
+      await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(1), { timeout: 3000 });
+      await vi.waitFor(() => expect(emitted.some((e) => e.type === 'message_end' && e.message?.role === 'assistant' && String(e.message.content?.[0]?.text ?? '').includes('续写成功正文'))).toBe(true), { timeout: 3000 });
+      const contextText = JSON.stringify(captured[0]);
+      expect(contextText).not.toContain('serialize-error');
+      expect(contextText).not.toContain('DETAIL_SECRET');
+      const writes = captured[0].flatMap((m: any) => m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b: any) => b.type === 'toolCall' && b.name === 'write') : []);
+      expect(writes.length).toBeGreaterThanOrEqual(1);
+      expect(typeof writes[0].arguments.content).toBe('string');
+      const resultIds = captured[0].filter((m: any) => m.role === 'toolResult').map((m: any) => m.toolCallId);
+      expect(resultIds).toContain('w1');
+    } finally {
+      host.current().dispose();
+    }
+  }, 20_000);
 
   it('old damaged JSONL reopens through real provider context: legal schema, paired results, no serialize-error, reply works', async () => {
     dir = await mkdtemp(join(tmpdir(), 'reopen-bad-'));

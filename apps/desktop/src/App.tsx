@@ -8,6 +8,7 @@ import { PlatformDisconnectDialog, PlatformLlmRecoveryToast, PlatformLlmStatusSt
 import { readSavedTheme, setTheme, type ThemeChoice } from './shell/theme.js';
 import { ApprovalDrawer } from './trust/ApprovalDrawer.js';
 import { ApprovalCenter } from './trust/ApprovalCenter.js';
+import { isIndividualOnlyApproval } from './trust/present.js';
 import { HighRiskApprovalDialog } from './trust/HighRiskApprovalDialog.js';
 import { ApprovalInboxProvider, useApprovalInbox } from './trust/ApprovalInbox.js';
 import { HomeView } from './platform/HomeView.js';
@@ -340,7 +341,7 @@ function AppShell() {
   // surface 抛错时写进错误中心：白屏的现场证据必须能在「通知」里回看，而不是只在 console。
   const reportSurfaceError = useCallback((message: string, agentId: string) => {
     const name = agents.find((agent) => agent.id === agentId)?.name ?? agentId;
-    reportError(message, { source: name });
+    reportError(message, { source: name, component: 'ui', errorCode: 'AGENT_ERROR' });
   }, [agents, reportError]);
   const [sessions, setSessions] = useState<Record<string, ShellSession[]>>({});
   // 会话目录是否已首次返回：首页靠它区分「加载中」与「确实没有会话」。
@@ -402,7 +403,11 @@ function AppShell() {
   const surfaceTypeOf = (agentId: string) => agents.find((agent) => agent.id === agentId)?.surfaceType;
 
   const unclaimedRoutine = useMemo(
-    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !claimed.has(p.id)),
+    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && !isIndividualOnlyApproval(p) && !claimed.has(p.id)),
+    [proposals, claimed],
+  );
+  const unclaimedIndividual = useMemo(
+    () => [...proposals.values()].filter((p) => p.risk !== 'high-risk' && isIndividualOnlyApproval(p) && !claimed.has(p.id)),
     [proposals, claimed],
   );
   const pendingList = useMemo(() => [...proposals.values()], [proposals]);
@@ -1100,7 +1105,7 @@ function AppShell() {
         onClose={() => setUpdateDialogOpen(false)}
       />
       <ApprovalDrawer
-        open={unclaimedRoutine.length > 0 && !drawerDismissed && !approvalPopupPaused}
+        open={(unclaimedRoutine.length > 0 && !drawerDismissed && !approvalPopupPaused) || unclaimedIndividual.length > 0}
         currentSessionId={isSession(current) ? current.sessionId ?? '' : ''}
         onClose={() => {
           setDrawerDismissed(true);

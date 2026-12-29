@@ -10,6 +10,7 @@ import { dirname } from 'node:path';
 import {
   SERIALIZE_ERROR_NOTE,
   redactSessionEntryForPersistence,
+  type SessionContentPolicyDiagnostic,
   type SessionContentPolicyError,
   type SessionContentPolicyResult,
 } from './session-content-policy.js';
@@ -209,6 +210,7 @@ export function scrubKnowledgeSessionText(
   raw: string,
   now = Date.now(),
   onPolicyError?: (error: SessionContentPolicyError) => void,
+  onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void,
 ): { text: string; changed: boolean } {
   let changed = false;
   const next: string[] = [];
@@ -219,6 +221,9 @@ export function scrubKnowledgeSessionText(
     const knowledgeChanged = scrubKnowledgeEntry(entry);
     const policy = redactSessionEntryForPersistence(entry, now);
     for (const error of policy.errors ?? (policy.error ? [policy.error] : [])) onPolicyError?.(error);
+    for (const diagnostic of policy.diagnostics ?? (policy.diagnostic ? [policy.diagnostic] : [])) {
+      if (diagnostic.severity !== 'error') onDiagnostic?.(diagnostic);
+    }
     if (policy.remove) { changed = true; continue; }
     if (knowledgeChanged || policy.changed) {
       changed = true;
@@ -303,10 +308,14 @@ function serializeEntryForDisk(
   now: number,
   onError?: (error: SessionContentPolicyError) => void,
   reportError?: (error: SessionContentPolicyError) => void,
+  onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void,
 ): string | null {
   const result = applyPersistencePolicies(entry, now);
   const emit = reportError ?? onError;
   for (const error of result.errors ?? (result.error ? [result.error] : [])) emit?.(error);
+  for (const diagnostic of result.diagnostics ?? (result.diagnostic ? [result.diagnostic] : [])) {
+    if (diagnostic.severity !== 'error') onDiagnostic?.(diagnostic);
+  }
   if (result.remove) return null;
   try {
     return `${JSON.stringify(result.value)}\n`;
@@ -341,7 +350,11 @@ const wrappedManagers = new WeakSet<object>();
  */
 export function wrapSessionManagerPersistence<T extends { appendMessage(message: unknown): unknown }>(
   sessionManager: T,
-  options: { now?: () => number; onError?: (error: SessionContentPolicyError) => void } = {},
+  options: {
+    now?: () => number;
+    onError?: (error: SessionContentPolicyError) => void;
+    onDiagnostic?: (diagnostic: SessionContentPolicyDiagnostic) => void;
+  } = {},
 ): T {
   if (wrappedManagers.has(sessionManager as object)) return sessionManager;
   wrappedManagers.add(sessionManager as object);
@@ -349,6 +362,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
   const currentNow = (): number => options.now?.() ?? Date.now();
   // 稳定 dedupe key：同一 entry/同一问题在 _persist/_rewriteFile/getBranch 反复重放时只报一次。
   const reportedKeys = new Set<string>();
+  const reportedDiagnostics = new Set<string>();
   const entryKey = (entry: unknown): string => {
     if (isRecord(entry) && typeof entry.id === 'string' && entry.id) return `id:${entry.id}`;
     try { return `hash:${createHash('sha256').update(JSON.stringify(entry ?? null)).digest('hex').slice(0, 24)}`; } catch { return 'hash:unserializable'; }
@@ -363,6 +377,13 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
   };
   const reportResult = (entry: unknown, result: SessionContentPolicyResult): void => {
     for (const error of result.errors ?? (result.error ? [result.error] : [])) reportOnce(entry, error);
+    for (const diagnostic of result.diagnostics ?? (result.diagnostic ? [result.diagnostic] : [])) {
+      if (diagnostic.severity === 'error') continue;
+      const key = `${entryKey(entry)}|${diagnostic.code}|${diagnostic.severity}`;
+      if (reportedDiagnostics.has(key)) continue;
+      reportedDiagnostics.add(key);
+      options.onDiagnostic?.(diagnostic);
+    }
   };
   manager._persist = function persistRedacted(this: WrappableSessionManager, entry: unknown): void {
     if (!this.persist || !this.sessionFile) return;

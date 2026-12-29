@@ -16,15 +16,18 @@ export function SettingsPermissionsPane({ api }: { api?: SettingsApi }) {
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!api?.listTrustedDirs) { setEntries([]); setLoading(false); return; }
     try {
-      const [dirs, sessionGrants] = await Promise.all([
-        api.listTrustedDirs(),
-        typeof api.listSessionApprovals === 'function' ? api.listSessionApprovals() : Promise.resolve([]),
+      const [dirsResult, grantsResult] = await Promise.allSettled([
+        api?.listTrustedDirs ? api.listTrustedDirs() : Promise.resolve([]),
+        typeof api?.listSessionApprovals === 'function' ? api.listSessionApprovals() : Promise.resolve([]),
       ]);
+      const dirs = dirsResult.status === 'fulfilled' ? dirsResult.value : [];
+      const sessionGrants = grantsResult.status === 'fulfilled' ? grantsResult.value : [];
       setEntries(Array.isArray(dirs) ? dirs : []);
       setGrants(Array.isArray(sessionGrants) ? sessionGrants : []);
-      setError('');
+      if (dirsResult.status === 'rejected') setError(dirsResult.reason instanceof Error ? dirsResult.reason.message : String(dirsResult.reason));
+      else if (grantsResult.status === 'rejected') setError(grantsResult.reason instanceof Error ? grantsResult.reason.message : String(grantsResult.reason));
+      else setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -34,6 +34,10 @@ type ContentPolicyErrorHandler = (
   error: { code: string; message: string },
   context: PiRuntimeRequestContext,
 ) => Promise<void> | void;
+type ContentPolicyDiagnosticHandler = (
+  diagnostic: { code: string; severity: "info" | "warn"; message: string; count?: number },
+  context: PiRuntimeRequestContext,
+) => Promise<void> | void;
 
 const ORIGIN_REQUIRED = "Runtime request has no prompt-turn origin";
 
@@ -97,6 +101,7 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
     private onAction: ActionHandler,
     private onToolAudit: ToolAuditHandler,
     private onContentPolicyError: ContentPolicyErrorHandler,
+    private onContentPolicyDiagnostic: ContentPolicyDiagnosticHandler = async () => {},
     private sendTimeoutMs = 300_000,
     private readinessTimeoutMs = 60_000,
   ) {
@@ -229,6 +234,19 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       }
       return;
     }
+    if ("contentPolicyDiagnostics" in envelope) {
+      const sessionGeneration = envelope.sessionGeneration ?? 0;
+      if (sessionGeneration !== this.generation) return;
+      const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
+      try {
+        for (const diagnostic of envelope.contentPolicyDiagnostics) {
+          await this.onContentPolicyDiagnostic(diagnostic, context);
+        }
+      } catch {
+        // Diagnostics forwarding must never affect session persistence.
+      }
+      return;
+    }
     if ("contentPolicyError" in envelope || "contentPolicyErrors" in envelope) {
       const sessionGeneration = envelope.sessionGeneration ?? 0;
       if (sessionGeneration !== this.generation) return;
@@ -283,6 +301,7 @@ export class PiRuntimeSupervisor {
   private actionCb: ActionHandler = async (request) => UNHANDLED_ACTION(request);
   private toolAuditCb: ToolAuditHandler = async () => {};
   private contentPolicyErrorCb: ContentPolicyErrorHandler = async () => {};
+  private contentPolicyDiagnosticCb: ContentPolicyDiagnosticHandler = async () => {};
 
   constructor(
     private makeHandle: () => PiRuntimeHostHandle,
@@ -298,6 +317,7 @@ export class PiRuntimeSupervisor {
       (request, context) => this.actionCb(request, context),
       (event, context) => this.toolAuditCb(event, context),
       (error, context) => this.contentPolicyErrorCb(error, context),
+      (diagnostic, context) => this.contentPolicyDiagnosticCb(diagnostic, context),
       this.opts.sendTimeoutMs,
       this.opts.readinessTimeoutMs,
     );
@@ -415,5 +435,9 @@ export class PiRuntimeSupervisor {
 
   onContentPolicyError(cb: ContentPolicyErrorHandler): void {
     this.contentPolicyErrorCb = cb;
+  }
+
+  onContentPolicyDiagnostic(cb: ContentPolicyDiagnosticHandler): void {
+    this.contentPolicyDiagnosticCb = cb;
   }
 }

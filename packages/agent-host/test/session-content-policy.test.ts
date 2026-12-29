@@ -178,6 +178,75 @@ describe('write/edit reference redaction', () => {
     }
   });
 
+  it('B-item371 details: scrubs write/edit toolResult details.diff/patch while keeping ack + safe metadata, idempotent', () => {
+    const ack = 'Successfully replaced 1 block(s) in C:/ws/a.txt.';
+    const entry = {
+      ...toolResult('edit', ack),
+      message: {
+        ...(toolResult('edit', ack) as any).message,
+        details: {
+          diff: '+SECRET_NEW_LINE\n-SECRET_OLD_LINE',
+          patch: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-SECRET_OLD_LINE\n+SECRET_NEW_LINE',
+          firstChangedLine: 12,
+        },
+      },
+    };
+    const out = redactSessionEntryForPersistence(entry as any, NOW);
+    expect(out.errors).toBeUndefined();
+    expect(out.changed).toBe(true);
+    expect(out.action).toBe('omitted');
+    expect(resultTextOf(out.value)).toBe(ack);
+    expect(JSON.stringify(out.value)).not.toContain('SECRET_');
+    const details = (out.value as any).message.details;
+    expect(details.firstChangedLine).toBe(12);
+    expect(details.redacted).toBe('omitted');
+    expect(details.diff).toBeUndefined();
+    expect(details.patch).toBeUndefined();
+    const again = redactSessionEntryForPersistence(out.value, NOW);
+    expect(again.changed).toBe(false);
+    expect(again.errors).toBeUndefined();
+  });
+
+  it('B-item371 details: legacy marker content still scrubs nested details and non-object details fail closed', () => {
+    const marker = JSON.stringify({ redacted: 'serialize-error', note: '内容序列化失败，已省略原始正文' });
+    const legacy = {
+      ...toolResult('edit', marker),
+      message: { ...(toolResult('edit', marker) as any).message, details: { patch: 'RAW_DIFF_SECRET', nested: { body: 'NESTED_SECRET' } } },
+    };
+    const out = redactSessionEntryForPersistence(legacy as any, NOW);
+    expect(out.errors).toBeUndefined();
+    expect(JSON.stringify(out.value)).not.toContain('RAW_DIFF_SECRET');
+    expect(JSON.stringify(out.value)).not.toContain('NESTED_SECRET');
+    expect(JSON.stringify(out.value)).not.toContain('serialize-error');
+    expect(redactSessionEntryForPersistence(out.value, NOW).changed).toBe(false);
+
+    const stringDetails = {
+      ...toolResult('write', 'Successfully wrote to C:/ws/a.txt'),
+      message: { ...(toolResult('write', 'Successfully wrote to C:/ws/a.txt') as any).message, details: 'RAW_DETAILS_SECRET' },
+    };
+    const stringOut = redactSessionEntryForPersistence(stringDetails as any, NOW);
+    expect(JSON.stringify(stringOut.value)).not.toContain('RAW_DETAILS_SECRET');
+    expect(stringOut.action).toBe('omitted');
+  });
+
+  it('B-item371 details: provider history normalization strips nested diff/patch too', () => {
+    const message = {
+      role: 'toolResult', toolCallId: 'c1', toolName: 'edit',
+      content: [{ type: 'text', text: 'Successfully replaced 1 block(s) in C:/ws/a.txt.' }],
+      details: { diff: '+SECRET', patch: 'PATCH_SECRET', firstChangedLine: 3 },
+    };
+    const out = normalizeHistoryMessagesForProvider([
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'edit', arguments: { path: 'a.txt', edits: [{ oldText: 'a', newText: 'b' }] } }] },
+      message,
+    ]);
+    const text = JSON.stringify(out);
+    expect(text).not.toContain('SECRET');
+    expect(text).toContain('firstChangedLine');
+    const normalizedResult = (out as any[]).find((m) => m.role === 'toolResult');
+    expect(normalizedResult.content[0].text).toContain('Successfully replaced 1 block');
+    expect(JSON.stringify(normalizeHistoryMessagesForProvider(out))).toBe(text);
+  });
+
   it('B-item371: fail-safe covers non-array toolResult content, malformed marker and non-text parts with diagnostics only', () => {
     for (const toolName of ['write', 'edit']) {
       const stringResult = redactSessionEntryForPersistence({

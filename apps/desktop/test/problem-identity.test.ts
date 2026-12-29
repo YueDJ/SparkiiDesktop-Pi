@@ -33,6 +33,29 @@ describe('problem-identity shared golden vectors', () => {
     expect(normalizeMessageTemplate('api_key=sk-live-secret Bearer abc.def sk-spk-123')).not.toContain('abc.def');
   });
 
+  it('folds unquoted/space/no-extension Chinese filenames, file URLs, key=value and JSON snippets without leaking names', () => {
+    const pairs = [
+      ['机密标书 解析失败', '另一份机密 解析失败'],
+      ['我的 方案.docx 解析失败', '别人的 文档.docx 解析失败'],
+      ['file:///C:/Users/alice/机密 标书.docx', 'file:///D:/work/别的 文档.docx'],
+      ['path=C:/Users/alice/我的 方案.txt', 'path=D:/work/别的 文档.txt'],
+      ['{"file":"我的 方案.docx","message":"失败"}', '{"file":"别的 文档.docx","message":"失败"}'],
+    ];
+    for (const [a, b] of pairs) {
+      const ta = normalizeMessageTemplate(a);
+      const tb = normalizeMessageTemplate(b);
+      expect(ta, a).toBe(tb);
+      for (const leak of ['机密标书', '另一份机密', '我的', '方案.docx', '别人的', '文档.docx', '别的', 'alice', 'work']) {
+        expect(ta, a).not.toContain(leak);
+      }
+      expect(problemIdentity({ component: 'ui', errorCode: 'AGENT_ERROR', message: a }).fingerprint)
+        .toBe(problemIdentity({ component: 'ui', errorCode: 'AGENT_ERROR', message: b }).fingerprint);
+    }
+    expect(normalizeMessageTemplate('机密标书 解析失败')).toContain('<FILE>');
+    expect(normalizeMessageTemplate('file:///C:/Users/alice/机密 标书.docx')).toBe('<URL>');
+    expect(normalizeMessageTemplate('{"file":"我的 方案.docx","message":"失败"}')).not.toContain('我的');
+  });
+
   it('locks canonical identity fingerprints and problem codes across builds/versions', () => {
     for (const entry of fixture.identities) {
       const out = problemIdentity({ component: entry.component, errorCode: entry.errorCode, message: entry.message });
@@ -59,6 +82,14 @@ describe('problem-identity shared golden vectors', () => {
     expect([...resolveProblemCodes([c, b, a])].sort()).toEqual([...map].sort());
     // 碰撞伙伴删除后回到 12 位
     expect(resolveProblemCodes([a, c]).get(a)).toMatch(/^E-[0-9A-F]{12}$/);
+    // 16 位仍碰撞也绝不产出 20+ 位非法码
+    const f1 = 'a'.repeat(16) + '1'.repeat(48);
+    const f2 = 'a'.repeat(16) + '2'.repeat(48);
+    const extreme = resolveProblemCodes([f1, f2]);
+    for (const code of extreme.values()) {
+      expect(code).toMatch(/^E-[0-9A-F]{16}$/);
+      expect(PROBLEM_CODE_RE.test(code)).toBe(true);
+    }
     // 10 位等其它长度不合法
     expect(PROBLEM_CODE_RE.test('E-1234567890')).toBe(false);
     expect(PROBLEM_CODE_RE.test('E-1234567890AB')).toBe(true);
@@ -70,19 +101,26 @@ describe('problem-identity shared golden vectors', () => {
     expect(normalizeErrorCode('serialize_error')).toBe('SERIALIZE_ERROR');
     expect(normalizeErrorCode('some weird/code value')).toMatch(ERROR_CODE_RE);
     expect(ERROR_CODE_RE.test(normalizeErrorCode('x'.repeat(500)))).toBe(true);
-    expect(resolveSourceIdentity('platform-session.settings').component).toBe('platform-session');
+    expect(resolveSourceIdentity('platform-session.settings')).toMatchObject({ component: 'platform-session', errorCode: 'PLATFORM_SESSION_SETTINGS' });
     expect(resolveSourceIdentity('运行中心').component).toBe('ui');
     expect(resolveSourceIdentity('合同审核').component).toBe('ui');
-    for (const displayName of ['标书写作智能体', '机密项目智能体 A']) {
-      const mapped = resolveSourceIdentity(displayName);
-      expect(mapped.component).toBe('unknown');
-      expect(mapped.errorCode).toMatch(/^UNKNOWN_[0-9A-F]{8}$/);
-      expect(mapped.errorCode).not.toContain(displayName);
+    // 真实/动态中文显示名：固定 ui/AGENT_ERROR，不进入 hash；换显示名身份一致。
+    for (const displayName of ['通用智能体', '标书写作智能体', '合同审核智能体', '企业知识问答', '财务采购审核', '招标雷达', '未来新智能体', 'My Agent', 'Custom Builder']) {
+      expect(resolveSourceIdentity(displayName), displayName).toEqual({ component: 'ui', errorCode: 'AGENT_ERROR' });
     }
-    // 动态显示名不进入 identity hash：换显示名但同 component/errorCode/message 身份一致。
-    const a = resolveSourceIdentity('显示名一');
-    const b = resolveSourceIdentity('显示名二');
-    expect(problemIdentity({ component: a.component, errorCode: 'SAME_CODE', message: '同一故障' }).fingerprint)
-      .toBe(problemIdentity({ component: b.component, errorCode: 'SAME_CODE', message: '同一故障' }).fingerprint);
+    const a = resolveSourceIdentity('标书写作智能体');
+    const b = resolveSourceIdentity('合同审核智能体');
+    const identityA = problemIdentity({ component: a.component, errorCode: a.errorCode, message: '同一故障' });
+    const identityB = problemIdentity({ component: b.component, errorCode: b.errorCode, message: '同一故障' });
+    expect(identityA.fingerprint).toBe(identityB.fingerprint);
+    expect(identityA.problemCode).toBe(identityB.problemCode);
+    // 真正未知的 ASCII 来源仍落 unknown + UNKNOWN_<8hex>
+    const unknown = resolveSourceIdentity('weird.source');
+    expect(unknown.component).toBe('unknown');
+    expect(unknown.errorCode).toMatch(/^UNKNOWN_[0-9A-F]{8}$/);
+    // golden source mapping 锁定
+    for (const entry of fixture.sources) {
+      expect(resolveSourceIdentity(entry.source), entry.source).toEqual({ component: entry.component, errorCode: entry.errorCode });
+    }
   });
 });

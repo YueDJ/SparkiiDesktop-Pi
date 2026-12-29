@@ -431,9 +431,11 @@ describe('knowledge session scrub', () => {
     expect(first.scanned).toBe(3);
     expect(first.scrubbed).toBe(3);
     expect(first.failed).toEqual([]);
-    // 正常省略/脱敏不再算 serialization error：零警告、零错误中心记录。
-    expect(logs).toEqual([]);
+    // 正常省略/脱敏不再算 serialization error：零错误中心记录，仅一条聚合 info 诊断日志。
     expect(errors).toEqual([]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ level: 'info', msg: 'session content redaction applied' });
+    expect(logs[0]!.ctx).toMatchObject({ files: 3, entries: 6 });
     for (const file of files) {
       const text = await readFile(file, 'utf8');
       expect(text).not.toContain('LEGACY_PLAINTEXT_BODY');

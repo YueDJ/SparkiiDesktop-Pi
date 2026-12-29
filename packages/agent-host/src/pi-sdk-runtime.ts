@@ -24,7 +24,7 @@ import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import { normalizeHistoryMessagesForProvider } from "./session-content-policy.js";
-import { contentPolicyErrorsEnvelope } from "./pi-runtime-transport.js";
+import { contentPolicyDiagnosticsEnvelope, contentPolicyErrorsEnvelope } from "./pi-runtime-transport.js";
 import {
   runtimeActionEnvelope,
   type ActionExecutionResult,
@@ -175,16 +175,82 @@ export function detectAssistantFailureEvent(event: any): { message: string; code
   const hasText = content.some((block: any) => block?.type === "text" && String(block.text ?? "").trim().length > 0);
   const hasThinking = content.some((block: any) => block?.type === "thinking" && String(block.thinking ?? "").trim().length > 0);
   const hasToolCall = content.some((block: any) => block?.type === "toolCall");
-  if (stopReason === "error" || rawError) {
-    return { code: "MODEL_REQUEST_FAILED", message: rawError || "模型请求失败（未返回详细原因）" };
-  }
   if (stopReason === "aborted") {
     return { code: "STREAM_ABORTED", message: rawError || "模型输出已中断" };
+  }
+  if (stopReason === "error" || rawError) {
+    return { code: "MODEL_REQUEST_FAILED", message: rawError || "模型请求失败（未返回详细原因）" };
   }
   if (!hasText && !hasThinking && !hasToolCall) {
     return { code: "EMPTY_ASSISTANT_RESPONSE", message: "模型返回了空响应（没有正文、思考或工具调用）" };
   }
   return null;
+}
+
+export interface AssistantFailure {
+  message: string;
+  code: string;
+}
+
+/**
+ * 终态失败追踪器（Pi 默认自动重试 up to 3 次）：
+ *  - message_end 的失败（error/空响应）只暂存，不在该时刻发 runtime_error；
+ *  - agent_end(willRetry=true)/auto_retry_start 表示 Pi 会重试，继续等待；
+ *  - 后续成功 message_end / auto_retry_end(success=true) 清掉暂存失败，不告警；
+ *  - 用户主动 aborted / auto_retry_end(finalError=Retry cancelled) 清掉失败，不当错误；
+ *  - 只有终态（agent_end 非重试 / auto_retry_end(success=false) / agent_settled）才 emit。
+ */
+export function createAssistantFailureTracker(emit: (failure: AssistantFailure) => void): (event: any) => void {
+  let pending: AssistantFailure | null = null;
+  let retryActive = false;
+  const flush = (): void => {
+    if (!pending) return;
+    const failure = pending;
+    pending = null;
+    emit(failure);
+  };
+  return (event: any): void => {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      const failure = detectAssistantFailureEvent(event);
+      if (!failure || failure.code === "STREAM_ABORTED") {
+        // 成功响应或用户主动停止：清掉暂存失败，不报错误。
+        pending = null;
+        return;
+      }
+      pending = failure;
+      return;
+    }
+    if (event.type === "auto_retry_start") {
+      retryActive = true;
+      if (!pending && typeof event.errorMessage === "string" && event.errorMessage.trim()) {
+        pending = { code: "MODEL_REQUEST_FAILED", message: event.errorMessage.trim() };
+      }
+      return;
+    }
+    if (event.type === "auto_retry_end") {
+      retryActive = false;
+      if (event.success === true) {
+        pending = null;
+        return;
+      }
+      const finalError = typeof event.finalError === "string" ? event.finalError : "";
+      if (/retry cancelled|abort/i.test(finalError)) {
+        pending = null;
+        return;
+      }
+      flush();
+      return;
+    }
+    if (event.type === "agent_end") {
+      if (event.willRetry === true) return;
+      flush();
+      return;
+    }
+    if (event.type === "agent_settled") {
+      if (!retryActive) flush();
+    }
+  };
 }
 
 export function startPromptWithoutBlocking(
@@ -431,16 +497,31 @@ export async function createPiSdkSessionHost(
     // 知识检索正文只在本轮内存上下文里；写会话 JSONL 前先剥成元数据。
     // 真错误批量/一次 flush 聚合一条 envelope（不再逐条 IPC 风暴）。
     const pendingPolicyErrors = new Map<string, { code: string; message: string; count: number }>();
+    const pendingPolicyDiagnostics = new Map<string, { code: string; severity: "info" | "warn"; message: string; count: number }>();
     let policyFlushScheduled = false;
     const flushPolicyErrors = () => {
       policyFlushScheduled = false;
-      if (pendingPolicyErrors.size === 0) return;
-      const list = [...pendingPolicyErrors.values()];
-      pendingPolicyErrors.clear();
-      options.transport.postMessage(contentPolicyErrorsEnvelope(
-        list,
-        options.transport.sessionGeneration ?? 0,
-      ));
+      if (pendingPolicyErrors.size > 0) {
+        const list = [...pendingPolicyErrors.values()];
+        pendingPolicyErrors.clear();
+        options.transport.postMessage(contentPolicyErrorsEnvelope(
+          list,
+          options.transport.sessionGeneration ?? 0,
+        ));
+      }
+      if (pendingPolicyDiagnostics.size > 0) {
+        const list = [...pendingPolicyDiagnostics.values()];
+        pendingPolicyDiagnostics.clear();
+        options.transport.postMessage(contentPolicyDiagnosticsEnvelope(
+          list,
+          options.transport.sessionGeneration ?? 0,
+        ));
+      }
+    };
+    const schedulePolicyFlush = () => {
+      if (policyFlushScheduled) return;
+      policyFlushScheduled = true;
+      queueMicrotask(flushPolicyErrors);
     };
     wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
       onError: (error) => {
@@ -448,10 +529,15 @@ export async function createPiSdkSessionHost(
         const existing = pendingPolicyErrors.get(key);
         if (existing) existing.count += 1;
         else pendingPolicyErrors.set(key, { code: error.code, message: error.message, count: 1 });
-        if (!policyFlushScheduled) {
-          policyFlushScheduled = true;
-          queueMicrotask(flushPolicyErrors);
-        }
+        schedulePolicyFlush();
+      },
+      onDiagnostic: (diagnostic) => {
+        const severity = diagnostic.severity === "warn" ? "warn" : "info";
+        const key = `${diagnostic.code}|${severity}|${diagnostic.message}`;
+        const existing = pendingPolicyDiagnostics.get(key);
+        if (existing) existing.count += 1;
+        else pendingPolicyDiagnostics.set(key, { code: diagnostic.code, severity, message: diagnostic.message, count: 1 });
+        schedulePolicyFlush();
       },
     });
     const saddle = pendingSaddle;
@@ -681,10 +767,8 @@ export async function createPiSdkSessionHost(
             oauthAuth: Boolean(provider.auth?.oauth),
           };
         }),
-      subscribe: (callback) => session.subscribe((event: any) => {
-        callback(event);
-        const failure = detectAssistantFailureEvent(event);
-        if (failure) {
+      subscribe: (callback) => {
+        const onTerminalFailure = (failure: AssistantFailure): void => {
           callback({
             type: "runtime_error",
             message: failure.message,
@@ -692,8 +776,13 @@ export async function createPiSdkSessionHost(
             code: failure.code,
             errorCode: failure.code,
           });
-        }
-      }),
+        };
+        const trackFailure = createAssistantFailureTracker(onTerminalFailure);
+        return session.subscribe((event: any) => {
+          callback(event);
+          trackFailure(event);
+        });
+      },
       onRuntimeError: (callback) => {
         runtimeErrorListeners.add(callback);
         return () => runtimeErrorListeners.delete(callback);

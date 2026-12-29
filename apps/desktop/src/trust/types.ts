@@ -37,4 +37,5 @@ export interface ApprovalProposalLike {
   highRiskCategory?: string;
   ruleId?: string;
   reason?: string;
+  individualOnly?: boolean;
 }

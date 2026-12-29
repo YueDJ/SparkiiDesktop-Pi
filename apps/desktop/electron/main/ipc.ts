@@ -10,7 +10,7 @@ import { documentReadAuditSummary, executeDocumentRead } from './document-read.j
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
-import { recordError } from './error-store.js';
+import { recordError, recordErrorSafe } from './error-store.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
 import { rebuildContractStructure } from './contract-review/structure-rebuild.js';
@@ -150,6 +150,7 @@ import {
   GateError,
   hashPayload,
   isAbsolutePath,
+  isIndividualOnlyProposal,
   isSameOrDescendantPath,
   relativePath,
   resolveSinglePath,
@@ -808,6 +809,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
       ruleId: outcome.ruleId,
       reason: outcome.reason,
+      individualOnly: outcome.individualOnly === true || outcome.risk === 'high-risk' || outcome.ruleId === 'profile.require-approval',
     }, {
       sessionId: action.sessionId, profileId: action.profileId,
       ...(action.taskId ? { taskId: action.taskId, proposalTaskId: action.taskId } : {}),
@@ -1198,12 +1200,27 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         } catch {
           return;
         }
-        recordError(rt.errors, {
+        recordErrorSafe(rt.errors, {
           message: `会话内容处理失败：${error.message}`,
           source: 'session-content-policy',
           component: 'agent-host',
           errorCode: error.code === 'serialize-error' ? 'SESSION_SERIALIZE_INTERNAL' : (error.code || 'SESSION_CONTENT_ERROR'),
           sessionId,
+        });
+      });
+    }
+    if (typeof slot.supervisor.onContentPolicyDiagnostic === 'function') {
+      slot.supervisor.onContentPolicyDiagnostic((diagnostic, context) => {
+        try {
+          assertRuntimeRequest(context, captured);
+        } catch {
+          return;
+        }
+        // 结构化诊断只记日志（聚合/debug 级），绝不写入 errors.db 或通知中心。
+        void logger.log({
+          level: diagnostic.severity === 'warn' ? 'warn' : 'info',
+          msg: 'session content policy diagnostic',
+          ctx: { sessionId, code: diagnostic.code, severity: diagnostic.severity, count: diagnostic.count ?? 1 },
         });
       });
     }
@@ -2098,7 +2115,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     getWindow()?.webContents.send('sparkii:event:document-parse', snap);
   });
   documentParseSupervisor.setErrorReporter((message) => {
-    const rec = recordError(rt.errors, {
+    const rec = recordErrorSafe(rt.errors, {
       message, source: '文档解析', component: 'document-parse', errorCode: 'DOCUMENT_PARSE_FAILED',
     });
     getWindow()?.webContents.send('sparkii:event:chat-event', {
@@ -2604,7 +2621,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (!sessionId) return;
       let outEvent: any = ev;
       if ((ev.type === 'runtime_error' || ev.type === 'prompt_error') && typeof (ev as any).errorId !== 'string') {
-        const rec = recordError(rt.errors, {
+        const rec = recordErrorSafe(rt.errors, {
           message: typeof (ev as any).message === 'string' ? (ev as any).message : '运行时会话错误',
           source: rt.chatSessions.get(sessionId)?.profileId ?? '通用智能体',
           component: 'agent-host',
@@ -2726,7 +2743,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const intentional = stoppingSessions.has(sessionId) || deletionTombstones.has(sessionId);
       const hadActiveWork = openSessions.has(sessionId) || promptTurnsBySession.has(sessionId);
       if (!intentional && hadActiveWork) {
-        const rec = recordError(rt.errors, {
+        const rec = recordErrorSafe(rt.errors, {
           message: `会话运行时进程中断（exit=${String(code ?? 'unknown')}）`,
           source: rt.chatSessions.get(sessionId)?.profileId ?? '通用智能体',
           component: 'agent-host',
@@ -6119,6 +6136,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const results: Array<{ id: string; status: 'approved' | 'denied' | 'skipped' | 'failed'; error?: string }> = [];
     let decidedCount = 0;
     let skippedHighRisk = 0;
+    let skippedRequiresIndividual = 0;
     for (const id of [...new Set(requested)]) {
       const pending = rt.gate.get(id);
       if (!pending) {
@@ -6127,10 +6145,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         results.push({ id, status: 'skipped', error: 'NOT_PENDING' });
         continue;
       }
-      if (pending.risk === 'high-risk') {
-        // 高风险永远逐条二次确认，绝不因批量/静音被绕过。
-        skippedHighRisk += 1;
-        results.push({ id, status: 'skipped', error: 'HIGH_RISK_REQUIRES_INDIVIDUAL_CONFIRM' });
+      if (isIndividualOnlyProposal(pending)) {
+        if (pending.risk === 'high-risk') {
+          // 高风险永远逐条二次确认，绝不因批量/静音被绕过。
+          skippedHighRisk += 1;
+          results.push({ id, status: 'skipped', error: 'HIGH_RISK_REQUIRES_INDIVIDUAL_CONFIRM' });
+        } else {
+          // profile.require-approval / individualOnly 同样必须逐条确认，不允许被批量允许/拒绝绕过。
+          skippedRequiresIndividual += 1;
+          results.push({ id, status: 'skipped', error: 'REQUIRES_INDIVIDUAL_CONFIRM' });
+        }
         continue;
       }
       try {
@@ -6149,10 +6173,10 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         action: approved ? 'approval.batch-approved' : 'approval.batch-denied',
         resource: 'approval',
         decision: approved ? 'approved' : 'denied',
-        payloadSummary: JSON.stringify({ requested: requested.length, decided: decidedCount, skippedHighRisk }),
+        payloadSummary: JSON.stringify({ requested: requested.length, decided: decidedCount, skippedHighRisk, skippedRequiresIndividual }),
       });
     } catch { /* 审批决定已写各自审计；汇总审计失败不伪造结果 */ }
-    return { ok: true, results, decided: decidedCount, skippedHighRisk };
+    return { ok: true, results, decided: decidedCount, skippedHighRisk, skippedRequiresIndividual };
   });
 
   ipcMain.handle('sparkii:listSessionApprovals', () => {
@@ -7063,8 +7087,21 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
   ipcMain.handle('sparkii:listErrorsPage', (_e, opts?: { limit?: number; cursor?: number | string; offset?: number }) => rt.errors.listPage(opts));
   ipcMain.handle('sparkii:listErrorPage', (_e, opts?: { limit?: number; cursor?: number | string; offset?: number }) => rt.errors.listPage(opts));
-  ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number; component?: string; errorCode?: string; traceId?: string }) =>
-    recordError(rt.errors, rec).record);
+  ipcMain.handle('sparkii:appendError', (_e, raw: unknown) => {
+    // 字段白名单：renderer 不能伪造 fingerprint/read/messageTemplate 等主进程权威字段。
+    const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const input = {
+      ...(typeof rec.id === 'string' && rec.id ? { id: rec.id } : {}),
+      message: typeof rec.message === 'string' ? rec.message : String(rec.message ?? ''),
+      source: typeof rec.source === 'string' && rec.source ? rec.source : '通用智能体',
+      ...(typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? { createdAt: rec.createdAt } : {}),
+      ...(typeof rec.component === 'string' && rec.component ? { component: rec.component } : {}),
+      ...(typeof rec.errorCode === 'string' && rec.errorCode ? { errorCode: rec.errorCode } : {}),
+      ...(typeof rec.traceId === 'string' && rec.traceId ? { traceId: rec.traceId } : {}),
+      ...(typeof rec.sessionId === 'string' && rec.sessionId ? { sessionId: rec.sessionId } : {}),
+    };
+    return recordErrorSafe(rt.errors, input).record;
+  });
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });
   ipcMain.handle('sparkii:clearErrors', () => { rt.errors.clear(); return { ok: true }; });
   ipcMain.handle('sparkii:markAllErrorsRead', () => { rt.errors.markAllRead(); return { ok: true }; });

@@ -270,14 +270,15 @@ export function assistantFailureOf(message: Record<string, unknown>, text: strin
 } {
   const stopReason = typeof message.stopReason === 'string' ? message.stopReason : undefined;
   const rawError = typeof message.errorMessage === 'string' ? message.errorMessage.trim() : '';
+  if (stopReason === 'aborted') {
+    // 用户主动停止：保留 stopReason 供状态机使用，但不当错误/不显示常驻错误条。
+    return { stopReason };
+  }
   if (stopReason === 'error' || rawError) {
     return { errorMessage: rawError || '模型请求失败（未返回详细原因）', ...(stopReason ? { stopReason } : {}) };
   }
-  if (stopReason === 'aborted') {
-    return { errorMessage: rawError || '模型输出已中断', stopReason };
-  }
   const hasContent = Boolean(text.trim() || (thinking ?? '').trim() || assistantHasToolCall(message.content));
-  if (final && !hasContent) {
+  if (final && !hasContent && stopReason !== 'aborted') {
     return { errorMessage: '模型返回了空响应（没有正文、思考或工具调用）', ...(stopReason ? { stopReason } : {}) };
   }
   return stopReason ? { stopReason } : {};
@@ -434,6 +435,9 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
         ...(role === 'assistant' && provider ? { provider } : {}),
         ...(role === 'assistant' && failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
         ...(role === 'assistant' && failure.stopReason ? { stopReason: failure.stopReason } : {}),
+        ...(role === 'assistant' && typeof record.errorId === 'string' ? { errorId: record.errorId } : {}),
+        ...(role === 'assistant' && typeof record.problemCode === 'string' ? { problemCode: record.problemCode } : {}),
+        ...(role === 'assistant' && typeof record.traceId === 'string' ? { traceId: record.traceId } : {}),
       });
     }
   }
@@ -502,8 +506,8 @@ function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unkn
   const hasText = Boolean(text.trim() || (thinking ?? '').trim());
   const hasToolCall = assistantHasToolCall(message.content);
   const final = !streaming;
-  // 失败（stopReason=error/aborted/errorMessage）或最终空响应必须保留为可见条目；工具-only assistant 仍不占空气泡。
-  const failure = errorMessage ?? (final && !hasText && !hasToolCall ? '模型返回了空响应（没有正文、思考或工具调用）' : undefined);
+  // 失败（stopReason=error/errorMessage）或最终空响应必须保留为可见条目；aborted（用户停止）与工具-only 不占空错误气泡。
+  const failure = errorMessage ?? (final && !hasText && !hasToolCall && stopReason !== 'aborted' ? '模型返回了空响应（没有正文、思考或工具调用）' : undefined);
   const hasContent = hasText || Boolean(failure);
   const extras = {
     ...(failure ? { errorMessage: failure } : {}),
@@ -637,6 +641,18 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
     const prev = typeof target.partialResult === 'string' ? target.partialResult : '';
     next[idx] = { ...target, partialResult: prev + delta };
     return next;
+  }
+
+  if (type === 'auto_retry_start') {
+    // Pi 自动重试：撤掉上一拍失败尝试留下的错误 assistant 条目（同一轮尚未成功），避免成功重试后残留错误条。
+    let lastUserIdx = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const item = entries[i];
+      if (item.kind === 'message' && item.role === 'user') { lastUserIdx = i; break; }
+    }
+    const filtered = entries.filter((item, idx) => !(idx > lastUserIdx
+      && item.kind === 'message' && item.role === 'assistant' && Boolean(item.errorMessage)));
+    return [...filtered, timelineEntry('auto_retry_start', raw)];
   }
 
   if (type === 'agent_end') {

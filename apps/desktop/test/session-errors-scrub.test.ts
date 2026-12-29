@@ -24,12 +24,13 @@ describe('session content scrub × real ErrorStore cross-start', () => {
     const file = join(sessions, 'old.jsonl');
     await writeFile(file, [
       { type: 'message', id: 'w', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: 'BODY_SECRET' } }] } },
-      { type: 'message', id: 'r1', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: marker }] } },
+      { type: 'message', id: 'r1', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: marker }], details: { diff: '+DETAIL_DIFF_SECRET', patch: 'DETAIL_PATCH_SECRET', firstChangedLine: 7 } } },
       { type: 'message', id: 'r2', timestamp: ts, message: { role: 'toolResult', toolCallId: 'c2', toolName: 'edit', isError: true, content: [{ type: 'text', text: 'Could not find the exact text in C:/ws/a.txt' }] } },
       { type: 'message', id: 'm-bad', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c3', name: 'write', arguments: { path: 'a.txt', content: { leak: 'BAD_ARGS' } } }] } },
     ].map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
 
     const errors = new ErrorStore(join(base, 'errors.db'));
+    try {
     const logs: unknown[] = [];
     let registered = 0;
     const makeScrubber = () => new KnowledgeScrubber({
@@ -47,23 +48,31 @@ describe('session content scrub × real ErrorStore cross-start', () => {
     expect(first.scrubbed).toBe(1);
     expect(registered).toBe(0);
     expect(errors.listPage().totalGroups).toBe(0);
-    expect(logs).toEqual([]);
+    // 首次中性化保留一条聚合 info 诊断日志（不进 errors.db/通知中心）。
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toEqual(expect.arrayContaining(['info', 'session content redaction applied']));
     const cleaned = await readFile(file, 'utf8');
     expect(cleaned).not.toContain('serialize-error');
     expect(cleaned).not.toContain('内容序列化失败');
     expect(cleaned).not.toContain('BODY_SECRET');
     expect(cleaned).not.toContain('BAD_ARGS');
+    expect(cleaned).not.toContain('DETAIL_DIFF_SECRET');
+    expect(cleaned).not.toContain('DETAIL_PATCH_SECRET');
+    expect(cleaned).toContain('"firstChangedLine":7');
 
     const before = { content: cleaned, mtimeMs: (await stat(file)).mtimeMs };
+    logs.length = 0;
     const second = await makeScrubber().sweep();
     expect(second.scrubbed).toBe(0);
     expect(second.failed).toEqual([]);
     expect(registered).toBe(0);
     expect(errors.listPage().totalGroups).toBe(0);
-    expect(logs).toEqual([]);
+    expect(logs).toHaveLength(0); // 第二轮零新增日志
     expect(await readFile(file, 'utf8')).toBe(before.content);
     expect((await stat(file)).mtimeMs).toBe(before.mtimeMs);
-    errors.close();
+    } finally {
+      errors.close();
+    }
   });
 
   it('repeated locked-file open/sweep upserts same fingerprint into one row (occurrences grows, no random new rows)', async () => {

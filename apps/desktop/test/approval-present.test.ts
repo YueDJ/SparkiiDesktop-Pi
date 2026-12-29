@@ -91,6 +91,22 @@ describe('present', () => {
     expect(personal.actions.trustDir).toBeNull();
   });
 
+  it('requireApproval is individual-only: never offers trust-dir/session memory or dead noise-reduction hints', () => {
+    const vm = present({
+      summary: '写入外部文件', risk: 'write', ruleId: 'profile.require-approval',
+      capability: 'fs.write', resourceKind: 'path', memoryEligible: null, individualOnly: true,
+      preview: { kind: 'text', lines: ['C:/outside/a.txt'] },
+    });
+    expect(vm.individualOnly).toBe(true);
+    expect(vm.actions.session).toBeNull();
+    expect(vm.actions.trustDir).toBeNull();
+    expect(vm.actions.allowOnce).toBe('仅本次');
+    expect(vm.noiseHint).toContain('Profile 要求每次确认');
+    expect(vm.noiseHint).toContain('不可批量');
+    expect(vm.noiseHint).not.toContain('信任此目录');
+    expect(vm.subtitle).toContain('每次确认');
+  });
+
   it('partitions pending proposals by chrome mode', () => {
     const write = { id: 'w', summary: '写入', risk: 'write' };
     const high = { id: 'h', summary: '删除', risk: 'high-risk' };

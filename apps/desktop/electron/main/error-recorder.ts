@@ -5,6 +5,7 @@
  */
 export {
   recordError,
+  recordErrorSafe,
   createErrorRecorder,
   onErrorRecorded,
   setErrorRecordedSink,

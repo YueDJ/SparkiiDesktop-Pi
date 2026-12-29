@@ -1029,7 +1029,7 @@ export interface SparkiiApi {
   probeOntologyGraph(): Promise<OntologyGraphProbeResult>;
   listPendingApprovals(): Promise<unknown[]>;
   decideApproval(id: string, approved: boolean, note?: string, approvalScope?: 'once' | 'session' | 'trust-dir'): Promise<unknown>;
-  decideApprovalsBatch?(ids: string[], approved: boolean, note?: string): Promise<{ ok: true; results: Array<{ id: string; status: 'approved' | 'denied' | 'skipped' | 'failed'; error?: string }>; decided: number; skippedHighRisk: number }>;
+  decideApprovalsBatch?(ids: string[], approved: boolean, note?: string): Promise<{ ok: true; results: Array<{ id: string; status: 'approved' | 'denied' | 'skipped' | 'failed'; error?: string }>; decided: number; skippedHighRisk: number; skippedRequiresIndividual?: number }>;
   listSessionApprovals?(): Promise<SessionApprovalView[]>;
   revokeSessionApproval?(input: { sessionId: string; kind: 'shell' | 'tool'; toolName?: string; resourceKey?: string }): Promise<{ ok: boolean; revoked?: boolean }>;
   revokeAllSessionApprovals?(sessionId: string): Promise<{ ok: boolean; revoked?: number }>;

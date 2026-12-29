@@ -43,18 +43,101 @@ function groupKey(rec: ErrorRecord): string {
   return rec.fingerprint ?? rec.id;
 }
 
-function mergeRecords(records: ErrorRecord[], incoming: ErrorRecord): { records: ErrorRecord[]; previous?: ErrorRecord; added: boolean } {
-  const key = groupKey(incoming);
-  const idx = records.findIndex((r) => groupKey(r) === key || r.id === incoming.id
-    || (incoming.clientRequestId !== undefined && r.clientRequestId === incoming.clientRequestId)
-    || (r.clientRequestId !== undefined && incoming.id === r.clientRequestId));
-  if (idx >= 0) {
-    const previous = records[idx]!;
-    const next = [...records];
-    next[idx] = { ...previous, ...incoming };
-    return { records: next, previous, added: false };
+function countUnread(records: ErrorRecord[]): number {
+  return records.reduce((sum, rec) => sum + (rec.read ? 0 : 1), 0);
+}
+
+/** 兜底按 groupKey 去重：同 fingerprint（或同 id）只留一条，优先保留权威/未临时行。 */
+function dedupeRecords(records: ErrorRecord[]): ErrorRecord[] {
+  const out: ErrorRecord[] = [];
+  const index = new Map<string, number>();
+  for (const rec of records) {
+    const key = groupKey(rec);
+    const existingIdx = index.get(key);
+    if (existingIdx === undefined) {
+      index.set(key, out.length);
+      out.push(rec);
+      continue;
+    }
+    const prev = out[existingIdx]!;
+    const preferred = prev.fingerprint ? prev : rec.fingerprint ? rec : prev;
+    const other = preferred === prev ? rec : prev;
+    out[existingIdx] = {
+      ...other,
+      ...preferred,
+      // 保留更早的 clientRequestId 关联与更完整的聚合信息
+      clientRequestId: preferred.clientRequestId ?? other.clientRequestId,
+      occurrences: Math.max(1, preferred.occurrences ?? 1, other.occurrences ?? 1),
+      firstSeen: Math.min(
+        preferred.firstSeen ?? preferred.createdAt,
+        other.firstSeen ?? other.createdAt,
+      ),
+      lastSeen: Math.max(
+        preferred.lastSeen ?? preferred.createdAt,
+        other.lastSeen ?? other.createdAt,
+      ),
+    };
   }
-  return { records: [incoming, ...records], added: true };
+  return out;
+}
+
+interface MergeOutcome {
+  records: ErrorRecord[];
+  previous?: ErrorRecord;
+  added: boolean;
+  removedTemps: ErrorRecord[];
+}
+
+/**
+ * 把 incoming（主进程权威记录或加载页记录）合并进本地列表：
+ *  - 命中优先级：fingerprint 精确匹配 → 需要清理的乐观临时行（同 id / clientRequestId）→ 无 fingerprint 的 id 匹配；
+ *  - 若同时存在旧聚合行 + 乐观临时行，合并成一条并删除临时/重复行；
+ *  - 不在这里做未读增量，调用方按 records + hidden 计数统一重算。
+ */
+function mergeIncoming(records: ErrorRecord[], incoming: ErrorRecord, opts: { tempIds?: string[] } = {}): MergeOutcome {
+  const tempIds = new Set(opts.tempIds ?? []);
+  const incomingId = incoming.id;
+  if (incoming.clientRequestId) tempIds.add(incoming.clientRequestId);
+  const isTempMatch = (rec: ErrorRecord): boolean =>
+    !rec.fingerprint && (
+      tempIds.has(rec.id)
+      || (rec.clientRequestId !== undefined && tempIds.has(rec.clientRequestId))
+      || rec.id === incomingId
+      || (incoming.clientRequestId !== undefined && rec.clientRequestId === incoming.clientRequestId)
+    );
+  const removedTemps = records.filter(isTempMatch);
+  const removeSet = new Set<ErrorRecord>(removedTemps);
+  if (incoming.fingerprint) {
+    const fpMatches = records.filter((r) => r.fingerprint === incoming.fingerprint);
+    if (fpMatches.length > 0) {
+      const primary = fpMatches[0]!;
+      for (const match of fpMatches) removeSet.add(match);
+      const merged: ErrorRecord = {
+        ...primary,
+        ...incoming,
+        clientRequestId: primary.clientRequestId ?? incoming.clientRequestId,
+        occurrences: Math.max(1, incoming.occurrences ?? primary.occurrences ?? 1),
+        firstSeen: Math.min(primary.firstSeen ?? primary.createdAt, incoming.firstSeen ?? incoming.createdAt),
+        lastSeen: Math.max(primary.lastSeen ?? primary.createdAt, incoming.lastSeen ?? incoming.createdAt),
+      };
+      const next = [merged, ...records.filter((r) => !removeSet.has(r))];
+      return { records: dedupeRecords(next), previous: primary, added: false, removedTemps };
+    }
+  }
+  if (removedTemps.length > 0) {
+    const primary = removedTemps[0]!;
+    const merged: ErrorRecord = {
+      ...primary,
+      ...incoming,
+      clientRequestId: primary.clientRequestId ?? incoming.clientRequestId,
+      occurrences: Math.max(1, incoming.occurrences ?? 1),
+      firstSeen: incoming.firstSeen ?? primary.firstSeen ?? incoming.createdAt,
+      lastSeen: incoming.lastSeen ?? incoming.lastSeen ?? incoming.createdAt,
+    };
+    const next = [merged, ...records.filter((r) => !removeSet.has(r))];
+    return { records: dedupeRecords(next), previous: primary, added: false, removedTemps };
+  }
+  return { records: dedupeRecords([incoming, ...records]), previous: undefined, added: true, removedTemps: [] };
 }
 
 export function createMemoryErrorStore(): ErrorStoreAdapter {
@@ -62,8 +145,9 @@ export function createMemoryErrorStore(): ErrorStoreAdapter {
   let seq = 0;
   const listeners = new Set<(record: ErrorRecord) => void>();
   const upsert = (rec: Omit<ErrorRecord, 'read'>): ErrorRecord => {
-    const fingerprint = rec.fingerprint ?? `mem-${rec.message.length}-${rec.source}`;
-    const existing = records.find((r) => (r.fingerprint ?? r.id) === fingerprint);
+    const fingerprint = rec.fingerprint
+      ?? `mem:${rec.component ?? ''}|${rec.errorCode ?? ''}|${rec.source}|${rec.messageTemplate ?? rec.message}`;
+    const existing = records.find((r) => r.fingerprint === fingerprint);
     if (existing) {
       const next: ErrorRecord = {
         ...existing,
@@ -171,38 +255,48 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const [hasMore, setHasMore] = useState(false);
   const [toast, setToast] = useState<ErrorRecord | null>(null);
   const recordsRef = useRef<ErrorRecord[]>([]);
+  const hiddenUnreadRef = useRef(0);
+  const hiddenTotalRef = useRef(0);
   const unreadRef = useRef(0);
   const totalRef = useRef(0);
 
+  /** 统一发布：未读/总数 = 分页页外隐藏部分 + 当前已加载去重列表重算，避免增量 ±1 漂移。 */
   const publish = useCallback((
     nextRecords: ErrorRecord[],
-    nextUnread: number,
-    nextTotal: number,
+    hidden?: { unread?: number; total?: number },
   ) => {
-    recordsRef.current = nextRecords;
-    unreadRef.current = Math.max(0, nextUnread);
-    totalRef.current = Math.max(nextRecords.length, nextTotal);
-    setRecords(nextRecords);
-    setUnreadGroups(unreadRef.current);
-    setTotalGroups(totalRef.current);
+    if (hidden?.unread !== undefined) hiddenUnreadRef.current = Math.max(0, hidden.unread);
+    if (hidden?.total !== undefined) hiddenTotalRef.current = Math.max(0, hidden.total);
+    const deduped = dedupeRecords(nextRecords);
+    const unread = hiddenUnreadRef.current + countUnread(deduped);
+    const total = Math.max(deduped.length, hiddenTotalRef.current + deduped.length);
+    recordsRef.current = deduped;
+    unreadRef.current = unread;
+    totalRef.current = total;
+    setRecords(deduped);
+    setUnreadGroups(unread);
+    setTotalGroups(total);
   }, []);
 
   const applyServerRecord = useCallback((incoming: ErrorRecord, opts: { announce?: boolean } = {}) => {
-    const result = mergeRecords(recordsRef.current, incoming);
-    let unread = unreadRef.current;
-    let total = totalRef.current;
-    if (result.added) {
-      total += 1;
-      if (!incoming.read) unread += 1;
-    } else if (result.previous && result.previous.read !== incoming.read) {
-      unread += incoming.read ? -1 : 1;
-    }
-    publish(result.records, unread, total);
+    const outcome = mergeIncoming(recordsRef.current, incoming);
+    publish(outcome.records);
     setToast((cur) => {
-      const matches = cur && (cur.id === incoming.id || groupKey(cur) === groupKey(incoming)
-        || (incoming.clientRequestId !== undefined && cur.clientRequestId === incoming.clientRequestId));
-      if (matches) return incoming;
-      if ((opts.announce ?? true) && result.added && !incoming.read) return incoming;
+      const matches = cur && (
+        cur.id === incoming.id
+        || groupKey(cur) === groupKey(incoming)
+        || (incoming.clientRequestId !== undefined && cur.clientRequestId === incoming.clientRequestId)
+      );
+      const previous = outcome.previous;
+      const wasRead = previous?.read === true && previous.fingerprint === incoming.fingerprint;
+      const recurringUnread = previous !== undefined
+        && previous.fingerprint === incoming.fingerprint
+        && !previous.read && !incoming.read && (incoming.occurrences ?? 1) > 1;
+      if (matches) {
+        if (incoming.read || recurringUnread) return null;
+        return incoming;
+      }
+      if ((opts.announce ?? true) && !incoming.read && (outcome.added || wasRead)) return incoming;
       return cur;
     });
   }, [publish]);
@@ -211,15 +305,13 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     let cancelled = false;
     const applyLoaded = (list: ErrorRecord[], pageUnread?: number, pageTotal?: number, pageHasMore?: boolean) => {
       if (cancelled) return;
-      const merged = [...recordsRef.current];
+      let merged = [...recordsRef.current];
       for (const rec of list) {
-        const result = mergeRecords(merged, rec);
-        if (result.added) merged.unshift(rec);
-        else merged.splice(0, merged.length, ...result.records);
+        merged = mergeIncoming(merged, rec).records;
       }
-      const unread = pageUnread ?? merged.filter((r) => !r.read).length;
-      const total = pageTotal ?? merged.length;
-      publish(merged, unread, total);
+      const hiddenUnread = pageUnread === undefined ? 0 : Math.max(0, pageUnread - countUnread(merged));
+      const hiddenTotal = pageTotal === undefined ? 0 : Math.max(0, pageTotal - merged.length);
+      publish(merged, { unread: hiddenUnread, total: hiddenTotal });
       setHasMore(pageHasMore === true);
     };
     store.loadPage({ limit: 500 }).then((page) => applyLoaded(page.items, page.unreadGroups, page.totalGroups, page.hasMore)).catch(() => {});
@@ -228,9 +320,10 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   }, [store, applyServerRecord, publish]);
 
   const reportError = useCallback((message: string, opts?: { source?: string; id?: string; errorCode?: string; component?: string }) => {
+    const clientRequestId = makeId();
     const optimistic: ErrorRecord = {
-      id: opts?.id ?? makeId(),
-      clientRequestId: opts?.id ?? makeId(),
+      id: opts?.id ?? clientRequestId,
+      clientRequestId,
       message,
       source: opts?.source ?? '通用智能体',
       createdAt: Date.now(),
@@ -238,33 +331,30 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
       ...(opts?.errorCode ? { errorCode: opts.errorCode } : {}),
       ...(opts?.component ? { component: opts.component } : {}),
     };
-    const existing = recordsRef.current.find((r) => r.id === optimistic.id);
+    const existing = recordsRef.current.find((r) => r.id === optimistic.id
+      || (r.clientRequestId !== undefined && r.clientRequestId === optimistic.clientRequestId));
     if (!existing) {
-      publish([optimistic, ...recordsRef.current], unreadRef.current + 1, totalRef.current + 1);
+      publish([optimistic, ...recordsRef.current]);
       setToast(optimistic);
     }
     store.append(optimistic).then((authoritative) => {
       // 兼容旧测试 mock 返回空占位：只有带回真实消息/指纹的权威记录才替换乐观行。
       if (!authoritative || (!authoritative.message && !authoritative.fingerprint)) return;
-      // 主进程聚合记录为唯一真相：按 fingerprint/id/clientRequestId 替换乐观临时行，不双行/双计数。
-      const before = recordsRef.current;
-      const temp = before.find((r) => r.id === optimistic.id && !r.fingerprint);
-      const otherExisting = before.find((r) => r !== temp
-        && (groupKey(r) === groupKey(authoritative) || r.id === authoritative.id));
-      const remaining = temp ? before.filter((r) => r !== temp) : before;
-      const merged = mergeRecords(remaining, authoritative);
-      let unread = unreadRef.current - (temp && !temp.read ? 1 : 0);
-      if (otherExisting) {
-        if (otherExisting.read !== authoritative.read) unread += authoritative.read ? -1 : 1;
-      } else if (!authoritative.read) {
-        unread += 1;
-      }
-      const total = Math.max(merged.records.length, totalRef.current - (temp ? 1 : 0) + (otherExisting ? 0 : 1));
-      publish(merged.records, unread, total);
-      const recurring = (authoritative.occurrences ?? 1) > 1;
+      const outcome = mergeIncoming(recordsRef.current, authoritative, {
+        tempIds: [optimistic.id, optimistic.clientRequestId!],
+      });
+      publish(outcome.records);
       setToast((cur) => {
-        if (cur?.id === optimistic.id || cur?.id === authoritative.id) return recurring ? null : authoritative;
-        return cur;
+        const matches = cur && (cur.id === optimistic.id || cur.id === authoritative.id
+          || cur.clientRequestId === optimistic.clientRequestId);
+        if (!matches) return cur;
+        // notifier 已先把权威 toast（带编号/指纹）呈现出来：保留它，避免随后 promise 到达又清掉。
+        if (cur.id === authoritative.id && (cur.problemCode !== undefined || cur.fingerprint !== undefined)) return cur;
+        const previous = outcome.previous;
+        const previousUnreadSameGroup = previous !== undefined && previous.fingerprint === authoritative.fingerprint && !previous.read;
+        const recurringUnread = previousUnreadSameGroup && (authoritative.occurrences ?? 1) > 1 && !authoritative.read;
+        if (authoritative.read || recurringUnread) return null;
+        return authoritative;
       });
     }).catch(() => {});
   }, [store, publish]);
@@ -276,13 +366,12 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const clearOne = useCallback((id: string) => {
     const target = recordsRef.current.find((r) => r.id === id);
     if (!target) return;
-    const next = recordsRef.current.filter((r) => r.id !== id);
-    publish(next, unreadRef.current - (target.read ? 0 : 1), totalRef.current - 1);
+    publish(recordsRef.current.filter((r) => r.id !== id));
     store.clearOne(id).catch(() => {});
   }, [store, publish]);
 
   const clearAll = useCallback(() => {
-    publish([], 0, 0);
+    publish([], { unread: 0, total: 0 });
     setHasMore(false);
     setToast(null);
     store.clearAll().catch(() => {});
@@ -291,19 +380,18 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const loadMore = useCallback(() => {
     if (!hasMore) return;
     store.loadPage({ limit: 500, offset: recordsRef.current.length }).then((page) => {
-      const merged = [...recordsRef.current];
-      for (const rec of page.items) {
-        const result = mergeRecords(merged, rec);
-        merged.splice(0, merged.length, ...result.records);
-      }
-      publish(merged, page.unreadGroups, page.totalGroups);
+      let merged = [...recordsRef.current];
+      for (const rec of page.items) merged = mergeIncoming(merged, rec).records;
+      const hiddenUnread = Math.max(0, page.unreadGroups - countUnread(merged));
+      const hiddenTotal = Math.max(0, page.totalGroups - merged.length);
+      publish(merged, { unread: hiddenUnread, total: hiddenTotal });
       setHasMore(page.hasMore);
     }).catch(() => {});
   }, [hasMore, store, publish]);
 
   const markAllRead = useCallback(() => {
     const next = recordsRef.current.map((r) => (r.read ? r : { ...r, read: true }));
-    publish(next, 0, totalRef.current);
+    publish(next, { unread: 0, total: totalRef.current });
     store.markAllRead().catch(() => {});
   }, [store, publish]);
 

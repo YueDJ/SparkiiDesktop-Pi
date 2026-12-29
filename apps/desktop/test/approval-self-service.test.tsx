@@ -119,6 +119,64 @@ describe('approvals self-service noise reduction', () => {
     expect(decideApprovalsBatch.mock.calls[0]![1]).toBe(true);
   });
 
+  it('requireApproval proposals are never included in batch and show individual-only group', async () => {
+    const decideApprovalsBatch = vi.fn(async (ids: string[], approved: boolean) => ({
+      ok: true,
+      results: ids.map((id) => ({ id, status: approved ? 'approved' : 'denied' })),
+      decided: ids.length,
+      skippedHighRisk: 0,
+      skippedRequiresIndividual: 0,
+    }));
+    const api = {
+      listPendingApprovals: async () => [
+        proposal({ id: 'w1', requestId: 'r1', summary: '普通写入' }),
+        proposal({
+          id: 'req1', requestId: 'rq', summary: 'Profile 要求逐条确认', risk: 'write',
+          ruleId: 'profile.require-approval', individualOnly: true,
+          capability: 'fs.write', resourceKind: 'path', memoryEligible: null,
+        }),
+      ],
+      decideApproval: vi.fn(async () => ({})),
+      decideApprovalsBatch,
+      on: () => () => {},
+    };
+    render(
+      <ApprovalInboxProvider api={api as never}>
+        <ApprovalDrawer open currentSessionId="s1" onClose={() => {}} />
+      </ApprovalInboxProvider>,
+    );
+    await screen.findAllByTestId('approval-queue-item');
+    expect(screen.getByTestId('approval-individual-group').textContent).toContain('Profile 要求逐条确认');
+    // requireApproval 卡片不提供信任目录/会话允许
+    const requireCard = screen.getByText('Profile 要求逐条确认').closest('.ui-approval-queue-item')!;
+    expect(requireCard.textContent).not.toContain('信任此目录');
+    expect(requireCard.textContent).not.toContain('本会话允许');
+    expect(requireCard.textContent).toContain('不可批量');
+    fireEvent.click(screen.getByText('全部允许（普通）'));
+    await waitFor(() => expect(decideApprovalsBatch).toHaveBeenCalled());
+    expect(decideApprovalsBatch.mock.calls[0]![0]).toEqual(['w1']);
+  });
+
+  it('pausing auto-popup still surfaces requireApproval proposals (cannot be paused/dismissed away)', async () => {
+    const { channels } = makeAppApi();
+    render(<App />);
+    await screen.findByTestId('home-greeting');
+    act(() => { channels['approval'](proposal({ id: 'w1', requestId: 'r1', summary: '普通一' })); });
+    const drawer = await screen.findByRole('dialog', { name: '需要你确认' });
+    fireEvent.click(within(drawer).getByRole('button', { name: /暂停自动弹出/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull());
+    act(() => { channels['approval'](proposal({ id: 'w2', requestId: 'r2', summary: '普通二' })); });
+    expect(screen.queryByRole('dialog', { name: '需要你确认' })).toBeNull();
+    act(() => { channels['approval'](proposal({
+      id: 'req2', requestId: 'rq2', summary: 'Profile 强制逐条', risk: 'write',
+      ruleId: 'profile.require-approval', individualOnly: true, capability: 'fs.write',
+      resourceKind: 'path', memoryEligible: null,
+    })); });
+    const reopened = await screen.findByRole('dialog', { name: '需要你确认' });
+    expect(within(reopened).getByText('Profile 强制逐条')).toBeTruthy();
+    expect(within(reopened).getByTestId('approval-individual-group').textContent).toContain('不可暂停');
+  });
+
   it('ApprovalCard high-risk never offers session/trust/batch-escaping actions', () => {
     render(<ApprovalCard proposal={proposal({ risk: 'high-risk', summary: '永久删除', memoryEligible: 'session-shell' }) as never} />);
     expect(screen.getByTestId('approval-noise-hint').textContent).toContain('不可关闭');

@@ -16,7 +16,7 @@ import { loadSettings, type AppSettings } from './settings.js';
 import { profilePoolMeta } from './pool-meta.js';
 import { LOCAL_FALLBACK_DISABLED_MESSAGE, PLATFORM_CONFIG_UNAVAILABLE_MESSAGE, PLATFORM_PROVIDER_ID } from './platform-llm.js';
 import { stripDoneSentinelsForProvider } from '@sparkii/ui/trailing-sentinel';
-import { recordError } from './error-store.js';
+import { recordErrorSafe } from './error-store.js';
 
 export interface BrokerMeta {
   sessionId: string;
@@ -812,7 +812,7 @@ function createStepJournal(
     let fingerprint: string | undefined;
     let errorRecord: unknown;
     if (rt.errors) {
-      const rec = recordError(rt.errors, { id: errorId, message: text, source, component: 'workflow', errorCode: 'WORKFLOW_ENTRY_APPEND_FAILED', sessionId });
+      const rec = recordErrorSafe(rt.errors, { id: errorId, message: text, source, component: 'workflow', errorCode: 'WORKFLOW_ENTRY_APPEND_FAILED', sessionId });
       errorId = rec.errorId;
       problemCode = rec.problemCode;
       traceId = rec.traceId;

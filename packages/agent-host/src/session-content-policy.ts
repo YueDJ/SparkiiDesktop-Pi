@@ -44,6 +44,7 @@ export interface SessionContentPolicyResult {
   remove?: true;
   severity?: SessionContentPolicySeverity;
   diagnostic?: SessionContentPolicyDiagnostic;
+  diagnostics?: SessionContentPolicyDiagnostic[];
   /** 仅真正内部序列化失败（如 JSON.stringify 抛错/循环引用）才填 error/errors。 */
   error?: SessionContentPolicyError;
   errors?: SessionContentPolicyError[];
@@ -220,7 +221,7 @@ interface WriteResultScrub {
   errors?: SessionContentPolicyError[];
 }
 
-function scrubWriteEditToolResult(message: Record<string, unknown>): WriteResultScrub {
+function scrubWriteEditContent(message: Record<string, unknown>): WriteResultScrub {
   const diagnostics: SessionContentPolicyDiagnostic[] = [];
   const hasContent = Object.prototype.hasOwnProperty.call(message, 'content');
   if (!hasContent) return { message, changed: false, action: 'unchanged', diagnostics };
@@ -328,6 +329,103 @@ function scrubWriteEditToolResult(message: Record<string, unknown>): WriteResult
 
   if (!changed) return { message, changed: false, action: 'unchanged', diagnostics };
   return { message: { ...message, content }, changed: true, action, diagnostics };
+}
+
+export const OMITTED_DETAILS_NOTE = '工具差异/正文细节已省略';
+
+const SAFE_DETAILS_KEYS = new Set([
+  'redacted', 'note', 'firstChangedLine', 'bytes', 'lineCount', 'ok', 'path', 'backupPath',
+  'sha256', 'sha256Before', 'sha256After', 'truncated', 'status', 'kind', 'engine', 'format',
+]);
+
+function isSensitiveDetailsKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return /(?:diff|patch|oldtext|newtext|content|body|text|lines|preview|before|after|edits|output|raw|data)/.test(lower);
+}
+
+function scrubDetailsObject(input: Record<string, unknown>, depth = 0): { value: Record<string, unknown>; changed: boolean; omitted: boolean } {
+  if (depth > 4) return { value: { redacted: 'omitted', note: OMITTED_DETAILS_NOTE }, changed: true, omitted: true };
+  let changed = false;
+  let omitted = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(input)) {
+    if (isSensitiveDetailsKey(key)) {
+      changed = true;
+      omitted = true;
+      continue;
+    }
+    if (SAFE_DETAILS_KEYS.has(key)) {
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val === null) {
+        out[key] = val;
+      } else {
+        changed = true;
+        omitted = true;
+      }
+      continue;
+    }
+    if (isRecord(val)) {
+      const nested = scrubDetailsObject(val, depth + 1);
+      if (nested.changed) changed = true;
+      if (nested.omitted) omitted = true;
+      if (Object.keys(nested.value).length > 0) out[key] = nested.value;
+      continue;
+    }
+    if (Array.isArray(val)) {
+      changed = true;
+      omitted = true;
+      continue;
+    }
+    // 未知标量：只保留短的安全不透明值（数字/布尔/短枚举），字符串一律视为潜在正文 fail-closed。
+    if (typeof val === 'number' || typeof val === 'boolean' || val === null) {
+      out[key] = val;
+      continue;
+    }
+    changed = true;
+    omitted = true;
+  }
+  if (omitted) {
+    if (!('redacted' in out)) out.redacted = 'omitted';
+    if (!('note' in out)) out.note = OMITTED_DETAILS_NOTE;
+  }
+  return { value: out, changed, omitted };
+}
+
+function scrubWriteEditDetails(message: Record<string, unknown>): { details: unknown; changed: boolean; action: SessionContentPolicyAction; diagnostic?: SessionContentPolicyDiagnostic } {
+  if (!Object.prototype.hasOwnProperty.call(message, 'details')) return { details: message.details, changed: false, action: 'unchanged' };
+  const details = message.details;
+  if (details === undefined) return { details, changed: false, action: 'unchanged' };
+  if (!isRecord(details)) {
+    if (details === null) return { details, changed: false, action: 'unchanged' };
+    return {
+      details: { redacted: 'omitted', note: OMITTED_DETAILS_NOTE },
+      changed: true,
+      action: 'omitted',
+      diagnostic: { code: 'write-result-details-omitted', severity: 'info', message: 'write/edit toolResult details 非对象，已 fail-closed 省略' },
+    };
+  }
+  const scrubbed = scrubDetailsObject(details);
+  if (!scrubbed.changed) return { details, changed: false, action: 'unchanged' };
+  return {
+    details: scrubbed.value,
+    changed: true,
+    action: scrubbed.omitted ? 'omitted' : 'redacted',
+    diagnostic: { code: 'write-result-details-omitted', severity: 'info', message: 'write/edit toolResult details 中的 diff/patch/正文已安全省略' },
+  };
+}
+
+function scrubWriteEditToolResult(message: Record<string, unknown>): WriteResultScrub {
+  const content = scrubWriteEditContent(message);
+  const details = scrubWriteEditDetails(message);
+  if (!content.changed && !details.changed) return { message, changed: false, action: 'unchanged', diagnostics: [] };
+  const diagnostics = [...content.diagnostics];
+  if (details.diagnostic) diagnostics.push(details.diagnostic);
+  const action: SessionContentPolicyAction = details.action === 'omitted' || content.action === 'omitted'
+    ? 'omitted'
+    : content.action !== 'unchanged' ? content.action : details.action;
+  const nextMessage = details.changed
+    ? { ...content.message, details: details.details }
+    : content.message;
+  return { message: nextMessage, changed: true, action, diagnostics };
 }
 
 function omittedArgs(
@@ -541,12 +639,14 @@ function redactSessionEntryForPersistenceInner(entry: unknown, now = Date.now())
         return { ...block, arguments: result.args };
       });
       if (!changed) return resultMeta(entry, false, 'unchanged');
-      return resultMeta(
+      const res = resultMeta(
         { ...entry, message: { ...message, content } },
         true,
         action,
         diagnostic,
       );
+      if (diagnostic) res.diagnostics = [diagnostic];
+      return res;
     }
     if (message.role === 'toolResult') {
       const scrubbed = scrubToolResultMessage(message, expired);
@@ -557,7 +657,9 @@ function redactSessionEntryForPersistenceInner(entry: unknown, now = Date.now())
         const rank = { info: 0, warn: 1, error: 2 } as const;
         return rank[item.severity] >= rank[current.severity] ? item : current;
       }, scrubbed.diagnostic);
-      return resultMeta({ ...entry, message: scrubbed.message }, true, scrubbed.action, worst);
+      const res = resultMeta({ ...entry, message: scrubbed.message }, true, scrubbed.action, worst);
+      res.diagnostics = diagnostics.length > 0 ? diagnostics : (worst ? [worst] : undefined);
+      return res;
     }
     return resultMeta(entry, false, 'unchanged');
   } catch (error) {
@@ -637,7 +739,10 @@ function keysOnly(record: Record<string, unknown>, allowed: string[]): boolean {
 
 function repairToolResultText(message: Record<string, unknown>, toolName: string): Record<string, unknown> {
   if (message.role !== 'toolResult') return message;
-  const content = message.content;
+  let working = message;
+  const detailsScrub = scrubWriteEditDetails(message);
+  if (detailsScrub.changed) working = { ...working, details: detailsScrub.details };
+  const content = working.content;
   const texts: string[] = [];
   if (typeof content === 'string') texts.push(content);
   else if (Array.isArray(content)) {
@@ -646,20 +751,20 @@ function repairToolResultText(message: Record<string, unknown>, toolName: string
     }
   }
   const combined = texts.join('\n');
-  const needsRepair = texts.some(legacyMarkerText) || (toolName === 'write' || toolName === 'edit');
-  if (!needsRepair) return message;
   const isWriteEdit = toolName === 'write' || toolName === 'edit';
+  const needsRepair = texts.some(legacyMarkerText) || isWriteEdit;
+  if (!needsRepair) return working;
   if (isWriteEdit && combined && !texts.some(legacyMarkerText)) {
-    // 正常 write/edit 结果（成功 ack / 错误摘要）保留原语义，不伪造。
-    return message;
+    // 正常 write/edit 结果（成功 ack / 错误摘要）保留原语义；details 已单独剥除。
+    return working;
   }
-  const failure = message.isError === true;
+  const failure = working.isError === true;
   const replacement = isWriteEdit
     ? (failure
       ? '{"ok":false,"error":"历史写入失败结果已省略，请重新执行确认","omitted":true}'
       : '{"ok":true,"omitted":true,"note":"历史写入结果已省略；文件当前状态请重新 read"}')
     : OMITTED_TOOL_RESULT;
-  if (typeof content === 'string') return { ...message, content: replacement };
+  if (typeof content === 'string') return { ...working, content: replacement };
   if (Array.isArray(content)) {
     const replaced = content.map((part) => {
       if (isRecord(part) && part.type === 'text' && typeof part.text === 'string' && (legacyMarkerText(part.text) || isWriteEdit)) {
@@ -667,9 +772,9 @@ function repairToolResultText(message: Record<string, unknown>, toolName: string
       }
       return part;
     });
-    return { ...message, content: replaced.length ? replaced : [{ type: 'text', text: replacement }] };
+    return { ...working, content: replaced.length ? replaced : [{ type: 'text', text: replacement }] };
   }
-  return { ...message, content: [{ type: 'text', text: replacement }] };
+  return { ...working, content: [{ type: 'text', text: replacement }] };
 }
 
 /**
@@ -725,6 +830,7 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
   });
 
   // Pass 2：删除无主 toolResult；为缺失结果的 toolCall 合成有界占位结果。
+  // 缺失结果时先把该 assistant 之后连续出现的现有 toolResult 原序输出，再追加缺失占位，避免顺序错位。
   const out: unknown[] = [];
   for (let i = 0; i < pass1.length; i += 1) {
     const message = pass1[i];
@@ -734,6 +840,8 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
         changed = true;
         continue; // 孤儿 toolResult：provider 协议会拒绝
       }
+      out.push(message);
+      continue;
     }
     if (isRecord(message) && message.role === 'assistant') {
       const blocks = Array.isArray(message.content)
@@ -749,33 +857,51 @@ export function normalizeHistoryMessagesForProvider(messages: unknown[]): unknow
         changed = true;
         continue;
       }
-    }
-    out.push(message);
-    if (isRecord(message) && message.role === 'assistant' && Array.isArray(message.content)) {
-      const missing = message.content
-        .filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'toolCall')
-        .filter((block) => typeof block.id === 'string' && block.id && !toolResultsById.has(block.id));
-      if (missing.length > 0) {
-        changed = true;
-        for (const block of missing) {
-          const toolName = String(block.name ?? '');
-          const isWriteEdit = toolName === 'write' || toolName === 'edit';
-          out.push({
-            role: 'toolResult',
-            toolCallId: block.id,
-            toolName,
-            content: [{
-              type: 'text',
-              text: isWriteEdit
-                ? '{"ok":false,"omitted":true,"error":"历史工具结果缺失，请重新读取/执行确认"}'
-                : '{omitted:true,note:"历史工具结果缺失"}',
-            }],
-            isError: true,
-            timestamp: Date.now(),
-          });
+      out.push(message);
+      if (Array.isArray(message.content)) {
+        const contentBlocks: unknown[] = message.content;
+        const toolCalls = contentBlocks.filter((block): block is Record<string, unknown> =>
+          isRecord(block) && block.type === 'toolCall');
+        const missing = toolCalls.filter((block) => typeof block.id === 'string' && block.id && !toolResultsById.has(block.id));
+        if (missing.length > 0) {
+          // 先原序输出紧跟在 assistant 后的现有 toolResult（跳过孤儿）。
+          let j = i + 1;
+          while (j < pass1.length) {
+            const candidate = pass1[j];
+            if (!isRecord(candidate) || candidate.role !== 'toolResult') break;
+            const following = candidate;
+            const followingId = typeof following.toolCallId === 'string' ? following.toolCallId : '';
+            if (followingId && !toolCallIds.has(followingId)) {
+              changed = true;
+            } else {
+              out.push(following);
+            }
+            j += 1;
+          }
+          if (j > i + 1) i = j - 1;
+          changed = true;
+          for (const block of missing) {
+            const toolName = String(block.name ?? '');
+            const isWriteEdit = toolName === 'write' || toolName === 'edit';
+            out.push({
+              role: 'toolResult',
+              toolCallId: block.id,
+              toolName,
+              content: [{
+                type: 'text',
+                text: isWriteEdit
+                  ? '{"ok":false,"omitted":true,"error":"历史工具结果缺失，请重新读取/执行确认"}'
+                  : '{omitted:true,note:"历史工具结果缺失"}',
+              }],
+              isError: true,
+              timestamp: Date.now(),
+            });
+          }
         }
       }
+      continue;
     }
+    out.push(message);
   }
   return changed ? out : messages;
 }

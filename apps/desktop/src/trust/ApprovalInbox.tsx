@@ -124,13 +124,21 @@ export function ApprovalInboxProvider({ api, children }: { api: SparkiiApi; chil
   const decideMany = useCallback(async (ids: string[], approved: boolean, note?: string) => {
     const batch = (api as unknown as {
       decideApprovalsBatch?: (ids: string[], approved: boolean, note?: string) => Promise<{
-        ok: true; results: Array<{ id: string; status: string }>; decided: number; skippedHighRisk: number;
+        ok: true; results: Array<{ id: string; status: string }>; decided: number; skippedHighRisk: number; skippedRequiresIndividual?: number;
       }>;
     }).decideApprovalsBatch;
     if (typeof batch === 'function') {
       try {
         const res = await batch.call(api, ids, approved, note);
-        const removed = new Set(ids);
+        // 仅移除真正已决（approved/denied）的提案；skipped（高风险/requireApproval/已失效）保留在本地等待逐条处理。
+        const removed = new Set(
+          (res?.results ?? [])
+            .filter((item) => item.status === 'approved' || item.status === 'denied')
+            .map((item) => item.id),
+        );
+        for (const id of ids) {
+          if (!res?.results) removed.add(id); // 兼容旧 mock 未返回 results
+        }
         setProposals((prev) => {
           const next = new Map(prev);
           let changed = false;
@@ -140,7 +148,11 @@ export function ApprovalInboxProvider({ api, children }: { api: SparkiiApi; chil
           return changed ? next : prev;
         });
         for (const cb of decidedCbs.current) cb();
-        return { ok: true, decided: res?.decided ?? ids.length, skipped: res?.skippedHighRisk ?? 0 };
+        return {
+          ok: true,
+          decided: res?.decided ?? removed.size,
+          skipped: (res?.skippedHighRisk ?? 0) + (res?.skippedRequiresIndividual ?? 0),
+        };
       } catch (e) {
         return { ok: false, decided: 0, skipped: 0 };
       }
