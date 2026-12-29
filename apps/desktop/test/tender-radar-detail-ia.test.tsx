@@ -188,7 +188,7 @@ describe('④ 1024 窄形态：底部条与正文让位都由 CSS 负责', () =>
   }
 
   it('makes 下一步 a fixed bottom bar and reserves content clearance in the same breakpoint', () => {
-    const block = containerBlock(1060);
+    const block = containerBlock(960);
     expect(block).toMatch(/\.next-card\s*\{[^}]*position:fixed/);
     expect(block).toMatch(/\.next-card\s*\{[^}]*bottom:28px/);
     // 正文让位：条高 + FAB 既有让位，最后一行正文不会被条盖住。
@@ -201,7 +201,7 @@ describe('④ 1024 窄形态：底部条与正文让位都由 CSS 负责', () =>
   });
 
   it('compacts the narrow bar: one action row, one tight secondary row, reason only in title', () => {
-    const block = containerBlock(1060);
+    const block = containerBlock(960);
     // 说明文字在窄条里不占行：整条 card 的 title 带着它（组件里 title={reason}）。
     expect(block).toMatch(/\.next-reason \{ display:none; \}/);
     expect(SOURCE).toContain('aria-label="下一步" title={reason}');

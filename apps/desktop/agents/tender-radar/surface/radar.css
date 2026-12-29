@@ -935,9 +935,9 @@ input[type=checkbox] { accent-color:var(--accent); }
   color:var(--accent); text-decoration:underline; cursor:pointer;
 }
 
-/* 容器窄到 1024 窗宽（容器 ≈952）时：单栏、判断区在前、右栏置后、
+/* 容器窄到 960px（约 1024 窗宽以下，1280 窗口内容容器 ≈1040 不触发）时：单栏、判断区在前、右栏置后、
    「下一步」变底部常驻条。状态只用 CSS 表达：不用 JS 判断窗口宽度，也不靠 DOM 显隐。 */
-@container (max-width:1060px) {
+@container (max-width:960px) {
   .tender-radar .decision-body { grid-template-columns:minmax(0,1fr); }
   .tender-radar .decision-side { position:static; order:3; }
   .tender-radar .fact-strip { grid-template-columns:repeat(3,minmax(0,1fr)); }

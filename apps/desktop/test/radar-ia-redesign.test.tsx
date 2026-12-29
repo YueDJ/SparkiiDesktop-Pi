@@ -496,7 +496,8 @@ describe('UI 缺陷 · D9/#8/#9/#18 CSS 契约', () => {
   });
 
   it('#8 bottom fixed action bar reserves enough clearance for content', () => {
-    const block = radarCss.slice(radarCss.indexOf('@container (max-width:1060px)')).split('\n}')[0]!;
+    expect(radarCss).not.toMatch(/@container \(max-width:1060px\)/);
+    const block = radarCss.slice(radarCss.indexOf('@container (max-width:960px)')).split('\n}')[0]!;
     const clearance = /\.tender-radar \.report-wrap\s*\{\s*padding-bottom:calc\(var\(--fab-clearance\) \+ (\d+)px\)/.exec(block);
     expect(clearance).not.toBeNull();
     expect(Number(clearance![1])).toBeGreaterThanOrEqual(150);
@@ -584,14 +585,55 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
     }
   });
 
-  it('#8 1280×820 窄容器底部下一步条不覆盖正文：内容底部留白 ≥ 条高 + 28px', async () => {
+  it('#8 A6 1280×820（内容容器≈1040）与 1920×1080：next-card 不在覆盖流，正文卡片不与它重叠，操作按钮首屏可见可点', async () => {
     const markup = renderToStaticMarkup(
       <main className="tender-radar"><div className="radar-workspace"><div className="radar-content">
         <RadarDetail item={activeItem} items={[activeItem]} notes={[]} analysis={null} progress={null} busy={false} error={null}
           onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false} />
       </div></div></main>,
     );
-    await withPage(1280, 820, wrapHtml(markup, '.tender-radar{width:1040px;height:820px}'), async (page) => {
+    for (const setup of [{ width: 1280, height: 820, radarWidth: 1040 }, { width: 1920, height: 1080, radarWidth: 1920 }]) {
+      await withPage(setup.width, setup.height, wrapHtml(markup, `.tender-radar{width:${setup.radarWidth}px;height:${setup.height}px}`), async (page) => {
+        const m = await page.evaluate(() => {
+          const rectOf = (el: Element) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+          const next = document.querySelector('.next-card') as HTMLElement;
+          const pane = document.querySelector('.report-pane') as HTMLElement;
+          const cards = [...document.querySelectorAll('.decision-main > section')].map(rectOf);
+          const nextRect = rectOf(next);
+          const paneRect = rectOf(pane);
+          const overlaps = (a: typeof nextRect, b: typeof nextRect) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+          const gen = document.querySelector('[data-testid="generate-detail"]') as HTMLButtonElement | null;
+          const gr = gen?.getBoundingClientRect();
+          const hit = gr ? document.elementFromPoint(gr.left + gr.width / 2, gr.top + gr.height / 2) : null;
+          return {
+            position: getComputedStyle(next).position,
+            nextRect, paneRect, overlaps: cards.filter((card) => overlaps(card, nextRect)).length,
+            cardCount: cards.filter((card) => card.width > 0 && card.height > 0).length,
+            visibleNext: nextRect.top < window.innerHeight && nextRect.bottom > 0 && nextRect.width > 0,
+            genVisible: Boolean(gr && gr.width > 0 && gr.height > 0 && gr.top >= 0 && gr.bottom <= window.innerHeight),
+            genHit: Boolean(gen && hit && (hit === gen || gen.contains(hit))),
+            scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth,
+          };
+        });
+        expect(m.position).not.toBe('fixed');
+        expect(m.cardCount).toBeGreaterThan(0);
+        expect(m.overlaps).toBe(0);
+        expect(m.visibleNext).toBe(true);
+        expect(m.genVisible).toBe(true);
+        expect(m.genHit).toBe(true);
+        expect(m.scrollWidth).toBeLessThanOrEqual(m.innerWidth + 1);
+      });
+    }
+  });
+
+  it('#8 窄容器（800px）仍使用底部常驻条并预留足够内容底部留白', async () => {
+    const markup = renderToStaticMarkup(
+      <main className="tender-radar"><div className="radar-workspace"><div className="radar-content">
+        <RadarDetail item={activeItem} items={[activeItem]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+          onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false} />
+      </div></div></main>,
+    );
+    await withPage(1280, 820, wrapHtml(markup, '.tender-radar{width:800px;height:820px}'), async (page) => {
       const m = await page.evaluate(() => {
         const next = document.querySelector('.next-card') as HTMLElement;
         const wrap = document.querySelector('.report-wrap') as HTMLElement;
