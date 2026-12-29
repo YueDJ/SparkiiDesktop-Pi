@@ -18,7 +18,7 @@ import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js'
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import { RadarOpportunityDetail } from '../agents/tender-radar/surface/components/radar-opportunity-detail.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
-import { DEFAULT_FILTERS, writeConfirmCopy, type Opportunity } from '../agents/tender-radar/surface/model.js';
+import { DEFAULT_FILTERS, deadlineShort, writeConfirmCopy, type Opportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 import type { RadarCapabilitySnapshotLike } from '../agents/tender-radar/surface/capability-gates.js';
 import { installMemoryStorage } from './fixtures/memory-storage.js';
@@ -259,8 +259,10 @@ describe('IA 2 · 公告 Tab 信息层级 + D4 列表布局', () => {
     expect(table.querySelector('thead')?.textContent).not.toContain('商机');
     expect(table.querySelector('thead')?.textContent).toContain('公告');
     const row = screen.getByTestId('tender-row-tender_1');
-    expect(row.textContent).toContain('12-29 00:00');
+    // Timezone-independent: the product formats in the machine's local timezone.
+    expect(row.textContent).toContain(deadlineShort(TENDER.deadline));
     expect(row.textContent).not.toContain('T00:00:00');
+    expect(row.textContent).not.toContain(TENDER.deadline);
     expect(table.querySelector('colgroup')).toBeTruthy();
     // Stage/follow is a secondary entry to 我的跟进 detail, not hidden in the title.
     const badge = screen.getByTestId('opportunity-badge-tender_1');
