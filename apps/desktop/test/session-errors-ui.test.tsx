@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { StandardChatSurface } from '../src/surface/standard-chat.js';
+import { clearSessionErrorDismissals } from '../src/surface/session-error-dismissals.js';
 import BidChatSurface from '../agents/bid-writing/surface/bid-chat.js';
 import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
-import { ErrorProvider, createMemoryErrorStore, Shell, normalizeSessionEntries, useErrors } from '@sparkii/ui';
+import { ErrorProvider, applyChatEvent, createMemoryErrorStore, Shell, normalizeSessionEntries, useErrors } from '@sparkii/ui';
 
 afterEach(() => {
   cleanup();
   delete (window as any).sparkii;
+  for (const sessionId of ['s1', 's2', 's-other', 's-unstable', 's-ts', 's-switch']) {
+    clearSessionErrorDismissals(sessionId);
+  }
   try { localStorage.clear(); } catch { /* ignore */ }
 });
 
@@ -48,6 +52,15 @@ function props(session: any, over: Record<string, unknown> = {}) {
     agent: { id: 'general', name: '通用智能体', surfaceType: 'chat' },
     sessionId: 's1', mode: 'live' as const, session, actions, ...over,
   };
+}
+
+function dismissalStorageKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith('sparkii:chat-dismissed-errors:')) keys.push(key);
+  }
+  return keys;
 }
 
 async function sendText(text: string) {
@@ -274,6 +287,189 @@ describe('session/error visible & recoverable', () => {
 
     render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(raw), streaming: false, meta: {} }, { api, sessionId: 's-switch' })} />);
     expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+  });
+
+  it('BUG-3 dismissal storage stores only opaque ids (no body/error/path) and session deletion purges it', async () => {
+    const { api, channels } = makeApi();
+    const secretBody = 'SECRET_ASSISTANT_BODY_123';
+    const secretError = '400: SECRET_PROVIDER_ERR_C:/secret/path';
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f-secret', message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: secretBody }],
+        stopReason: 'error',
+        errorMessage: secretError,
+      } },
+    ];
+    // 旧版 v1 明文存储遗留：读取/关闭时应被清理，不再作为有效数据使用。
+    localStorage.setItem('sparkii:chat-dismissed-errors:v1:s1', JSON.stringify({
+      keys: [secretBody], reasons: [{ reason: secretError, at: 1 }],
+    }));
+    const entries = normalizeSessionEntries(raw);
+    const first = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    const stored = dismissalStorageKeys().map((key) => localStorage.getItem(key) ?? '').join('\n');
+    expect(stored).toContain('"version":2');
+    for (const secret of [secretBody, secretError, 'SECRET_PROVIDER_ERR', 'SECRET_ASSISTANT_BODY', 'C:/secret']) {
+      expect(stored).not.toContain(secret);
+    }
+    expect(dismissalStorageKeys().some((key) => key.endsWith(':s1'))).toBe(true);
+
+    // 主进程删除/隐私擦除会话发出 session-deleted：renderer 清对应 localStorage 键并取消抑制。
+    const onDeleted = channels['session-deleted'];
+    expect(typeof onDeleted).toBe('function');
+    act(() => { onDeleted?.({ sessionId: 's1' }); });
+    expect(dismissalStorageKeys().filter((key) => key.endsWith(':s1'))).toEqual([]);
+    // 未带标识的旧 key 也不复存在。
+    expect(localStorage.getItem('sparkii:chat-dismissed-errors:v1:s1')).toBeNull();
+    first.unmount();
+  });
+
+  it('BUG-3 localStorage write failure keeps in-memory dismissals across remount without leaking to other sessions', async () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    try {
+      const { api } = makeApi();
+      const raw = [
+        { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+        { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+        { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '再试' }] } },
+        { type: 'message', id: 'f2', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+      ];
+      const entries = normalizeSessionEntries(raw);
+      const first = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+      expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(2);
+      fireEvent.click(screen.getAllByTestId('chat-error-dismiss')[0]!);
+      expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+      expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+      first.unmount();
+
+      // 写 localStorage 抛错后，内存回退权威：重新挂载同会话仍全部关闭。
+      const reopened = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+      expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+      reopened.unmount();
+
+      // 另一个会话不受内存回退污染。
+      render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api, sessionId: 's-other' })} />);
+      expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(2);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('BUG-3 corrupted dismissal JSON degrades to in-memory fallback without reviving the closed error', async () => {
+    const { api } = makeApi();
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+    ];
+    const entries = normalizeSessionEntries(raw);
+    const first = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    first.unmount();
+    const key = dismissalStorageKeys().find((item) => item.endsWith(':s1'))!;
+    localStorage.setItem(key, '{broken-json');
+
+    render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+  });
+
+  it('BUG-3 expired dismissal records are pruned on read and the failure can surface again', async () => {
+    const { api } = makeApi();
+    const raw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '写方案' }] } },
+      { type: 'message', id: 'f1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+    ];
+    const entries = normalizeSessionEntries(raw);
+    const first = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    first.unmount();
+    const key = dismissalStorageKeys().find((item) => item.endsWith(':s1'))!;
+    const parsed = JSON.parse(localStorage.getItem(key) ?? '{}');
+    localStorage.setItem(key, JSON.stringify({ ...parsed, savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }));
+
+    render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('BUG-3 closing an old failure without timestamp does not suppress a later same-reason failure', async () => {
+    const { api } = makeApi();
+    const reason = 'Request timed out.';
+    const oldRaw = [
+      { type: 'message', id: 'u-old', message: { role: 'user', content: [{ type: 'text', text: '旧请求' }] } },
+      { type: 'message', id: 'f-old', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: reason } },
+    ];
+    const first = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(oldRaw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    first.unmount();
+
+    // 无时间戳：旧条目按 Pi 条目 id 哈希关闭，新事件 id 不同，同文案新失败仍显示且可重试。
+    const twoRaw = [
+      ...oldRaw,
+      { type: 'message', id: 'u-new', message: { role: 'user', content: [{ type: 'text', text: '新请求' }] } },
+      { type: 'message', id: 'f-new', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: reason } },
+    ];
+    const reopened = render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(twoRaw), streaming: false, meta: {} }, { api })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    expect(screen.getByTestId('chat-error-retry')).toBeTruthy();
+    reopened.unmount();
+  });
+
+  it('BUG-3 no-stable-identity entries suppress only the exact current event, never a later same-text event', async () => {
+    const { api } = makeApi();
+    const reason = 'Request timed out.';
+    const oldEntry = { kind: 'message' as const, id: 'old', role: 'assistant' as const, text: '', streaming: false, errorMessage: reason, stopReason: 'error' };
+    const newEntry = { ...oldEntry, id: 'new' };
+    const view = render(<StandardChatSurface {...props({ entries: [oldEntry], streaming: false, meta: {} }, { api, sessionId: 's-unstable' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    view.rerender(<StandardChatSurface {...props({ entries: [oldEntry, newEntry], streaming: false, meta: {} }, { api, sessionId: 's-unstable' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+  });
+
+  it('BUG-3 timestamp reason fallback closes only older failures and keeps newer same-reason failures visible', async () => {
+    const { api, channels } = makeApi();
+    const reason = '模型返回了空响应（没有正文、思考或工具调用）';
+    const before = render(<StandardChatSurface {...props({ entries: [], streaming: false, meta: {} }, { api, sessionId: 's-ts' })} />);
+    act(() => {
+      channels['chat-event']({ sessionId: 's-ts', type: 'runtime_error', message: reason, errorId: 'err-ts', problemCode: 'E-1234567890AB' });
+    });
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    before.unmount();
+
+    const now = Date.now();
+    const tsRaw = [
+      { type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: '旧' }] } },
+      { type: 'message', id: 'f-old-ts', message: { role: 'assistant', content: [], stopReason: 'stop', timestamp: now - 10_000 } },
+      { type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text: '新' }] } },
+      { type: 'message', id: 'f-new-ts', message: { role: 'assistant', content: [], stopReason: 'stop', timestamp: now + 60_000 } },
+    ];
+    render(<StandardChatSurface {...props({ entries: normalizeSessionEntries(tsRaw), streaming: false, meta: {} }, { api, sessionId: 's-ts' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+  });
+
+  it('BUG-2 live event stream clears recovered failure entries from data plane after manual retry success', async () => {
+    const { api } = makeApi();
+    let entries = applyChatEvent([], { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '【STUB:FAIL_ONCE】' }] } });
+    entries = applyChatEvent(entries, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'FAIL_ONCE_RECOVERED_OK' }], stopReason: 'stop' } });
+    expect(entries.some((entry) => entry.kind === 'message' && entry.role === 'assistant' && Boolean(entry.errorMessage))).toBe(false);
+    expect(entries.some((entry) => entry.kind === 'message' && entry.role === 'assistant' && entry.text === 'FAIL_ONCE_RECOVERED_OK')).toBe(true);
+    render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    expect(screen.getByText('FAIL_ONCE_RECOVERED_OK')).toBeTruthy();
   });
 
   it('bid fork shows the same persistent error banner and retry for model failure', async () => {

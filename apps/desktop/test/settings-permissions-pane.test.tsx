@@ -47,6 +47,8 @@ describe('SettingsPermissionsPane', () => {
     render(<SettingsPermissionsPane api={{ ...api([]), listSessionApprovals, revokeSessionApproval } as any} />);
     expect(await screen.findByText(/本会话允许普通 Shell/)).toBeTruthy();
     expect(screen.getByText(/本会话允许此工具 · tender.status/)).toBeTruthy();
+    expect(screen.getByText(/重启应用、删除会话或在此撤销后失效/)).toBeTruthy();
+    expect(screen.queryByText(/结束会话即失效/)).toBeNull();
     expect(screen.getByTestId('approval-hard-boundary-note').textContent).toContain('不可关闭');
     const rows = screen.getAllByTestId('session-approval-row');
     fireEvent.click(rows[0]!.querySelector('button')!);

@@ -141,7 +141,7 @@ export function SettingsPermissionsPane({ api }: { api?: SettingsApi }) {
         </SettingsSection>
       )}
 
-      <SettingsSection title="会话级授权" description="来自审批卡片的「本会话允许普通 Shell / 本会话允许此工具」仅保存在主进程内存，重启应用或结束会话即失效。">
+      <SettingsSection title="会话级授权" description="来自审批卡片的「本会话允许普通 Shell / 本会话允许此工具」仅保存在主进程内存，重启应用、删除会话或在此撤销后失效；同会话后续轮次继续有效。">
         {loading ? null : grants.length === 0 ? (
           <EmptyState title="当前没有会话级授权" description="审批普通 Shell 或工具时可选「本会话允许…」减少重复弹窗；在此可立即撤销，撤销后下一次会重新询问。" />
         ) : (

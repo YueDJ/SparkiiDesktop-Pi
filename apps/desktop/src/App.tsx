@@ -32,6 +32,7 @@ import {
   type CurrentWork,
 } from './platform/current-work.js';
 import { useAgentSession } from './surface/use-agent-session.js';
+import { clearSessionErrorDismissals } from './surface/session-error-dismissals.js';
 import { isSessionContentEvent } from './surface/session-events.js';
 import type { AgentSession, AgentSurfaceActions } from './surface/contract.js';
 
@@ -242,6 +243,14 @@ function AgentFrame(props: {
 function AppShell() {
   const api = window.sparkii;
   const { reportError } = useErrors();
+  // 会话删除/隐私擦除时清 renderer 本地错误条关闭记录（即使当前未挂载聊天 surface）。
+  useEffect(() => {
+    if (typeof api?.on !== 'function') return undefined;
+    return api.on('session-deleted', (payload) => {
+      const rec = payload && typeof payload === 'object' ? payload as { sessionId?: unknown } : {};
+      if (typeof rec.sessionId === 'string' && rec.sessionId) clearSessionErrorDismissals(rec.sessionId);
+    });
+  }, [api]);
   const [userName, setUserName] = useState('');
   // 平台登录门：本机状态先读、网络探测在 Main 后台跑（启动路径不 await 网络）。
   const [platformStatus, setPlatformStatus] = useState<PlatformStatusView | null>(null);

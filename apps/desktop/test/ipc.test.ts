@@ -8398,6 +8398,10 @@ describe('ipc user skill library', () => {
     await mkdir(piAgentDir, { recursive: true });
     const order: string[] = [];
     const end = vi.fn(async () => { order.push('task-end'); });
+    const approvalMemory = createSessionApprovalMemory();
+    approvalMemory.grantShell('s-private');
+    approvalMemory.grantTool('s-private', 'tool', 'r');
+    const sentEvents: Array<{ channel: string; payload: unknown }> = [];
     const security = {
       taskLifecycle: {
         active: vi.fn(() => ({ taskId: 'task-private', sessionId: 's-private' })),
@@ -8407,7 +8411,7 @@ describe('ipc user skill library', () => {
       hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
       capabilityGateway: { revokeTask: vi.fn() },
-      approvalMemory: createSessionApprovalMemory(),
+      approvalMemory,
       hostShell: { terminate: vi.fn(async () => {}) },
     };
     const memory = {
@@ -8421,6 +8425,14 @@ describe('ipc user skill library', () => {
       client: { send: async () => ({ success: true, data: { sessionId: 's-private', sessionFile: null } }) },
       chatSession: { profileId: 'general', model: null },
       security, memory,
+      getWindow: () => ({
+        on: () => {},
+        isDestroyed: () => false,
+        webContents: {
+          on: () => {},
+          send: (channel: string, payload: unknown) => { sentEvents.push({ channel, payload }); },
+        },
+      }) as any,
     });
     await rt.pool.acquire('s-private');
     const lease = rt.pool.getBinding('s-private')!.lease;
@@ -8434,6 +8446,13 @@ describe('ipc user skill library', () => {
       expect(rt.pool.release).toHaveBeenCalledWith('s-private', lease);
       expect(order).toEqual(['task-end', 'extraction-cancel', 'memory-delete']);
       expect(rt.pool.getBinding('s-private')).toBeUndefined();
+      // 隐私删除会话后必须同步清会话级 Shell/Tool 授权，并通知 renderer 清本地关闭记录。
+      expect(approvalMemory.allowsShell('s-private')).toBe(false);
+      expect(approvalMemory.allowsTool('s-private', 'tool', 'r')).toBe(false);
+      expect(sentEvents).toContainEqual({ channel: 'sparkii:event:session-deleted', payload: { sessionId: 's-private' } });
+      expect(await handlers.get('sparkii:listSessionApprovals')!(null)).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId: 's-private' }),
+      ]));
     } finally {
       cancel.mockRestore();
     }
