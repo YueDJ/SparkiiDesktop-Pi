@@ -1855,7 +1855,7 @@ describe('M3 lifecycle=false + delta=true gated UI', () => {
 });
 
 describe('P1-7 closeout — fixed slots, forbidden empty state, search status chip, removed copy, subresource retry', () => {
-  it('omits empty list slots (KPI directly after heading) while non-empty alert/removed keep fixed heights; detail slots stay fixed-height', () => {
+  it('omits empty list and detail slots while non-empty slots keep fixed heights and stay visible', () => {
     const active = teamTender({ id: 'A1', title: '活跃商机' });
     const removed: RemovedRow[] = [{ id: 'gone-1', reason: 'deleted', lastTitle: '已删商机', removedAt: 1700000000000, acknowledged: false }];
     const { container, rerender } = render(<RadarList
@@ -1893,24 +1893,42 @@ describe('P1-7 closeout — fixed slots, forbidden empty state, search status ch
       item={active} items={[active]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
-    const archiveSlot = screen.getByTestId('archive-slot');
-    const detailAlertSlot = screen.getByTestId('detail-alert-slot');
-    expect(archiveSlot.getAttribute('data-empty')).toBe('true');
-    expect(detailAlertSlot.getAttribute('data-empty')).toBe('true');
-    expect(getComputedStyle(archiveSlot).height).toBe(`${ARCHIVE_SLOT_HEIGHT}px`);
-    expect(getComputedStyle(detailAlertSlot).height).toBe(`${DETAIL_ALERT_SLOT_HEIGHT}px`);
+    // Healthy detail: no empty 78px/92px/18px shells in the DOM, so FactStrip follows the header directly.
+    expect(screen.queryByTestId('archive-slot')).toBeNull();
+    expect(screen.queryByTestId('detail-alert-slot')).toBeNull();
+    expect(screen.queryByTestId('detail-offline-slot')).toBeNull();
     expect(screen.queryByTestId('archive-banner')).toBeNull();
+    const reportWrap = rendered.container.querySelector('.report-wrap');
+    expect(reportWrap?.querySelector('.detail-header')?.nextElementSibling).toBe(screen.getByTestId('fact-strip'));
     const archived = archivedTender();
     rendered.rerender(<RadarDetail
       item={archived} items={[archived]} notes={[]} analysis={null} progress={null} busy={false} error="读取失败原因"
       onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
-    expect(screen.getByTestId('archive-slot').getAttribute('data-empty')).toBe('false');
-    expect(screen.getByTestId('detail-alert-slot').getAttribute('data-empty')).toBe('false');
-    expect(getComputedStyle(screen.getByTestId('archive-slot')).height).toBe(`${ARCHIVE_SLOT_HEIGHT}px`);
-    expect(getComputedStyle(screen.getByTestId('detail-alert-slot')).height).toBe(`${DETAIL_ALERT_SLOT_HEIGHT}px`);
-    expect(screen.getByTestId('archive-banner')).toBeTruthy();
-    expect(screen.getByTestId('detail-error-card')).toBeTruthy();
+    const archiveSlot = screen.getByTestId('archive-slot');
+    const detailAlertSlot = screen.getByTestId('detail-alert-slot');
+    expect(archiveSlot.getAttribute('data-empty')).toBe('false');
+    expect(detailAlertSlot.getAttribute('data-empty')).toBe('false');
+    expect(archiveSlot.style.height).toBe(`${ARCHIVE_SLOT_HEIGHT}px`);
+    expect(detailAlertSlot.style.height).toBe(`${DETAIL_ALERT_SLOT_HEIGHT}px`);
+    expect(getComputedStyle(archiveSlot).height).toBe(`${ARCHIVE_SLOT_HEIGHT}px`);
+    expect(getComputedStyle(detailAlertSlot).height).toBe(`${DETAIL_ALERT_SLOT_HEIGHT}px`);
+    const banner = screen.getByTestId('archive-banner');
+    const errorCard = screen.getByTestId('detail-error-card');
+    expect(archiveSlot.contains(banner)).toBe(true);
+    expect(detailAlertSlot.contains(errorCard)).toBe(true);
+    expect(banner.textContent).toContain('已归档');
+    expect(errorCard.textContent).toContain('读取失败原因');
+    expect(screen.getByTestId('fact-strip')).toBeTruthy();
+    rendered.rerender(<RadarDetail
+      item={active} items={[active]} notes={[]} analysis={null} progress={null} busy={false} error={null} offline
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
+    />);
+    expect(screen.queryByTestId('archive-slot')).toBeNull();
+    expect(screen.queryByTestId('detail-alert-slot')).toBeNull();
+    const offlineSlot = screen.getByTestId('detail-offline-slot');
+    expect(offlineSlot.textContent).toContain('离线');
+    expect(offlineSlot.getAttribute('data-empty')).toBe('false');
   });
 
   it('forbidden with no manual rows hides the generic empty state; manual rows stay visible', () => {
