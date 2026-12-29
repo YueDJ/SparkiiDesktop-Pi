@@ -2588,11 +2588,18 @@ export function legacyStatusHint(item: Opportunity): string | null {
 }
 
 export function legacyStatusValue(item: Opportunity): FilterStatus {
+  if (!isPrivate(item)) {
+    const direct = (item as { stage?: unknown }).stage;
+    if (direct === 'lead' || direct === 'following' || direct === 'bidding' || direct === 'submitted' || direct === 'won' || direct === 'lost') {
+      // 权威 additive stage wins over legacy followUp.status (old /status no-op can leave them stale).
+      if (direct === 'won' || direct === 'lost') return direct;
+      if (direct === 'following') return (item as { paused?: boolean }).paused === true ? 'paused' : 'following';
+      if (direct === 'bidding' || direct === 'submitted') return 'following';
+      return 'new';
+    }
+  }
   const status = !isPrivate(item) ? item.followUp?.status : item.status;
   if (status && Object.prototype.hasOwnProperty.call(STATUS_FILTER_LABELS, status)) return status as FilterStatus;
-  const stage = effectiveStageOf(item);
-  if (stage === 'won' || stage === 'lost') return stage;
-  if (stage === 'following' || stage === 'bidding' || stage === 'submitted') return 'following';
   return 'new';
 }
 

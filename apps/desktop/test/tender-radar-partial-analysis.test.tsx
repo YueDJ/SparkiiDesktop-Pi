@@ -60,7 +60,7 @@ function renderDetail(analysis: Analysis, document?: TenderDocument) {
 
 /** 让报告的缺口句子拿到平台处数：打开原文 tab 加载文档，再回到详评。 */
 async function loadOriginalThenBack() {
-  fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+  fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
   await screen.findByTestId('document-body');
   fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
 }

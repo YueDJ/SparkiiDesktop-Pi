@@ -72,7 +72,7 @@ function renderBasis(analysis: Analysis, document: TenderDocument | Error) {
 }
 
 async function openOriginal(): Promise<void> {
-  fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+  fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
   await screen.findByTestId('document-body');
 }
 
@@ -156,7 +156,7 @@ describe('evidence basis · data-derived, not a sticky flag', () => {
     await openOriginal();
     expect(basis().textContent).toContain('原文未发现缺失');
 
-    fireEvent.click(screen.getByRole('tab', { name: '招标原文' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^招标原文/ }));
     fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     await waitFor(() => expect(basis().textContent).toContain('依据：平台原文'));
     expect(basis().textContent).not.toContain('未发现缺失');

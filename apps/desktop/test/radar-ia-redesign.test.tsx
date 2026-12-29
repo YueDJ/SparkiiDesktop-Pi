@@ -18,6 +18,9 @@ import { PersonalStore } from '../agents/tender-radar/surface/personal-store.js'
 import { RadarDetail, type DetailActions } from '../agents/tender-radar/surface/components/radar-detail.js';
 import { RadarOpportunityDetail } from '../agents/tender-radar/surface/components/radar-opportunity-detail.js';
 import { RadarList } from '../agents/tender-radar/surface/components/radar-list.js';
+import { Ticker } from '../agents/tender-radar/surface/components/radar-ticker.js';
+import { applyOpportunityWriteToTender } from '../agents/tender-radar/surface/conflict.js';
+import type { BidImporter } from '../agents/tender-radar/surface/bid-import.js';
 import { DEFAULT_FILTERS, deadlineShort, writeConfirmCopy, type Opportunity } from '../agents/tender-radar/surface/model.js';
 import type { AgentSurfaceProps } from '../src/surface/contract.js';
 import type { RadarCapabilitySnapshotLike } from '../agents/tender-radar/surface/capability-gates.js';
@@ -259,7 +262,13 @@ describe('IA 2 · 公告 Tab 信息层级 + D4 列表布局', () => {
     expect(table.querySelector('thead')?.textContent).not.toContain('商机');
     expect(table.querySelector('thead')?.textContent).toContain('公告');
     const row = screen.getByTestId('tender-row-tender_1');
-    // Timezone-independent: the product formats in the machine's local timezone.
+    // Timezone-independent: compute the expected local MM-DD HH:mm independently of the product helper.
+    const d = new Date(TENDER.deadline);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const expectedLocal = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    expect(row.textContent).toContain(expectedLocal);
+    expect(deadlineShort(TENDER.deadline)).toBe(expectedLocal);
+    expect(deadlineShort(TENDER.deadline)).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(row.textContent).toContain(deadlineShort(TENDER.deadline));
     expect(row.textContent).not.toContain('T00:00:00');
     expect(row.textContent).not.toContain(TENDER.deadline);
@@ -302,7 +311,7 @@ describe('IA 3 · 详情首屏（公告详情）', () => {
       />,
     );
     const tabs = screen.getAllByRole('tab');
-    expect(tabs[0]!.getAttribute('aria-label')).toBe('招标原文');
+    expect(tabs[0]!.getAttribute('aria-label')).toBe('招标原文 / 公告要点');
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(tabs[0]!.textContent).toContain('招标原文');
     expect(tabs[0]!.textContent).toContain('公告要点');
@@ -604,7 +613,8 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
     const markup = renderToStaticMarkup(
       <main className="tender-radar"><div className="radar-workspace"><div className="radar-content">
         <RadarList items={[activeItem]} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false}
-          onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} crmEnabled onOpenOpportunity={vi.fn()} />
+          onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} crmEnabled onOpenOpportunity={vi.fn()}
+          imported={{ tender_1: { sessionId: 's1', projectName: '某项目', status: 'setup' } }} />
       </div></div></main>,
     );
     await withPage(1280, 820, wrapHtml(markup), async (page) => {
@@ -613,8 +623,14 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
         const score = row.querySelector('.score-band') as HTMLElement;
         const deadline = row.querySelector('.deadline-col') as HTMLElement;
         const deadlineText = deadline.querySelector('span') as HTMLElement;
+        const followTd = row.querySelector('td.follow-col') as HTMLElement;
+        const badge = followTd.querySelector('[data-testid^="opportunity-badge-"]') as HTMLElement;
+        const actionsTd = row.querySelector('td.row-actions') as HTMLElement;
+        const importedBtn = actionsTd.querySelector('[data-testid^="row-imported-"]') as HTMLElement;
+        const arrowBtn = actionsTd.querySelector('.icon-btn') as HTMLElement;
         const scroll = document.querySelector('.table-scroll') as HTMLElement;
         const cellLines = (el: HTMLElement) => el.getClientRects().length;
+        const rect = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width, height: r.height }; };
         return {
           rowHeight: row.getBoundingClientRect().height,
           scoreHeight: score.getBoundingClientRect().height,
@@ -622,6 +638,8 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
           deadlineRects: cellLines(deadlineText),
           deadlineOverflow: deadline.scrollWidth - deadline.clientWidth,
           tableOverflow: scroll.scrollWidth - scroll.clientWidth,
+          followRect: rect(followTd), badgeRect: rect(badge), followOverflow: followTd.scrollWidth - followTd.clientWidth,
+          actionsRect: rect(actionsTd), importedRect: rect(importedBtn), arrowRect: rect(arrowBtn), actionsOverflow: actionsTd.scrollWidth - actionsTd.clientWidth,
         };
       });
       expect(m.rowHeight).toBeLessThan(80);
@@ -629,6 +647,19 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
       expect(m.deadlineRects).toBe(1);
       expect(m.deadlineOverflow).toBeLessThanOrEqual(1);
       expect(m.tableOverflow).toBeLessThanOrEqual(1);
+      // B1: following+paused badge fully inside its cell.
+      expect(m.badgeRect.width).toBeGreaterThan(80);
+      expect(m.badgeRect.left).toBeGreaterThanOrEqual(m.followRect.left - 0.5);
+      expect(m.badgeRect.right).toBeLessThanOrEqual(m.followRect.right + 0.5);
+      expect(m.followOverflow).toBeLessThanOrEqual(1);
+      // B2: imported button + arrow are fully visible/clickable inside the actions cell.
+      expect(m.importedRect.width).toBeGreaterThan(90);
+      expect(m.importedRect.left).toBeGreaterThanOrEqual(m.actionsRect.left - 0.5);
+      expect(m.importedRect.right).toBeLessThanOrEqual(m.actionsRect.right + 0.5);
+      expect(m.arrowRect.width).toBeGreaterThan(0);
+      expect(m.arrowRect.left).toBeGreaterThanOrEqual(m.actionsRect.left - 0.5);
+      expect(m.arrowRect.right).toBeLessThanOrEqual(m.actionsRect.right + 0.5);
+      expect(m.actionsOverflow).toBeLessThanOrEqual(1);
     });
   });
 
@@ -677,4 +708,133 @@ describe('布局几何回归 · Playwright 1280×820 / 1920×1080（D4/D9/#8/#9/
       expect(m.lastWidth).toBeGreaterThan(30);
     });
   });
+  it('#18 ticker 1280：标题截断省略、查看全部不被挤压、条内不溢出', async () => {
+    const news = [1, 2, 3].map((index) => ({
+      id: `news-${index}`, category: '政策',
+      title: `某市智慧园区智能化系统集成项目招标公告逐步推进产业升级与供应链协同发展第${index}批`,
+      summary: '', url: 'https://example.invalid', publishedAt: '2026-12-20T00:00:00+08:00', source: '来源',
+    }));
+    const markup = renderToStaticMarkup(
+      <main className="tender-radar"><Ticker news={news as never} onOpen={vi.fn()} onOpenAll={vi.fn()} unreadCount={20} status={{ text: '已同步', tone: 'ok' }} /></main>,
+    );
+    await withPage(1280, 820, wrapHtml(markup), async (page) => {
+      const m = await page.evaluate(() => {
+        const ticker = document.querySelector('.ticker') as HTMLElement;
+        const all = document.querySelector('[data-testid="ticker-view-all"]') as HTMLElement;
+        const viewport = document.querySelector('.ticker-viewport') as HTMLElement;
+        const title = document.querySelector('.ticker-title') as HTMLElement;
+        const tr = ticker.getBoundingClientRect();
+        const ar = all.getBoundingClientRect();
+        const vr = viewport.getBoundingClientRect();
+        const titr = title.getBoundingClientRect();
+        return {
+          tickerLeft: tr.left, tickerRight: tr.right, tickerWidth: tr.width, tickerScroll: ticker.scrollWidth, tickerClient: ticker.clientWidth,
+          allLeft: ar.left, allRight: ar.right, allWidth: ar.width, viewportWidth: vr.width,
+          titleWidth: titr.width, titleScroll: title.scrollWidth, titleClient: title.clientWidth,
+        };
+      });
+      expect(m.tickerWidth).toBeLessThanOrEqual(1281);
+      expect(m.tickerScroll).toBeLessThanOrEqual(m.tickerClient + 1);
+      expect(m.allRight).toBeLessThanOrEqual(m.tickerRight + 0.5);
+      expect(m.allLeft).toBeGreaterThanOrEqual(m.tickerLeft);
+      expect(m.allWidth).toBeGreaterThan(40);
+      expect(m.viewportWidth).toBeGreaterThan(200);
+      expect(m.titleWidth).toBeLessThanOrEqual(420.5);
+      expect(m.titleScroll).toBeGreaterThan(m.titleClient);
+    });
+  });
+
+});
+
+describe('评审 BLOCK 补丁 · B3/B4/B6 + 非阻塞建议', () => {
+  it('B3: stale loadOriginal response after switching announcement never overwrites the new document/loading', async () => {
+    let resolveA!: (value: unknown) => void;
+    let resolveB!: (value: unknown) => void;
+    const actions = detailActions();
+    actions.loadOriginal = vi.fn((target: Opportunity) => new Promise((resolve) => {
+      if (target.id === 'tender_a') resolveA = resolve;
+      else resolveB = resolve;
+    })) as unknown as DetailActions['loadOriginal'];
+    const itemA = { ...TENDER, id: 'tender_a', title: '公告 A', deadline: '2099-01-01', archivedAt: null, archiveReason: null, attachments: [], versions: [] } as unknown as Opportunity;
+    const itemB = { ...TENDER, id: 'tender_b', title: '公告 B', deadline: '2099-01-01', archivedAt: null, archiveReason: null, attachments: [], versions: [] } as unknown as Opportunity;
+    const view = render(<RadarDetail item={itemA} items={[itemA, itemB]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false} />);
+    await waitFor(() => expect(resolveA).toBeTruthy());
+    view.rerender(<RadarDetail item={itemB} items={[itemA, itemB]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false} />);
+    await waitFor(() => expect(resolveB).toBeTruthy());
+    // Old A response lands after switching to B: must be ignored, B keeps loading.
+    await act(async () => { resolveA({ tenderId: 'tender_a', pages: [{ page: 1, text: 'A 原文内容' }] }); await Promise.resolve(); });
+    expect(screen.getByText('正在读取招标原文…')).toBeTruthy();
+    expect(screen.queryByText('A 原文内容')).toBeNull();
+    expect(screen.queryByTestId('original-unavailable')).toBeNull();
+    expect(screen.queryByTestId('original-empty')).toBeNull();
+    // B response renders the B document.
+    await act(async () => { resolveB({ tenderId: 'tender_b', pages: [{ page: 1, text: 'B 原文内容' }] }); await Promise.resolve(); });
+    await screen.findByText('B 原文内容');
+    expect(screen.queryByText('A 原文内容')).toBeNull();
+    expect(screen.queryByTestId('original-unavailable')).toBeNull();
+  });
+
+  it('B4: multi-tender write-back preserves every tender id/title, updates primary title and shared fields', () => {
+    const primary = { ...TENDER, id: 'tender_1', title: '主公告旧标题', archiveState: 'active' } as never;
+    const secondary = { ...TENDER, id: 'tender_2', title: '补充公告标题', archiveState: 'active' } as never;
+    const result = { ...WRITE_ARCHIVED, tenderId: 'tender_1', title: '主公告新标题', archiveState: 'archived', archiveReason: 'manual_abandoned', stage: 'won', paused: false, status: 'won', ownerId: 'u2', ownerName: '李四' } as never;
+    const nextPrimary = applyOpportunityWriteToTender(primary, result);
+    const nextSecondary = applyOpportunityWriteToTender(secondary, result);
+    expect(nextPrimary.id).toBe('tender_1');
+    expect(nextPrimary.title).toBe('主公告新标题');
+    expect(nextSecondary.id).toBe('tender_2');
+    expect(nextSecondary.title).toBe('补充公告标题');
+    for (const row of [nextPrimary, nextSecondary]) {
+      expect(row.archiveState).toBe('archived');
+      expect(row.stage).toBe('won');
+      expect(row.claim?.userId).toBe('u2');
+      expect(row.claim?.userName).toBe('李四');
+    }
+  });
+
+  it('B6: opportunity import failure renders only the single BidImportSlot card (no duplicate opp-bid-error)', async () => {
+    const failure = { family: 'F5' as const, channel: 'card' as const, message: '平台拒绝了这个商机的导入', detail: '项目没有建成', code: 'TARGET_DENIED', retryable: false };
+    const importOnce = vi.fn(async () => ({ ok: false as const, code: 'TARGET_DENIED', failure }));
+    const importer = {
+      importOnce, sessionFor: () => undefined, openImported: async () => false, busy: () => false,
+      recheck: async () => null, probe: async () => null, probeMany: async () => new Map(), clearCache: () => undefined,
+    } as unknown as BidImporter;
+    const client = {
+      getOpportunity: vi.fn(async () => DETAIL_ACTIVE),
+      getOpportunityTimeline: vi.fn(async () => []),
+    } as never;
+    render(<RadarOpportunityDetail client={client} opportunityId="opp_1" bidImporter={importer} bidAvailable onBack={vi.fn()} onOpenAccount={vi.fn()} onOpenTender={vi.fn()} onForbidden={vi.fn()} />);
+    await screen.findByTestId('opp-header');
+    await waitFor(() => expect((screen.getByTestId('bid-import-start') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('bid-import-start'));
+    const card = await screen.findByTestId('bid-import-card');
+    expect(card.textContent).toContain('平台拒绝了这个商机的导入');
+    expect(importOnce).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByTestId('bid-import-card')).toHaveLength(1);
+    expect(screen.queryByTestId('opp-bid-error')).toBeNull();
+  });
+
+  it('D6 terminal: won/lost result empty copy no longer says 推进到已投标', async () => {
+    const client = {
+      getOpportunity: vi.fn(async () => ({ ...DETAIL_ACTIVE, stage: 'won', status: 'won', allowedNextStages: [], tenders: [{ ...DETAIL_ACTIVE.tenders[0]!, stage: 'won', paused: false }] })),
+      getOpportunityTimeline: vi.fn(async () => []),
+    } as never;
+    render(<RadarOpportunityDetail client={client} opportunityId="opp_1" onBack={vi.fn()} onOpenAccount={vi.fn()} onOpenTender={vi.fn()} onForbidden={vi.fn()} />);
+    const empty = await screen.findByTestId('opp-result-empty');
+    expect(empty.textContent).toContain('结果已回填（如需更正请联系管理员）');
+    expect(empty.textContent).not.toContain('推进到已投标');
+  });
+
+  it('D7 legacyStatusValue trusts authoritative stage over stale followUp.status', () => {
+    const item = { ...TENDER, id: 'tender_stage_won', stage: 'won', paused: false, followUp: { status: 'lost', updatedAt: '2026-12-24T20:00:00+08:00' } } as unknown as Opportunity;
+    render(<RadarDetail item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
+      onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false} />);
+    const select = screen.getByRole('combobox', { name: '商机状态' }) as HTMLSelectElement;
+    expect(select.value).toBe('won');
+    expect(screen.getByTestId('legacy-status-hint').textContent).toContain('终态不会通过旧状态接口降级');
+  });
+
+
 });

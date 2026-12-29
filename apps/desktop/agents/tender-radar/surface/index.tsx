@@ -476,11 +476,7 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [crmEpoch, setCrmEpoch] = useState(0);
-  const [bidLookups, setBidLookups] = useState<Record<string, BidImportLookup>>({});
-  const [oppBidBusy, setOppBidBusy] = useState(false);
-  const [oppBidError, setOppBidError] = useState<string | null>(null);
   const probedOppBidsRef = useRef<Set<string>>(new Set());
-  const oppBidInFlightRef = useRef(false);
   const mounted = useRef(true);
   const reloadRef = useRef<(() => void) | null>(null);
   const settingsReloadRef = useRef<(() => void) | null>(null);
@@ -610,9 +606,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
     resetNewsForInactive();
     setSelectedOpportunityId(null);
     setSelectedAccountId(null);
-    setBidLookups({});
-    setOppBidError(null);
-    setOppBidBusy(false);
     probedOppBidsRef.current.clear();
     setCrmEpoch((value) => value + 1);
     if (notifyMain) void invokeLocalAction('radar.lifecycle.forbidden', normalizedCode ? { code: normalizedCode } : {});
@@ -738,9 +731,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
         resetNewsForInactive();
         setSelectedOpportunityId(null);
         setSelectedAccountId(null);
-        setBidLookups({});
-        setOppBidError(null);
-        setOppBidBusy(false);
         probedOppBidsRef.current.clear();
         setCrmTab('announcements');
         setCrmEpoch((value) => value + 1);
@@ -2873,57 +2863,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       }
     })();
   }, [openItem]);
-  const probeOppBids = useCallback((tenderIds: string[]) => {
-    const missing = tenderIds.filter((id) => !probedOppBidsRef.current.has(id));
-    if (!missing.length) return;
-    for (const id of missing) probedOppBidsRef.current.add(id);
-    void bidImporter.probeMany(missing).then(async (hits) => {
-      if (!mounted.current) return;
-      const resolved: Array<[string, BidImportLookup]> = [...hits.entries()];
-      if (resolved.length === 0 && missing.length === 1) {
-        const single = await bidImporter.probe(missing[0]!);
-        if (single) resolved.push([missing[0]!, single]);
-      }
-      if (!mounted.current || resolved.length === 0) return;
-      setBidLookups((current) => {
-        const next = { ...current };
-        for (const [target, hit] of resolved) next[target] = hit;
-        return next;
-      });
-    }).catch(() => undefined);
-  }, [bidImporter]);
-  const importOpportunityTender = useCallback(async (tenderId: string) => {
-    const opportunityId = selectedOpportunityId;
-    if (!opportunityId || oppBidInFlightRef.current) return;
-    if (offline) {
-      setOppBidError('当前离线，联网后才能提交');
-      return;
-    }
-    oppBidInFlightRef.current = true;
-    setOppBidBusy(true);
-    setOppBidError(null);
-    try {
-      const result = await bidImporter.importOnce(tenderId, { opportunityId });
-      if (!mounted.current) return;
-      if (!result.ok) {
-        const detail = result.failure?.detail ? `：${result.failure.detail}` : '';
-        setOppBidError(`${result.failure?.message ?? '导入没有完成'}${detail}`);
-        return;
-      }
-      setBidLookups((current) => ({
-        ...current,
-        [tenderId]: { ...(current[tenderId] ?? {}), sessionId: result.sessionId },
-      }));
-    } catch (reason) {
-      if (mounted.current) setOppBidError(describeError(reason));
-    } finally {
-      oppBidInFlightRef.current = false;
-      if (mounted.current) setOppBidBusy(false);
-    }
-  }, [bidImporter, offline, selectedOpportunityId]);
-  const openOppBidProject = useCallback((tenderId: string) => {
-    void bidImporter.openImported(tenderId);
-  }, [bidImporter]);
   useEffect(() => {
     if (!modeLabel || !capabilityLoaded || !platformStatusResolved) return;
     if (effectiveIdentity !== 'confirmed') {
@@ -3028,7 +2967,6 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
       probedTargetsRef.current.clear();
       probedOppBidsRef.current.clear();
       setImportedRows({});
-      setBidLookups({});
     };
     const offProject = api.on?.('project-changed', () => refreshLookup());
     const offAccount = api.on?.('radar-cache-changed', (payload) => {
@@ -3389,13 +3327,11 @@ export default function TenderRadarSurface(props: TenderRadarSurfaceProps) {
           client={apiRef.current.client}
           opportunityId={selectedOpportunityId}
           offline={offline}
-          bidLookups={bidLookups}
-          bidBusy={oppBidBusy}
-          bidError={oppBidError}
-          onProbeBids={probeOppBids}
-          onImportTender={(tenderId) => { void importOpportunityTender(tenderId); }}
-          onOpenBidProject={openOppBidProject}
-          onDismissBidError={() => setOppBidError(null)}
+          bidImporter={bidImporter}
+          bidAvailable={bidAvailable}
+          platformStatus={platformStatus}
+          onOpenPlatformLogin={() => actionsRef.current.openPlatformLogin?.()}
+          onOpenBidWriting={() => actionsRef.current.openAgent?.(BID_IMPORT_AGENT)}
           onBack={() => setSelectedOpportunityId(null)}
           onOpenAccount={openAccountById}
           onOpenTender={openTenderFromOpportunity}

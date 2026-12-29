@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ALREADY_IMPORTING, type BidImporter } from '../bid-import.js';
+import { ALREADY_IMPORTING, type BidImportOptions, type BidImporter } from '../bid-import.js';
 import { CREATING_PHASE_MS, PARSING_PHASE_MS, reconnectOffered } from '../bid-import-view.js';
 import type { BidImportView } from './bid-import-slot.js';
 
@@ -21,6 +21,8 @@ export interface UseBidImportOptions {
   /** 平台能力在不在（拿不到 `connectorValidateTarget` / `openAgentWithContext` 就是 false）。 */
   enabled: boolean;
   importer: BidImporter;
+  /** P2 additive: opportunity id attached to project.json.source.opportunityId. */
+  opportunityId?: string | null;
   /** `platform:status` 的派生视图；F1 的 `[重新连接]` 门槛用它。 */
   platformStatus?: { state?: string; blocked?: unknown } | null;
   /** F1 的 `[重新连接]`：**直接调**壳层现成的 `openPlatformLogin`（不新 IPC、不跳设置页）。 */
@@ -62,7 +64,7 @@ export interface BidImportController {
 
 export function useBidImport(options: UseBidImportOptions): BidImportController {
   const {
-    targetTenderId, enabled, importer, platformStatus,
+    targetTenderId, enabled, importer, opportunityId, platformStatus,
     onOpenPlatformLogin, onOpenBidWriting, onNotice,
     creatingMs = CREATING_PHASE_MS, parsingMs = PARSING_PHASE_MS,
   } = options;
@@ -115,7 +117,11 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     timers.current.push(setTimeout(() => {
       setView((v) => (v.kind === 'working' && !v.note ? { ...v, phase: 'parsing' } : v));
     }, parsingMs));
-    const result = await importer.importOnce(id, force ? { force: true } : undefined);
+    const importOptions: BidImportOptions = {
+      ...(force ? { force: true } : {}),
+      ...(opportunityId ? { opportunityId } : {}),
+    };
+    const result = await importer.importOnce(id, Object.keys(importOptions).length ? importOptions : undefined);
     clearTimers();
     if (result.ok) {
       // 再读一次盘上判重（`force` 之后它必须指向**新**的那份：更大的 importedAt）。
@@ -130,7 +136,7 @@ export function useBidImport(options: UseBidImportOptions): BidImportController 
     }
     // F1/F3/F5 行内决策卡、F2 toast + 详情：渠道由码表给，这里只切态。
     setView({ kind: 'failed', failure: result.failure });
-  }, [clearTimers, creatingMs, importer, parsingMs]);
+  }, [clearTimers, creatingMs, importer, opportunityId, parsingMs]);
 
   const start = useCallback(() => {
     const id = targetTenderId;

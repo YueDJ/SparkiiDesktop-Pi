@@ -572,7 +572,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
     const nextTabs = tabsFor(item);
-    setTab((current) => nextTabs.includes(current) ? current : (nextTabs.includes('original') ? 'original' : 'team')); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineDismissed(false); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; documentLoadRef.current = null; onError(null);
+    setTab((current) => nextTabs.includes(current) ? current : (nextTabs.includes('original') ? 'original' : 'team')); setLoading(false); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineDismissed(false); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; documentLoadRef.current = null; onError(null);
   }, [item.id, onError]);
   /*
    * Team annotations are counted ONLY after the user opens the annotation tab
@@ -720,15 +720,21 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   };
   const loadDocument = async () => {
     if (privateItem) return;
-    documentLoadRef.current = item.id;
+    const itemId = item.id;
+    documentLoadRef.current = itemId;
     setLoading(true); setDocumentError(null);
-    try { setDocument(await actions.loadOriginal(item)); }
+    try {
+      const next = await actions.loadOriginal(item);
+      if (itemIdRef.current !== itemId) return;
+      setDocument(next);
+    }
     catch (reason) {
+      if (itemIdRef.current !== itemId) return;
       setDocument(null);
       const forbiddenCode = forbiddenReadCode(reason);
       if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
       else setDocumentError(reason instanceof Error ? reason.message : String(reason));
-    } finally { setLoading(false); }
+    } finally { if (itemIdRef.current === itemId) setLoading(false); }
   };
   useEffect(() => {
     if (tab !== 'original' || privateItem || documentLoadRef.current === item.id) return;
@@ -981,7 +987,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       <div className="tabs" role="tablist" aria-label="商机详情分区" ref={tabsRef}>{tabsFor(item).map((key, index, all) => {
         const labels: Record<DetailTab, string> = { team: '团队详评', personal: '批注（我的补充）', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
         const visibleLabel = key === 'original' ? '招标原文 / 公告要点' : labels[key];
-        return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
+        return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={visibleLabel} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
           const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
           if (!delta) return;
           event.preventDefault();

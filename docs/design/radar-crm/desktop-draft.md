@@ -15,12 +15,12 @@
 3. **资讯已读只落本机账号桶**：`newsRead: Record<newsId, RFC3339>`，上限 2000 条、仅 confirmed 账号；不进平台、不写旧 OS 桶/`shared`/`privacy`、不跨设备同步。
 4. **资讯读取对齐 draft4**：`newsPaging===true` 时才发参数分支/详情；默认省略 `from/to` 走服务端近 30 天兜底（Asia/Shanghai 切日，桌面不自己算窗口）；`limit` 默认 20、桌面单次自限 ≤ 50（服务端范围 1..100，客户端自限不是服务端上限）、`cursor` 加载更多；信封 `{items, page:{hasMore, cursor?}}`；`from/to` 为 `YYYY-MM-DD` 半开 `[from,to)`；展示按 `published_at` 原值，不做本机时区二次过滤/日期分组；错误码 400 `VALIDATION_ERROR`、404 `NOT_FOUND`（P1 `/v1` 信封，废弃 NEWS_INVALID_QUERY/NEWS_NOT_FOUND）。
 5. **能力位定稿**：`/v1/me.capabilities` additive `newsPaging` 与 `crm` 两个布尔，缺省 false（旧服务端 legacy）；桌面先读能力位再决定是否发 `kind`/调 P2 接口/显示 P2 导航；`crm:false` 时整块 P2 CRM 导航与接口都不出现，保留 P1 公告/旧状态 UI。顶层数组防御保留为解析健壮性，**不再作为能力判定依据**。
-6. **CRM 信息架构**：保留 `招标雷达` surface 与 P1 公告详情/同步/导入能力，新增二级导航：P2 上线 `机会`（默认工作台）、`公告`（P1 列表保留）、`客户`；机会详情内嵌阶段/结果回填/放弃归档/关联公告/联系人（挂 account）/本地标书项目/时间线（独立端点）；P3 再做全局时间线页、台账页、完整漏斗页、合同审核/知识衔接、报价/平台投标文件/投标记录/多公告合并拆分 UI。
+6. **CRM 信息架构**：保留 `招标雷达` surface 与 P1 公告详情/同步/导入能力，新增二级导航：P2 上线 `招标公告`（默认）、`我的跟进`（原机会工作台，固定 `mine=1`）、`客户`（owner item 364 变更）；机会详情内嵌阶段/结果回填/放弃归档/关联公告/联系人（挂 account）/本地标书项目/时间线（独立端点）；P3 再做全局时间线页、台账页、完整漏斗页、合同审核/知识衔接、报价/平台投标文件/投标记录/多公告合并拆分 UI。
 7. **P2 范围（owner 裁决，见 §E.2 Q1）**：`P2-News` + `P2-CRM-A`（机会列表/详情/阶段/结果回填/放弃归档、客户列表详情只读、联系人读写且挂 account、内嵌时间线独立端点、漏斗摘要仅有平台计数才显示、机会导入标书 `opportunityId`）。报价、平台投标文件、投标记录、全局时间线页、台账页、完整漏斗页、合同审核/知识衔接、多公告合并拆分 UI 全归 P3；**P2 不做这些区块，也不显示「平台尚未提供接口」占位**。
 8. **阶段冻结 6 值**：`lead/following/bidding/submitted/won/lost`；`lost` 只指未中标，主动放弃走归档（`reason=manual_abandoned`，管理员 `admin`，sweep `deadline_passed`）；按钮可用态**一律照服务端 `allowedNextStages` 渲染**，管理员回退目标单列 `adminRollbackStages`（审计 `opportunity.stage_rollback`、时间线 `stage_changed` payload `rollback=true`），前端不自算状态机/迁移表。
 9. **paused 不是阶段**：`paused=true` 只允许 `stage=following`，`stage≠following` 且 `paused=true` 返回 422 `PAUSED_REQUIRES_FOLLOWING`；迁移离开 following 自动 `paused=false`；阶段下拉/筛选/阶段枚举只有 6 值，`following + paused=true` 只显示 `已暂停` 标记；旧服务端降级保留 P1 旧状态控件。
 10. **写路径完全复用 P1 机制**：新写接口必须 `If-Match` + `Idempotency-Key`（`PUT /v1/opportunities/:id/stage`、`POST /v1/opportunities/:id/archive|unarchive`、联系人 `POST/PATCH` 等）；沿用 `WriteGate` 只包请求、打开确认模态捕获 `expectedRevision`、每尝试一个 `Idempotency-Key`、409/422 常驻 `DecisionCard`、不自动重放、归档只读卡与 403 文案原句；写成功回包统一字段一次回填（`{id, revision, archiveState, stage, paused, status, allowedNextStages, adminRollbackStages, opportunityId, tenderId?, ownerId?, ownerName?, accountId?, accountMatch?, creditCodeMissing?}`）；无离线写队列、无本地合并、无前端自算可见性/过期/权限；**P2 桌面不加 CRM 本地 SQLite 缓存/离线读**（公告层沿用 P1 缓存离线只读，CRM 在线取、离线不可用+重试）。
-11. **客户 Account 是平台实体**：按信用代码或规范化全称精确匹配；别名表可逆；模糊只出「疑似重复 · 待管理员确认」；原始采购人留公告层、`accountId` 只是引用且可为空；默认团队共享、无暗私客户；P2 桌面客户/别名**只读**，不做新建/编辑/合并/疑似重复确认 UI；联系人可读写但**只挂 account**（`GET/POST /v1/accounts/:id/contacts`），`accountId=null` 的机会显示 `该机会尚未关联客户，暂不能添加联系人` 且无添加入口；`accountMatch`/`creditCodeMissing` 显式进机会/客户卡。
+11. **客户 Account 是平台实体**：按信用代码或规范化全称精确匹配；别名表可逆；模糊只出「疑似重复 · 待管理员确认」；原始采购人留公告层、`accountId` 只是引用且可为空；默认团队共享、无暗私客户；P2 桌面客户/别名**只读**，不做新建/编辑/合并/疑似重复确认 UI；联系人可读写但**只挂 account**（`GET/POST /v1/accounts/:id/contacts`），`accountId=null` 的机会显示 `该跟进尚未关联客户，暂不能添加联系人` 且无添加入口；`accountMatch`/`creditCodeMissing` 显式进机会/客户卡。
 12. **拆表承接 draft4 不变式**：`/v1/tenders/:id` 及 P1 所有子路径继续可用（facade 映射机会）；`project.json.source.targetTenderId` 与 `snapshot` 语义不变、`source.opportunityId` additive；每次机会写只取一个 sequence 号并同值镜像到 opportunity 与所有关联 tender 行（`stage/paused/archiveState/updatedAt`），delta/P1 缓存每条公告都能拿到最新态；机会列表排序 `updated_at DESC, id DESC`（cursor 编码 `(updated_at,id)`；翻页重复按 `opportunityId` 去重、漏行下次刷新修正）；时间线独立端点 `GET /v1/opportunities/:id/timeline`（顶层数组、P2 不分页、不内嵌详情）。
 
 ---
@@ -159,7 +159,7 @@
 
 | 入口/页面 | 阶段 | 内容与验收要点 |
 |---|---|---|
-| `我的跟进`（原机会，非默认，P2） | P2 | 平台机会列表（固定 `mine=1`，仅已认领/我负责；未认领只在招标公告出现）（`GET /v1/opportunities?scope=active|archived|all&stage=&from=&to=&limit=&cursor=`）；列：阶段徽标（`following+paused=true` 附 `已暂停` 标记）、机会标题、客户名或 `未关联客户`、关联公告数、负责人/认领、更新时间（与排序字段一致）；筛选：阶段 6 值、客户、关键词、仅我负责/全部；归档独立分段 `活跃/已归档`（复用 P1 视觉与只读语义，不出现 paused 阶段）；排序 `updated_at DESC, id DESC`，cursor opaque、翻页重复按 `opportunityId` 去重、漏行下次刷新修正；顶部阶段漏斗摘要条**仅平台提供计数时**显示并标 `平台统计`，否则隐藏（不显示假数/不前端自算）；`加载更多` 服务端分页，不编造总数 |
+| `我的跟进`（原机会，非默认，P2） | P2 | 平台机会列表（固定 `mine=1`，仅已认领/我负责；未认领只在招标公告出现）（`GET /v1/opportunities?scope=active|archived|all&stage=&from=&to=&limit=&cursor=`）；列：阶段徽标（`following+paused=true` 附 `已暂停` 标记）、机会标题、客户名或 `未关联客户`、关联公告数、负责人/认领、更新时间（与排序字段一致）；筛选：阶段 6 值、客户、关键词（固定 `mine=1`，无「仅我负责」开关）；归档独立分段 `活跃/已归档`（复用 P1 视觉与只读语义，不出现 paused 阶段）；排序 `updated_at DESC, id DESC`，cursor opaque、翻页重复按 `opportunityId` 去重、漏行下次刷新修正；顶部阶段漏斗摘要条**仅平台提供计数时**显示并标 `平台统计`，否则隐藏（不显示假数/不前端自算）；`加载更多` 服务端分页，不编造总数 |
 | `招标公告`（默认，P1 列表保留并重做层级） | P2 | 现有 `RadarList` 行为/搜索/归档分段/已移除计数条/已导入打开保持；h1/表头/空态/aria 为招标公告语义（不再叫「商机/机会」）；行以公告事实（标题/采购人/截止/预算/匹配度/状态）为主，阶段徽标作为次级入口跳「我的跟进」详情；截止本地化短格式（`MM-DD HH:mm`）不折行；继续显示「本机手动商机」与范围切换（仅本机范围，不进机会/客户/漏斗统计）；P1 搜索/筛选/日期沿用 P1 口径 |
 | 机会详情（P2） | P2 | 见 §B.3：阶段（按 `allowedNextStages`/`adminRollbackStages`）、结果回填、放弃归档、关联公告、联系人（挂 account）、本地标书项目、内嵌时间线（独立端点）、批注/详评跳转；归档只读横幅复用 P1；**不包含报价/平台投标文件/投标记录区块** |
 | `客户` 列表/详情（P2，只读） | P2 | 客户列表（`GET /v1/accounts`）：显示名、统一社会信用代码（平台给了才显示）、别名数、关联机会数（平台字段或详情内页）、`疑似重复 · 待管理员确认` 只读标签；搜索走平台查询 `q`；无本地新建/编辑/合并按钮。客户详情（`GET /v1/accounts/:id`）：客户信息/别名只读、关联机会列表、该客户联系人（可读写）、`accountMatch`/`creditCodeMissing` 提示、原始采购人说明；**客户详情不做客户级时间线聚合**（P2 平台只有机会时间线，时间线在各自机会详情内；P3 再做全局时间线） |
@@ -193,7 +193,7 @@
      |---|---|---|---|
      | 推进/更改阶段 | `更新机会阶段` | `把阶段改为「{阶段中文}」。阶段变更会同步平台商机状态；不新建分析、不改公告原文。` | `确认更新` |
      | 管理员回退 | `管理员回退阶段` | `将把阶段回退为「{阶段中文}」，本次回退会记录审计，并在时间线标记为管理员回退。` | `确认回退` |
-     | 结果回填（won/lost） | 归档行沿用 P1 `回填中标结果`；活跃行沿用 P1 `更新跟进状态`（如 P2 要把活跃结果也统一叫「回填中标结果」，属全局文案决定，不在本稿私改） | 归档行沿用 P1：`把结果回填为「{已中标/未中标}」；归档商机只能回填中标或未中标结果，其它状态不可改。`；活跃行沿用 P1：`把跟进状态改为「{label}」，可附一条结果说明（≤4000 字）。不新建分析、不改商机其它内容。` + 可选 `结果说明（选填，≤4000 字）` textarea | `确认回填` / `确认更新`（按 P1 对应文案） |
+     | 结果回填（won/lost） | 归档行标题随目标切换：won → `回填中标结果`；lost → `回填未中标结果`；活跃行沿用 P1 `更新跟进状态`（如 P2 要把活跃结果也统一叫「回填中标结果」，属全局文案决定，不在本稿私改） | 归档行沿用 P1：`把结果回填为「{已中标/未中标}」；归档商机只能回填中标或未中标结果，其它状态不可改。`；活跃行沿用 P1：`把跟进状态改为「{label}」，可附一条结果说明（≤4000 字）。不新建分析、不改商机其它内容。` + 可选 `结果说明（选填，≤4000 字）` textarea | `确认回填` / `确认更新`（按 P1 对应文案） |
      | 放弃并归档 | `放弃并归档` | `归档后仅支持回填中标/未中标结果、追加批注、提交反馈与导出；不能推进阶段、认领或生成新详评。`（复用 P1 归档写矩阵文案，不承诺可恢复） | `确认归档` |
    - 阶段标签与旧字段：见 §C.1 映射表。`lost` 只表示未中标；「主动放弃」不提供 `lost` 选项，走 `放弃并归档`（`POST /v1/opportunities/:id/archive`，`reason=manual_abandoned`）。
 4. **结果回填区**：
@@ -317,9 +317,9 @@
 | 客户详情无关联机会 | `这个客户还没有关联机会`（仅成功空态） | 无 |
 | 客户匹配提示 | `exact_name`：固定 `客户信息由平台按名称精确匹配建立，待管理员核实/可归并`；`created`：`客户由平台按名称新建，待管理员核实/可归并`；`creditCodeMissing=true`：`统一社会信用代码缺失` 标记 | 无（只读） |
 | 疑似重复标签 | 只读标签 `疑似重复 · 待管理员确认`，title `由管理员在平台确认后再合并` | 无动作 |
-| 机会空态 | `还没有机会`；小字 `机会来自平台同步；可在「公告」查看公告，或手动录入本机商机。` | `查看公告` / `刷新` |
+| 我的跟进空态 | `还没有在跟的商机。在「招标公告」里认领一条，它会出现在这里。` | `去招标公告` / `刷新` |
 | 未关联客户的联系人区 | 固定 `该机会尚未关联客户，暂不能添加联系人`；不显示添加入口 | 无 |
-| 机会详情加载失败 | `机会读取失败：{原因}`；保留已显示内容 | `重试` / `关闭` |
+| 机会详情加载失败 | `跟进读取失败：{原因}`；保留已显示内容 | `重试` / `关闭` |
 | 阶段冲突 409 `REVISION_CONFLICT` | 复用 P1 冲突卡结构：标题 `这条商机已被其他人更新`；摘要 `最新版本 r{rev} · 阶段 {阶段中文} · 客户 {客户名或未关联客户} · 认领：{P1 fallback} · 更新于 {MM-DD HH:mm}`；正文 `你的操作没有提交，输入和草稿已保留。` | `刷新最新` / `取消` |
 | 非法阶段迁移 409 `STAGE_TRANSITION_INVALID` | 同一 `DecisionCard`：`这次阶段变更没有提交`；正文 `服务端不允许当前阶段到目标阶段；可用的下一步已按最新状态刷新。`；可展示服务端 `allowedNextStages`；保留当前阶段/选择 | `刷新最新` / `关闭` |
 | 暂停规则 422 `PAUSED_REQUIRES_FOLLOWING` | 同一 `DecisionCard`：`已暂停仅适用于跟进阶段`；正文 `这次阶段变更没有提交；请选择合法目标后重试。`；保留当前阶段/选择 | `关闭` |

@@ -212,4 +212,39 @@ describe('P2 CRM-A · opportunity detail bid import additive opportunityId', () 
     // Old project with no opportunityId remains without the key.
     expect(JSON.stringify(normalizeSource({ kind: 'tender-radar', targetTenderId: 't_old', importedAt: 9 }))).not.toContain('opportunityId');
   });
+
+  it('B5: imported drafting project in opportunity detail — 新建一份 opens F4 modal, only force-imports once with opportunityId', async () => {
+    const lookups: Record<string, { sessionId: string; projectName?: string; status?: string; importedAt?: number }> = {
+      tender_1: { sessionId: 'old-session', projectName: '旧项目', status: 'drafting', importedAt: 1000 },
+    };
+    const f = createFixture({ lookups });
+    routes(f.transport);
+    f.renderSurface();
+    const nav = await screen.findByTestId('crm-nav');
+    fireEvent.click(within(nav).getByRole('tab', { name: '我的跟进' }));
+    await screen.findByText('多公告机会');
+    fireEvent.click(screen.getByText('多公告机会'));
+    await screen.findByTestId('opp-bid');
+    const select = screen.getByLabelText('选择要导入的公告');
+    fireEvent.change(select, { target: { value: 'tender_1' } });
+    const secondary = await screen.findByTestId('bid-import-new-copy');
+    expect(f.bidImportTender).not.toHaveBeenCalled();
+    expect(f.openAgentSession).not.toHaveBeenCalled();
+    fireEvent.click(secondary);
+    const modal = await screen.findByTestId('bid-import-conflict');
+    expect(modal.textContent).toContain('这个商机已有标书项目「旧项目」（写作中）。');
+    expect(f.bidImportTender).not.toHaveBeenCalled();
+    expect(f.openAgentSession).not.toHaveBeenCalled();
+    f.bidImportTender.mockImplementation(async () => {
+      lookups.tender_1 = { sessionId: 'new-session', projectName: '新项目', status: 'setup', importedAt: 2000 };
+      return { ok: true, sessionId: 'new-session' };
+    });
+    fireEvent.click(screen.getByTestId('bid-import-conflict-new'));
+    await waitFor(() => expect(f.bidImportTender).toHaveBeenCalledTimes(1));
+    expect(f.bidImportTender.mock.calls[0]?.[0]).toMatchObject({ targetTenderId: 'tender_1', opportunityId: 'opp_1', force: true });
+    await waitFor(() => expect(screen.queryByTestId('bid-import-conflict')).toBeNull());
+    await screen.findByText('项目：新项目 · 待确认信息');
+    expect(f.openAgentSession).not.toHaveBeenCalled();
+  });
+
 });

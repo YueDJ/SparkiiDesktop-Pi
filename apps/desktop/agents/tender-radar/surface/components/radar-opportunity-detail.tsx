@@ -14,10 +14,22 @@ import {
   creditCodeMissingMarker, formatWhen, opportunityArchiveReasonLabel, opportunityOwnerLabel,
   opportunityTitle, opportunityUpdatedAt, stageFromStatusMirror, stageLabel,
 } from '../model.js';
-import type { BidImportFailure, BidImportLookup } from '../bid-import.js';
-import { BidImportSlot, type BidImportView } from './bid-import-slot.js';
+import type { BidImporter } from '../bid-import.js';
+import { BidImportSlot } from './bid-import-slot.js';
+import { useBidImport } from './use-bid-import.js';
 import { Icon } from './icons.js';
 import { ConfirmModal } from './radar-forms.js';
+
+const NOOP_BID_IMPORTER: BidImporter = {
+  importOnce: async () => ({ ok: false, code: 'UNAVAILABLE', failure: { family: 'F5', channel: 'card', message: '平台暂不可用', detail: '', code: 'UNAVAILABLE', retryable: false } }),
+  sessionFor: () => undefined,
+  openImported: async () => false,
+  busy: () => false,
+  recheck: async () => null,
+  probe: async () => null,
+  probeMany: async () => new Map(),
+  clearCache: () => undefined,
+};
 
 const UNCLAIMED_ARCHIVED_RESULT_HINT = '只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。';
 const WON_LABEL = '已中标';
@@ -166,15 +178,13 @@ export interface RadarOpportunityDetailProps {
   freshRevision?: number;
   offline?: boolean;
   localContactAvailable?: boolean | ((tenderId: string) => boolean);
-  bidLookups?: Record<string, BidImportLookup>;
-  bidBusy?: boolean;
-  bidError?: string | null;
-  onProbeBids?(tenderIds: string[]): void;
+  bidImporter?: BidImporter;
+  bidAvailable?: boolean;
+  platformStatus?: { state?: string; blocked?: unknown } | null;
+  onOpenPlatformLogin?(): void;
+  onOpenBidWriting?(): void;
   onOpenOpportunity?(opportunityId: string): void;
   onRefreshCurrentOpportunity?(opportunityId: string): void;
-  onImportTender?(tenderId: string): void;
-  onOpenBidProject?(tenderId: string): void;
-  onDismissBidError?(): void;
   onBack(): void;
   onOpenAccount(accountId: string): void;
   onOpenTender(tenderId: string): void;
@@ -187,8 +197,8 @@ export interface RadarOpportunityDetailProps {
 
 export function RadarOpportunityDetail({
   client, opportunityId, offline = false, localContactAvailable = false,
-  bidLookups = {}, bidBusy = false, bidError = null,
-  onProbeBids, onImportTender, onOpenBidProject, onDismissBidError,
+  bidImporter, bidAvailable = false, platformStatus,
+  onOpenPlatformLogin, onOpenBidWriting,
   onBack, onOpenAccount, onOpenTender, onForbidden, onDeleteLocalContact, onNotice, onWriteApplied,
 }: RadarOpportunityDetailProps) {
   const [detail, setDetail] = useState<OpportunityDetail | null>(null);
@@ -213,6 +223,16 @@ export function RadarOpportunityDetail({
   const gateRef = useRef(createWriteGate());
   const onForbiddenRef = useRef(onForbidden);
   onForbiddenRef.current = onForbidden;
+  const bidController = useBidImport({
+    targetTenderId: selectedTenderId || null,
+    enabled: Boolean(bidImporter) && bidAvailable && !offline,
+    importer: bidImporter ?? NOOP_BID_IMPORTER,
+    opportunityId,
+    platformStatus,
+    onOpenPlatformLogin,
+    onOpenBidWriting,
+    onNotice,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -284,13 +304,6 @@ export function RadarOpportunityDetail({
     void loadDetail();
     void loadTimeline();
   }, [opportunityId, refreshNonce]);
-
-  useEffect(() => {
-    if (!detail || !onProbeBids) return;
-    const ids = detail.tenders.map((tender) => tender.id);
-    if (ids.length) onProbeBids(ids);
-    // Only probe once per detail tender set.
-  }, [detail?.id, detail?.tenders.map((tender) => tender.id).join('|')]);
 
   const autoRefreshOnce = useCallback(() => {
     if (autoRefreshRef.current) return;
@@ -593,34 +606,20 @@ export function RadarOpportunityDetail({
         </select>
       </label> : detail.tenders[0] ? <p data-testid="opp-single-tender-title">公告：{detail.tenders[0].title}</p> : null}
       {detail.tenders.length > 1 && !selectedTenderId ? <p className="muted" data-testid="opp-select-tender-hint">请先选择要导入的具体公告</p> : null}
-      {(() => {
-        const chosen = selectedTenderId ? bidLookups[selectedTenderId] : null;
-        const failure: BidImportFailure | null = bidError ? {
-          family: 'F2', channel: 'card', message: '导入没有完成', detail: bidError, code: 'IMPORT_FAILED', retryable: true,
-        } : null;
-        const view: BidImportView = chosen
-          ? { kind: 'imported', project: chosen }
-          : bidBusy
-            ? { kind: 'working', phase: 'creating' }
-            : failure
-              ? { kind: 'failed', failure }
-              : { kind: 'idle' };
-        return <BidImportSlot
-          view={view}
-          available={Boolean(selectedTenderId) && !offline}
-          reconnectAvailable={false}
-          onImport={() => { if (selectedTenderId && !bidBusy) onImportTender?.(selectedTenderId); }}
-          onOpen={() => { if (selectedTenderId && chosen) onOpenBidProject?.(selectedTenderId); }}
-          onReconnect={() => undefined}
-          onGoToBidWriting={() => undefined}
-          onDismissFailure={() => onDismissBidError?.()}
-          onOpenExisting={() => { if (selectedTenderId) onOpenBidProject?.(selectedTenderId); }}
-          onDismissConflict={() => undefined}
-          onNewCopy={() => { if (selectedTenderId) onImportTender?.(selectedTenderId); }}
-          onRequestNewCopy={() => { if (selectedTenderId) onImportTender?.(selectedTenderId); }}
-        />;
-      })()}
-      {bidError ? <DecisionCard tone="error" testId="opp-bid-error" title="导入没有完成" detail={bidError} actions={<button type="button" className="btn small ghost" onClick={onDismissBidError}>关闭</button>} /> : null}
+      <BidImportSlot
+        view={bidController.view}
+        available={Boolean(selectedTenderId) && !offline && Boolean(bidImporter) && bidAvailable}
+        reconnectAvailable={bidController.reconnectAvailable}
+        onImport={bidController.start}
+        onOpen={bidController.open}
+        onReconnect={bidController.reconnect}
+        onGoToBidWriting={bidController.goToBidWriting}
+        onDismissFailure={bidController.dismiss}
+        onOpenExisting={bidController.openExisting}
+        onDismissConflict={bidController.dismissConflict}
+        onNewCopy={bidController.newCopy}
+        onRequestNewCopy={bidController.requestNewCopy}
+      />
     </section>
 
     <section className="opportunity-stage-card" data-testid="opp-stage-card">
@@ -672,7 +671,7 @@ export function RadarOpportunityDetail({
     <section className="opportunity-result-card" data-testid="opp-result">
       <h3>结果回填</h3>
       {archived && detail.ownerId === null ? <p className="archived-result-hint" data-testid="opp-unclaimed-archived-hint">{UNCLAIMED_ARCHIVED_RESULT_HINT}</p> : null}
-      {resultTargets.length === 0 ? <p className="muted" data-testid="opp-result-empty">{archived ? '当前阶段没有可回填的结果。' : '推进到已投标后可回填结果。'}</p> : null}
+      {resultTargets.length === 0 ? <p className="muted" data-testid="opp-result-empty">{archived ? '当前阶段没有可回填的结果。' : (stage === 'won' || stage === 'lost') ? '结果已回填（如需更正请联系管理员）。' : '推进到已投标后可回填结果。'}</p> : null}
       <div className="stage-actions">
         {resultTargets.map((target) => (
           <button

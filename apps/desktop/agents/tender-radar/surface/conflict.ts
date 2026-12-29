@@ -256,10 +256,11 @@ export function applyWriteLifecycle<T extends TenderWriteLifecycle>(item: Tender
  * 「打开关联公告」 never shows the stale writable state (archive/stage/claim/release/result).
  */
 export function applyOpportunityWriteToTender(item: Tender, result: OpportunityWriteResult): Tender {
+  // Multi-tender rows keep their own id/title; only the primary tender echoes result.title.
   const next: Tender = {
     ...item,
-    id: result.tenderId || item.id,
-    title: result.title || item.title,
+    id: item.id,
+    title: item.id === result.tenderId && result.title ? result.title : item.title,
     revision: result.revision,
     contentVersion: result.contentVersion,
     attachmentsVersion: result.attachmentsVersion,
