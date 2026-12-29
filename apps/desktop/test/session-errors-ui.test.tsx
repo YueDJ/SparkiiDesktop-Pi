@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { StandardChatSurface } from '../src/surface/standard-chat.js';
+import { normalizeSessionEntries as normalizeDesktopSessionEntries } from '../src/surface/normalize.js';
 import { clearSessionErrorDismissals } from '../src/surface/session-error-dismissals.js';
 import BidChatSurface from '../agents/bid-writing/surface/bid-chat.js';
 import { RadarChatSurface } from '../agents/tender-radar/surface/components/radar-chat-surface.js';
@@ -9,7 +10,7 @@ import { ErrorProvider, applyChatEvent, createMemoryErrorStore, Shell, normalize
 afterEach(() => {
   cleanup();
   delete (window as any).sparkii;
-  for (const sessionId of ['s1', 's2', 's-other', 's-unstable', 's-ts', 's-switch']) {
+  for (const sessionId of ['s1', 's2', 's-other', 's-unstable', 's-ts', 's-switch', 's-chunk']) {
     clearSessionErrorDismissals(sessionId);
   }
   try { localStorage.clear(); } catch { /* ignore */ }
@@ -397,6 +398,42 @@ describe('session/error visible & recoverable', () => {
     render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api })} />);
     expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
     expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('BUG-3 desktop normalize keeps globally unique fallback ids across custom chunks', async () => {
+    const { api } = makeApi();
+    const reason = 'SAME_REASON_NO_ID_NO_TIMESTAMP';
+    const raw = [
+      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: '旧请求' }] } },
+      { type: 'message', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: reason } },
+      { type: 'custom', id: 'c1', customType: 'workflow_step_start', data: { stepId: 'review' } },
+      { type: 'message', message: { role: 'user', content: [{ type: 'text', text: '新请求' }] } },
+      { type: 'message', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: reason } },
+    ];
+    const entries = normalizeDesktopSessionEntries(raw);
+    const failures = entries.filter((entry) => entry.kind === 'message' && entry.role === 'assistant' && entry.errorMessage);
+    expect(failures).toHaveLength(2);
+    const ids = failures.map((entry) => (entry as { sourceEntryId?: string }).sourceEntryId);
+    expect(ids).toEqual(['seq:1', 'seq:4']);
+    expect(new Set(ids).size).toBe(2);
+
+    const first = render(<StandardChatSurface {...props({ entries, streaming: false, meta: {} }, { api, sessionId: 's-chunk' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(2);
+    fireEvent.click(screen.getAllByTestId('chat-error-dismiss')[0]!);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    expect(screen.getByTestId('chat-error-retry')).toBeTruthy();
+    first.unmount();
+
+    // 同会话重开：只隐藏旧失败，新失败仍显示且可重试。
+    const reopened = render(<StandardChatSurface {...props({ entries: normalizeDesktopSessionEntries(raw), streaming: false, meta: {} }, { api, sessionId: 's-chunk' })} />);
+    expect(screen.getAllByTestId('chat-error-banner')).toHaveLength(1);
+    expect(screen.getByTestId('chat-error-retry')).toBeTruthy();
+    // 关闭新失败后再次重开，两条都已精确关闭。
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
+    reopened.unmount();
+    render(<StandardChatSurface {...props({ entries: normalizeDesktopSessionEntries(raw), streaming: false, meta: {} }, { api, sessionId: 's-chunk' })} />);
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
   });
 
   it('BUG-3 closing an old failure without timestamp does not suppress a later same-reason failure', async () => {

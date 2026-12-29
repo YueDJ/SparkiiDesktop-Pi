@@ -69,6 +69,26 @@ function mergeChatChunk(out: SessionEntry[], chunk: ChatEntry[]): void {
   }
 }
 
+/**
+ * 桌面端会按 custom 行把聊天切块分别归一化；无 Pi id 的失败 assistant 需要跨分块全局唯一的回退身份，
+ * 否则每个 chunk 从 seq:0 重置，相对位置相同的旧/新失败会得到相同 sourceEntryId 与关闭签名。
+ * 用原始 entries 下标补一个稳定 id，重开/刷新同一历史时保持一致。
+ */
+function withGlobalSequenceId(raw: unknown, index: number): unknown {
+  const rec = asRecord(raw);
+  if (rec.type === 'entry_appended') {
+    const inner = asRecord(rec.entry);
+    if (inner.type === 'message' && !(typeof inner.id === 'string' && inner.id)) {
+      return { ...rec, entry: { ...inner, id: `seq:${index}` } };
+    }
+    return raw;
+  }
+  if (rec.type === 'message' && !(typeof rec.id === 'string' && rec.id)) {
+    return { ...rec, id: `seq:${index}` };
+  }
+  return raw;
+}
+
 /** Normalize a session history into the unified timeline (chat + custom JSONL rows, original order). */
 export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
   const out: SessionEntry[] = [];
@@ -86,7 +106,8 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
       omittedIds.add(entry.targetId);
     }
   }
-  for (const e of entries) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const e = entries[index];
     if (isLegacyApprovalEntry(e)) continue;
     const rawEntry = asRecord(asRecord(e).type === 'entry_appended' ? asRecord(e).entry : e);
     if (typeof rawEntry.id === 'string' && omittedIds.has(rawEntry.id)) continue;
@@ -96,7 +117,7 @@ export function normalizeSessionEntries(entries: unknown[]): SessionEntry[] {
       flushChat();
       out.push(c);
     } else {
-      chatBuf.push(e);
+      chatBuf.push(withGlobalSequenceId(e, index));
     }
   }
   flushChat();
