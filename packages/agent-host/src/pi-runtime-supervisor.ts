@@ -229,12 +229,15 @@ class PiRuntimeClientImpl implements PiRuntimeClient {
       }
       return;
     }
-    if ("contentPolicyError" in envelope) {
+    if ("contentPolicyError" in envelope || "contentPolicyErrors" in envelope) {
       const sessionGeneration = envelope.sessionGeneration ?? 0;
       if (sessionGeneration !== this.generation) return;
       const context: PiRuntimeRequestContext = { client: this, sessionGeneration };
+      const list = "contentPolicyErrors" in envelope
+        ? envelope.contentPolicyErrors
+        : [envelope.contentPolicyError];
       try {
-        await this.onContentPolicyError(envelope.contentPolicyError, context);
+        for (const error of list) await this.onContentPolicyError(error, context);
       } catch {
         // Error-store forwarding must never affect session persistence.
       }

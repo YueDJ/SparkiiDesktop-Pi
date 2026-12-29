@@ -18,6 +18,7 @@ import { atomicWriteBytes, AtomicWriteError } from './atomic-file.js';
 import { verifyDocumentReadTargets } from './document-access.js';
 import { documentReadAuditSummary, ontologyAuditSummary, searchAuditSummary } from './connector-audit-summary.js';
 import { auditScopeOf } from './action-audit.js';
+import { recordError as recordStoreError, type ErrorStore } from '../error-store.js';
 import type { ActionNormalizer } from './action-normalizer.js';
 import type { buildOldFileSummaryLines } from './approval-preview.js';
 
@@ -209,7 +210,7 @@ export function createConnectorActionExecutor(deps: {
   };
   document: { executeDocumentRead: (args: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown>; agentDisplayName: (profileId: string) => string };
   knowledge: { runSearch: (action: SecurityAction, grant: TaskGrant, assertOwner: () => void) => Promise<unknown>; fetchDocument: (action: SecurityAction, grant: TaskGrant, assertOwner: () => void) => Promise<unknown> };
-  errorStore?: { append(event: Record<string, unknown>): unknown };
+  errorStore?: { append?(event: Record<string, unknown>): unknown; upsert?: ErrorStore['upsert'] };
   now?: () => number;
 }): ConnectorActionExecutor & {
   executeConnectorAction(action: SecurityAction, grant: TaskGrant, auth: ExecutionAuthorization, audit: ConnectorExportAudit, hooks: { assertOwner: () => void; hints?: RuntimeActionHints }): Promise<ConnectorExecutionOutcome>;
@@ -237,9 +238,14 @@ export function createConnectorActionExecutor(deps: {
     ): Promise<ConnectorExportResult> => {
       if (engine) return engineTerminal(action, decision, code, ruleId, kind, message);
       const target = canonical ?? request.proposal;
-      const recordError = (kindLabel: string, detail: string) => {
+      const recordGateError = (kindLabel: string, detail: string) => {
+        const message = `failExecution failed: proposal=${target.id} session=${target.sessionId} code=${kindLabel} error=${detail}`;
         try {
-          deps.errorStore?.append({ id: randomUUID(), message: `failExecution failed: proposal=${target.id} session=${target.sessionId} code=${kindLabel} error=${detail}`, source: 'gate', createdAt: Date.now() });
+          if (deps.errorStore && typeof deps.errorStore.upsert === 'function') {
+            recordStoreError(deps.errorStore as ErrorStore, { message, source: 'gate', component: 'approval-gate', errorCode: 'GATE_EXECUTION_FAILED', sessionId: target.sessionId });
+          } else {
+            deps.errorStore?.append?.({ id: randomUUID(), message, source: 'gate', createdAt: Date.now() });
+          }
         } catch { /* best effort */ }
       };
       const writeBlocked = async (propType: 'execution.blocked' | 'connector.export.failed' = provenanceType): Promise<ConnectorExportResult | null> => {
@@ -254,7 +260,7 @@ export function createConnectorActionExecutor(deps: {
       try {
         failed = await request.state.failExecution(target, code);
         if (!failed) {
-          recordError(code, 'failExecution returned undefined');
+          recordGateError(code, 'failExecution returned undefined');
           const blocked = await writeBlocked('execution.blocked');
           if (blocked) return blocked;
           return { ok: false, error: { code, message, ruleId }, kind, audited: false, canonicalProposalId: target.id };
@@ -262,7 +268,7 @@ export function createConnectorActionExecutor(deps: {
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         const auditFailed = typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'AUDIT_FAILED';
-        recordError(auditFailed ? 'AUDIT_FAILED' : 'EXECUTION_FAILED', msg);
+        recordGateError(auditFailed ? 'AUDIT_FAILED' : 'EXECUTION_FAILED', msg);
         if (auditFailed) {
           return { ok: false, error: { code: 'AUDIT_FAILED', message: msg || 'audit failed', ruleId: 'audit.failed' }, kind: 'audit-failed', audited: false, canonicalProposalId: target.id };
         }
@@ -446,7 +452,11 @@ export function createConnectorActionExecutor(deps: {
           return { ok: false, error: { code: 'APPROVAL_INVALIDATED', message: 'approval invalidated after write', ruleId: 'approval.invalidated' }, kind: 'validation-failed', audited: true, canonicalProposalId: canonicalProposal.id };
         }
         try {
-          deps.errorStore?.append({ id: randomUUID(), message: `completeExecution returned undefined: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId}`, source: 'gate', createdAt: Date.now() });
+          if (deps.errorStore && typeof deps.errorStore.upsert === 'function') {
+            recordStoreError(deps.errorStore as ErrorStore, { message: `completeExecution returned undefined: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId}`, source: 'gate', component: 'approval-gate', errorCode: 'GATE_COMPLETE_UNDEFINED', sessionId: canonicalProposal.sessionId });
+          } else {
+            deps.errorStore?.append?.({ id: randomUUID(), message: `completeExecution returned undefined: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId}`, source: 'gate', createdAt: Date.now() });
+          }
         } catch { /* best effort */ }
         try {
           await request.audit.businessProvenance({ type: 'execution.blocked', proposalId: canonicalProposal.id, toolName: canonicalProposal.toolName, sessionId: canonicalProposal.sessionId, detail: 'approval.invalidated' });
@@ -463,7 +473,11 @@ export function createConnectorActionExecutor(deps: {
         }
       } catch (error) {
         try {
-          deps.errorStore?.append({ id: randomUUID(), message: `export completion provenance failed: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', createdAt: Date.now() });
+          if (deps.errorStore && typeof deps.errorStore.upsert === 'function') {
+            recordStoreError(deps.errorStore as ErrorStore, { message: `export completion provenance failed: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', component: 'approval-gate', errorCode: 'GATE_PROVENANCE_FAILED', sessionId: canonicalProposal.sessionId });
+          } else {
+            deps.errorStore?.append?.({ id: randomUUID(), message: `export completion provenance failed: proposal=${canonicalProposal.id} session=${canonicalProposal.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', createdAt: Date.now() });
+          }
         } catch { /* best effort */ }
       }
       return { ok: true, path: canonicalPath, ...(backupPath ? { backupPath } : {}), canonicalProposalId: canonicalProposal.id };
@@ -559,7 +573,11 @@ export function createConnectorActionExecutor(deps: {
           await audit.engineProvenance({ type: 'connector.guard-post-failed', action, resource: action.toolName, ruleId: 'privacy.session-isolated', payloadSummary: JSON.stringify({ toolName: action.toolName, code: guard.error?.code ?? 'CONNECTOR_DENIED' }), sessionId: action.sessionId, actionId: action.id, scope: auditScopeOf(action), decision: 'allowed' });
         } catch (error) {
           try {
-            deps.errorStore?.append({ id: randomUUID(), message: `connector.guard-post-failed audit failed: tool=${action.toolName} session=${action.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', createdAt: Date.now() });
+            if (deps.errorStore && typeof deps.errorStore.upsert === 'function') {
+              recordStoreError(deps.errorStore as ErrorStore, { message: `connector.guard-post-failed audit failed: tool=${action.toolName} session=${action.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', component: 'approval-gate', errorCode: 'GATE_GUARD_POST_FAILED', sessionId: action.sessionId });
+            } else {
+              deps.errorStore?.append?.({ id: randomUUID(), message: `connector.guard-post-failed audit failed: tool=${action.toolName} session=${action.sessionId} error=${error instanceof Error ? error.message : String(error)}`, source: 'gate', createdAt: Date.now() });
+            }
           } catch { /* best effort */ }
         }
       }

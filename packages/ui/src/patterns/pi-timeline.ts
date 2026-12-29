@@ -27,7 +27,8 @@ export type TimelineEventType =
   | 'summarization_retry_scheduled'
   | 'summarization_retry_attempt_start'
   | 'summarization_retry_finished'
-  | 'runtime_error';
+  | 'runtime_error'
+  | 'prompt_error';
 
 export type TimelineStatus = 'info' | 'running' | 'ok' | 'warn' | 'error';
 
@@ -41,6 +42,12 @@ export type ChatEntry =
       /** Provider identity (e.g. sparkii-gateway) used for source-aware [DONE] cleanup. */
       provider?: string;
       streaming: boolean;
+      /** 模型/流失败原因（assistant stopReason=error/aborted 或空响应）。 */
+      errorMessage?: string;
+      stopReason?: string;
+      errorId?: string;
+      problemCode?: string;
+      traceId?: string;
     }
   | {
       kind: 'tool';
@@ -127,6 +134,7 @@ function eventLabel(type: TimelineEventType, _raw: Record<string, unknown>): str
     case 'summarization_retry_attempt_start': return '摘要重试开始';
     case 'summarization_retry_finished': return '摘要重试完成';
     case 'runtime_error': return '运行时错误';
+    case 'prompt_error': return '模型请求失败';
     default: return type;
   }
 }
@@ -174,7 +182,8 @@ function eventDetail(type: TimelineEventType, raw: Record<string, unknown>): str
     case 'summarization_retry_attempt_start':
       return raw.source ? String(raw.source) : undefined;
     case 'runtime_error':
-      return typeof raw.message === 'string' ? raw.message : undefined;
+    case 'prompt_error':
+      return typeof raw.message === 'string' ? raw.message : typeof raw.errorMessage === 'string' ? raw.errorMessage : undefined;
     default:
       return undefined;
   }
@@ -196,6 +205,7 @@ function eventStatus(type: TimelineEventType, _raw: Record<string, unknown>): Ti
     case 'summarization_retry_finished':
       return 'ok';
     case 'runtime_error':
+    case 'prompt_error':
       return 'error';
     case 'compaction':
     case 'model_change':
@@ -225,12 +235,52 @@ function timelineEntry(type: TimelineEventType, raw: unknown): ChatEntry {
   };
 }
 
-function pushMessage(out: ChatEntry[], role: 'user' | 'assistant', text: string, thinking?: string, provider?: string) {
-  if (!text && !thinking) return;
+function pushMessage(
+  out: ChatEntry[],
+  role: 'user' | 'assistant',
+  text: string,
+  thinking?: string,
+  provider?: string,
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+) {
+  if (!text && !thinking && !extra?.errorMessage) return;
   out.push({
     kind: 'message', id: id('m'), role, text, thinking, streaming: false,
     ...(role === 'assistant' && provider ? { provider } : {}),
+    ...(role === 'assistant' && extra?.errorMessage ? { errorMessage: extra.errorMessage } : {}),
+    ...(role === 'assistant' && extra?.stopReason ? { stopReason: extra.stopReason } : {}),
+    ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
+    ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
+    ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
   });
+}
+
+function assistantHasToolCall(content: unknown): boolean {
+  return Array.isArray(content) && content.some((block) => asRecord(block).type === 'toolCall');
+}
+
+/**
+ * 从 assistant 消息提取失败语义：
+ *  - Pi 模型/流失败包成空 content + stopReason='error' + errorMessage（不 reject prompt）
+ *  - stopReason='aborted' / 空响应（无 text/thinking/toolCall）不能静默丢弃
+ */
+export function assistantFailureOf(message: Record<string, unknown>, text: string, thinking?: string, final = true): {
+  errorMessage?: string;
+  stopReason?: string;
+} {
+  const stopReason = typeof message.stopReason === 'string' ? message.stopReason : undefined;
+  const rawError = typeof message.errorMessage === 'string' ? message.errorMessage.trim() : '';
+  if (stopReason === 'error' || rawError) {
+    return { errorMessage: rawError || '模型请求失败（未返回详细原因）', ...(stopReason ? { stopReason } : {}) };
+  }
+  if (stopReason === 'aborted') {
+    return { errorMessage: rawError || '模型输出已中断', stopReason };
+  }
+  const hasContent = Boolean(text.trim() || (thinking ?? '').trim() || assistantHasToolCall(message.content));
+  if (final && !hasContent) {
+    return { errorMessage: '模型返回了空响应（没有正文、思考或工具调用）', ...(stopReason ? { stopReason } : {}) };
+  }
+  return stopReason ? { stopReason } : {};
 }
 
 function normalizeToolArguments(raw: unknown): Record<string, unknown> {
@@ -264,7 +314,13 @@ function normalizeSessionEntry(raw: unknown, out: ChatEntry[]): void {
       return;
     }
     if (role === 'assistant') {
-      pushMessage(out, 'assistant', text, thinking, provider);
+      const failure = assistantFailureOf(message, text, thinking);
+      pushMessage(out, 'assistant', text, thinking, provider, {
+        ...(failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
+        ...(failure.stopReason ? { stopReason: failure.stopReason } : {}),
+        ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
+        ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
+      });
       if (Array.isArray(content)) {
         for (const block of content) {
           const blockRec = asRecord(block);
@@ -371,10 +427,13 @@ export function normalizeMessages(messages: unknown[]): ChatEntry[] {
     const rawText = typeof record.text === 'string' ? record.text : contentText(record.content);
     const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
     const thinking = typeof record.thinking === 'string' ? record.thinking : contentThinking(record.content);
-    if (role && (text || thinking)) {
+    const failure = role === 'assistant' ? assistantFailureOf(record, text, thinking) : {};
+    if (role && (text || thinking || failure.errorMessage)) {
       out.push({
         kind: 'message', id: `m${n++}`, role, text, thinking, streaming: false,
         ...(role === 'assistant' && provider ? { provider } : {}),
+        ...(role === 'assistant' && failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
+        ...(role === 'assistant' && failure.stopReason ? { stopReason: failure.stopReason } : {}),
       });
     }
   }
@@ -393,46 +452,83 @@ function streamingSlotIndex(entries: ChatEntry[]): number {
   return -1;
 }
 
-function messageText(message: Record<string, unknown>): { text: string; thinking?: string; provider?: string } {
+function messageText(message: Record<string, unknown>, final = true): {
+  text: string; thinking?: string; provider?: string; errorMessage?: string; stopReason?: string;
+  errorId?: string; problemCode?: string; traceId?: string;
+} {
+  const text = typeof message.text === 'string' ? message.text : contentText(message.content);
+  const thinking = typeof message.thinking === 'string' ? message.thinking : contentThinking(message.content);
+  const failure = assistantFailureOf(message, text, thinking, final);
   return {
-    text: typeof message.text === 'string' ? message.text : contentText(message.content),
-    thinking: typeof message.thinking === 'string' ? message.thinking : contentThinking(message.content),
+    text,
+    thinking,
     ...(typeof message.provider === 'string' ? { provider: message.provider } : {}),
+    ...(failure.errorMessage ? { errorMessage: failure.errorMessage } : {}),
+    ...(failure.stopReason ? { stopReason: failure.stopReason } : {}),
+    ...(typeof message.errorId === 'string' ? { errorId: message.errorId } : {}),
+    ...(typeof message.problemCode === 'string' ? { problemCode: message.problemCode } : {}),
+    ...(typeof message.traceId === 'string' ? { traceId: message.traceId } : {}),
   };
 }
 
 /** 末条已是相同文本的同角色气泡则跳过，其余追加（`appendMessage` 不发 `entry_appended`，两条路都要能画）。 */
-function appendUniqueMessage(entries: ChatEntry[], role: 'user' | 'assistant', rawText: string, thinking?: string, provider?: string): ChatEntry[] {
+function appendUniqueMessage(
+  entries: ChatEntry[],
+  role: 'user' | 'assistant',
+  rawText: string,
+  thinking?: string,
+  provider?: string,
+  extra?: { errorMessage?: string; stopReason?: string; errorId?: string; problemCode?: string; traceId?: string },
+): ChatEntry[] {
   const text = role === 'assistant' ? stripDoneSentinelsForProvider(rawText, provider) : rawText;
-  if (!text && !thinking) return entries;
+  if (!text && !thinking && !extra?.errorMessage) return entries;
   const last = entries[entries.length - 1];
-  if (last?.kind === 'message' && last.role === role && last.text === text) return entries;
+  if (last?.kind === 'message' && last.role === role && last.text === text
+    && (last.errorMessage ?? '') === (extra?.errorMessage ?? '')) return entries;
   return [...entries, {
     kind: 'message', id: id('m'), role, text, thinking, streaming: false,
     ...(role === 'assistant' && provider ? { provider } : {}),
+    ...(role === 'assistant' && extra?.errorMessage ? { errorMessage: extra.errorMessage } : {}),
+    ...(role === 'assistant' && extra?.stopReason ? { stopReason: extra.stopReason } : {}),
+    ...(role === 'assistant' && extra?.errorId ? { errorId: extra.errorId } : {}),
+    ...(role === 'assistant' && extra?.problemCode ? { problemCode: extra.problemCode } : {}),
+    ...(role === 'assistant' && extra?.traceId ? { traceId: extra.traceId } : {}),
   }];
 }
 
 function replaceStreamingSlot(entries: ChatEntry[], message: Record<string, unknown>, streaming: boolean): ChatEntry[] {
-  const { text: rawText, thinking, provider } = messageText(message);
+  const { text: rawText, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message, !streaming);
   const text = stripDoneSentinelsForProvider(rawText, provider);
-  const hasContent = Boolean(text.trim() || (thinking ?? '').trim());
+  const hasText = Boolean(text.trim() || (thinking ?? '').trim());
+  const hasToolCall = assistantHasToolCall(message.content);
+  const final = !streaming;
+  // 失败（stopReason=error/aborted/errorMessage）或最终空响应必须保留为可见条目；工具-only assistant 仍不占空气泡。
+  const failure = errorMessage ?? (final && !hasText && !hasToolCall ? '模型返回了空响应（没有正文、思考或工具调用）' : undefined);
+  const hasContent = hasText || Boolean(failure);
+  const extras = {
+    ...(failure ? { errorMessage: failure } : {}),
+    ...(stopReason ? { stopReason } : {}),
+    ...(errorId ? { errorId } : {}),
+    ...(problemCode ? { problemCode } : {}),
+    ...(traceId ? { traceId } : {}),
+  };
   const idx = streamingSlotIndex(entries);
   if (idx < 0) {
     if (!hasContent) return entries;
     return [...entries, {
       kind: 'message', id: id('m'), role: 'assistant', text, thinking, streaming,
       ...(provider ? { provider } : {}),
+      ...extras,
     }];
   }
   const next = [...entries];
   if (!hasContent) {
-    // 仅含 toolCall、尚无正文/思考的轮次不保留空 assistant 占位；工具行由 tool_execution 事件单独渲染。
     next.splice(idx, 1);
     return next;
   }
   const slot = next[idx] as MessageEntry;
-  next[idx] = { ...slot, text, thinking, streaming, ...(provider ? { provider } : {}) };
+  const { errorMessage: _oldError, stopReason: _oldStop, errorId: _oldErrorId, problemCode: _oldProblem, traceId: _oldTrace, ...baseSlot } = slot;
+  next[idx] = { ...baseSlot, text, thinking, streaming, ...(provider ? { provider } : {}), ...extras };
   return next;
 }
 
@@ -473,8 +569,14 @@ export function applyChatEvent(entries: ChatEntry[], ev: unknown): ChatEntry[] {
         normalizeSessionEntry(entry, out);
         return out.length ? [...entries, ...out] : entries;
       }
-      const { text, thinking, provider } = messageText(message);
-      return appendUniqueMessage(entries, role, text, thinking, provider);
+      const { text, thinking, provider, errorMessage, stopReason, errorId, problemCode, traceId } = messageText(message);
+      return appendUniqueMessage(entries, role, text, thinking, provider, {
+        ...(errorMessage ? { errorMessage } : {}),
+        ...(stopReason ? { stopReason } : {}),
+        ...(errorId ? { errorId } : {}),
+        ...(problemCode ? { problemCode } : {}),
+        ...(traceId ? { traceId } : {}),
+      });
     }
     const out: ChatEntry[] = [];
     normalizeSessionEntry(entry, out);

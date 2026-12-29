@@ -93,6 +93,26 @@ describe('surface normalize', () => {
     expect(next.at(-1)).toMatchObject({ kind: 'event', event: 'compaction' });
   });
 
+  it('does not drop failed/empty assistant messages; keeps errorMessage for visible error bar', () => {
+    const failedHistory = normalizeSessionEntries([
+      { type: 'message', id: 'm1', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.' } },
+    ]);
+    expect(failedHistory[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '', errorMessage: 'Request timed out.' });
+    const emptyHistory = normalizeSessionEntries([
+      { type: 'message', id: 'm2', message: { role: 'assistant', content: [], stopReason: 'stop' } },
+    ]);
+    expect((emptyHistory[0] as any).errorMessage).toContain('空响应');
+    // 流式开始/更新不误报空响应；message_end 失败/空响应才保留错误
+    let entries = applySurfaceEvent([], { type: 'message_start', message: { role: 'assistant', content: [] } });
+    expect(entries.some((e: any) => e.errorMessage)).toBe(false);
+    entries = applySurfaceEvent(entries, { type: 'message_update', message: { role: 'assistant', content: [{ type: 'text', text: '正文' }] } });
+    expect(entries[0]).toMatchObject({ kind: 'message', text: '正文' });
+    const failedLive = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 Bad Request' } });
+    expect(failedLive[0]).toMatchObject({ kind: 'message', role: 'assistant', errorMessage: '400 Bad Request' });
+    const emptyLive = applySurfaceEvent([], { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+    expect((emptyLive[0] as any).errorMessage).toContain('空响应');
+  });
+
   it('maps a live runtime_error event into a typed lifecycle entry', () => {
     const next = applySurfaceEvent([], { type: 'runtime_error', message: 'api rate limit' });
     expect(next.at(-1)).toMatchObject({ kind: 'event', event: 'runtime_error' });

@@ -404,6 +404,20 @@ describe('ask mode and session memory', () => {
     expect(h.requestApproval).toHaveBeenCalledTimes(2);
   });
 
+  it('revoking a session grant makes the very next ordinary shell ask again; high-risk still asks despite grant', async () => {
+    h = await harness({ approval: { choice: 'session', proposalId: 'p1' } });
+    await h.router.route(bash('r1', 'npm install'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.approvalMemory.allowsShell('s1')).toBe(true);
+    expect(h.approvalMemory.revokeShell('s1')).toBe(true);
+    await h.router.route(bash('r2', 'npm install'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(2);
+    // 重新授予后，高危命令仍逐次询问，不受会话允许影响
+    h.approvalMemory.grantShell('s1');
+    await h.router.route(bash('r3', 'git push origin main'), 's1');
+    expect(h.requestApproval).toHaveBeenCalledTimes(3);
+  });
+
   it('fails closed when session grant audit fails and does not remember shell', async () => {
     h = await harness({
       approval: { choice: 'session', proposalId: 'p1' },

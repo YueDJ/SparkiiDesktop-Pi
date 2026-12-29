@@ -82,7 +82,7 @@ function makePlatform(initial: Partial<PlatformStatusView> = {}, initialTicket: 
   };
   let ticket: string | null = initialTicket;
   let owner = 'https://rag.corp.com|u-1';
-  let bootstrapResult: 'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session' = 'ok';
+  const bootstrapResult: 'ok' | 'degraded' | 'auth' | 'blocked' | 'no-session' = 'ok';
   const listeners = new Set<(s: PlatformStatusView) => void>();
   const calls = { bootstrap: 0, authFailures: [] as string[] };
   const platform: PlatformLlmSessionLike & {
@@ -875,7 +875,7 @@ describe('gateway proxy and 401 reload-once semantics', () => {
         };
       },
     });
-    let alive = false;
+    const alive = false;
     const h = makeHarness({
       ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
       gateway: () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
@@ -952,7 +952,7 @@ describe('review BLOCK fixes', () => {
   });
 
   it('B3: D/unavailable keeps loopback provider; proxy returns 503 platform_unavailable, localMode removes provider', async () => {
-    let alive = false;
+    const alive = false;
     const h = makeHarness({
       ping: () => alive ? new Response(null, { status: 200 }) : new Response(null, { status: 500 }),
     });

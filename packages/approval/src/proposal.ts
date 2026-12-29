@@ -22,6 +22,8 @@ export interface ProposalRequest {
   parentProposalId?: string;
   parentActionId?: string;
   presentation?: ApprovalPresentation;
+  ruleId?: string;
+  reason?: string;
 }
 export type ProposalSubmission = ProposalRequest & { requestId: string };
 export interface Proposal {
@@ -44,6 +46,8 @@ export interface Proposal {
   parentProposalId?: string;
   parentActionId?: string;
   presentation?: ApprovalPresentation;
+  ruleId?: string;
+  reason?: string;
 }
 
 export function toPreviewLines(text: string): string[] {
@@ -104,6 +108,8 @@ export function createProposal(req: ProposalSubmission, meta: { profileId: strin
     ...(req.highRiskCategory !== undefined ? { highRiskCategory: req.highRiskCategory } : {}),
     ...(req.parentProposalId !== undefined ? { parentProposalId: req.parentProposalId } : {}),
     ...(req.parentActionId !== undefined ? { parentActionId: req.parentActionId } : {}),
+    ...(req.ruleId !== undefined ? { ruleId: req.ruleId } : {}),
+    ...(req.reason !== undefined ? { reason: req.reason } : {}),
   };
 }
 

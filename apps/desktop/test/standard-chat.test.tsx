@@ -453,7 +453,7 @@ describe('StandardChatSurface behaviors', () => {
     expect(screen.getByRole('alert').textContent).toContain('api rate limit');
   });
 
-  it('leaves a runtime_error that already has an errorId to the app-level error center', async () => {
+  it('shows a persistent dismissible error banner for runtime_error with errorId (not silently only in error center)', async () => {
     const { api, channels } = makeApi();
     render(<ErrorProvider store={createMemoryErrorStore()}><StandardChatSurface {...baseProps('s1', { api })} /></ErrorProvider>);
     act(() => channels['chat-event']({
@@ -461,9 +461,14 @@ describe('StandardChatSurface behaviors', () => {
       type: 'runtime_error',
       message: '步骤记录写入失败（review）：disk full',
       errorId: 'err-1',
+      problemCode: 'E-1234567890AB',
       source: '合同审核智能体',
     }));
-    expect(screen.queryByRole('alert')).toBeNull();
+    const banner = screen.getByTestId('chat-error-banner');
+    expect(banner.textContent).toContain('步骤记录写入失败（review）：disk full');
+    expect(banner.textContent).toContain('E-1234567890AB');
+    fireEvent.click(screen.getByTestId('chat-error-dismiss'));
+    expect(screen.queryByTestId('chat-error-banner')).toBeNull();
   });
 
   it('hides model changes in standard detail level', async () => {

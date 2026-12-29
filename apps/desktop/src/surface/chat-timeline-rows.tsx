@@ -35,6 +35,11 @@ export type AssistantChatEntry = {
   thinking?: string;
   provider?: string;
   streaming: boolean;
+  errorMessage?: string;
+  stopReason?: string;
+  errorId?: string;
+  problemCode?: string;
+  traceId?: string;
 };
 
 export type ToolChatEntry = Extract<ChatEntry, { kind: 'tool' }>;

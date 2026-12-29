@@ -222,7 +222,7 @@ export function HomeView(props: HomeViewProps) {
                 <span className="home-pending-icon" aria-hidden="true">审</span>
                 <span className="home-pending-copy">
                   <span className="home-pending-name">待你处理 {pendingCount} 项</span>
-                  <span className="home-pending-sub">打开审批抽屉查看并处理</span>
+                  <span className="home-pending-sub">打开审批中心查看并处理</span>
                 </span>
               </button>
               {queue.map((item) => (

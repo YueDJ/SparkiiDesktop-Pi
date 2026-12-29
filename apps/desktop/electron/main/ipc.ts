@@ -10,6 +10,7 @@ import { documentReadAuditSummary, executeDocumentRead } from './document-read.j
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
 import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
+import { recordError } from './error-store.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
 import { registerContractReviewIpc, type ContractParseDocumentResult, type ContractReviewRuntime } from './contract-review/contract-ipc.js';
 import { rebuildContractStructure } from './contract-review/structure-rebuild.js';
@@ -713,7 +714,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     containsValue: (value: unknown) => (typeof rt.audit.containsValue === 'function' ? rt.audit.containsValue(value) : false),
     recordPreviewDrop: (info: { toolName: 'memory_forget'; droppedCount: number; reason: 'secret-after-redaction' }) => {
       try {
-        rt.errors.append({ id: randomUUID(), message: JSON.stringify(info), source: 'memory-preview', createdAt: Date.now() });
+        recordError(rt.errors, { message: JSON.stringify(info), source: 'memory-preview', component: 'memory', errorCode: 'MEMORY_PREVIEW_DROPPED' });
       } catch { /* best effort */ }
     },
   });
@@ -805,6 +806,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       capability: action.capability, resourceKind: action.resources[0]?.kind,
       memoryEligible: outcome.memoryEligible ?? null,
       highRiskCategory: action.resources.find((r) => r.highRiskReason)?.highRiskReason,
+      ruleId: outcome.ruleId,
+      reason: outcome.reason,
     }, {
       sessionId: action.sessionId, profileId: action.profileId,
       ...(action.taskId ? { taskId: action.taskId, proposalTaskId: action.taskId } : {}),
@@ -863,7 +866,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
       pathProbe: rt.security.pathProbe, buildOldFileSummaryLines: buildOldFileLines,
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
-      errorStore: { append: (event) => rt.errors.append(event as Parameters<typeof rt.errors.append>[0]) },
+      errorStore: rt.errors,
       resolveExportPath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       external: {
         sessionPromptGuard: rt.sessionPromptGuard,
@@ -1195,11 +1198,12 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
         } catch {
           return;
         }
-        rt.errors.append({
-          id: `session-policy-${sessionId}-${Date.now()}`,
-          message: `会话内容序列化失败：${error.message}`,
+        recordError(rt.errors, {
+          message: `会话内容处理失败：${error.message}`,
           source: 'session-content-policy',
-          createdAt: Date.now(),
+          component: 'agent-host',
+          errorCode: error.code === 'serialize-error' ? 'SESSION_SERIALIZE_INTERNAL' : (error.code || 'SESSION_CONTENT_ERROR'),
+          sessionId,
         });
       });
     }
@@ -2094,10 +2098,12 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     getWindow()?.webContents.send('sparkii:event:document-parse', snap);
   });
   documentParseSupervisor.setErrorReporter((message) => {
-    const id = randomUUID();
-    rt.errors?.append?.({ id, message, source: '文档解析', createdAt: Date.now() });
+    const rec = recordError(rt.errors, {
+      message, source: '文档解析', component: 'document-parse', errorCode: 'DOCUMENT_PARSE_FAILED',
+    });
     getWindow()?.webContents.send('sparkii:event:chat-event', {
-      type: 'runtime_error', message, errorId: id, source: '文档解析',
+      type: 'runtime_error', message, errorId: rec.errorId, problemCode: rec.problemCode,
+      fingerprint: rec.fingerprint, traceId: rec.traceId, error: rec.record, source: '文档解析',
     });
   });
   documentParseSupervisor.setDiagnosticLogger?.((entry) => {
@@ -2596,7 +2602,27 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const off = slot.client.onEvent((ev) => {
       const sessionId = slot.getSessionId();
       if (!sessionId) return;
-      getWindow()?.webContents.send('sparkii:event:chat-event', redactChatEventForRenderer({ ...ev, sessionId }));
+      let outEvent: any = ev;
+      if ((ev.type === 'runtime_error' || ev.type === 'prompt_error') && typeof (ev as any).errorId !== 'string') {
+        const rec = recordError(rt.errors, {
+          message: typeof (ev as any).message === 'string' ? (ev as any).message : '运行时会话错误',
+          source: rt.chatSessions.get(sessionId)?.profileId ?? '通用智能体',
+          component: 'agent-host',
+          errorCode: typeof (ev as any).errorCode === 'string'
+            ? (ev as any).errorCode
+            : ev.type === 'prompt_error' ? 'PROMPT_ERROR' : 'RUNTIME_ERROR',
+          sessionId,
+        });
+        outEvent = {
+          ...ev,
+          errorId: rec.errorId,
+          problemCode: rec.problemCode,
+          fingerprint: rec.fingerprint,
+          traceId: rec.traceId,
+          error: rec.record,
+        };
+      }
+      getWindow()?.webContents.send('sparkii:event:chat-event', redactChatEventForRenderer({ ...outEvent, sessionId }));
       if (ev.type === 'agent_start' || ev.type === 'turn_start') {
         const turn = promptTurnsBySession.get(sessionId);
         if (turn?.readyForSettled) turn.started = true;
@@ -2697,6 +2723,27 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const sessionId = slot.getSessionId();
       void logger.log({ level: 'error', msg: 'pi runtime exited', ctx: { sessionId, code } });
       if (!sessionId) return;
+      const intentional = stoppingSessions.has(sessionId) || deletionTombstones.has(sessionId);
+      const hadActiveWork = openSessions.has(sessionId) || promptTurnsBySession.has(sessionId);
+      if (!intentional && hadActiveWork) {
+        const rec = recordError(rt.errors, {
+          message: `会话运行时进程中断（exit=${String(code ?? 'unknown')}）`,
+          source: rt.chatSessions.get(sessionId)?.profileId ?? '通用智能体',
+          component: 'agent-host',
+          errorCode: 'RUNTIME_EXIT',
+          sessionId,
+        });
+        getWindow()?.webContents.send('sparkii:event:chat-event', redactChatEventForRenderer({
+          type: 'runtime_error',
+          sessionId,
+          message: `会话运行时进程中断（exit=${String(code ?? 'unknown')}），本轮回答未完成，可重试。`,
+          errorId: rec.errorId,
+          problemCode: rec.problemCode,
+          fingerprint: rec.fingerprint,
+          traceId: rec.traceId,
+          error: rec.record,
+        }));
+      }
       const binding = rt.pool.getBinding(sessionId);
       const admission = rt.security?.taskLifecycle.currentAdmission?.(sessionId);
       void (async () => {
@@ -2782,11 +2829,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     await scrubSessionFileBestEffort(file, {
       log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
       registerError: (rec) => {
-        rt.errors.append({
-          id: `scrub-open-${sessionId ?? 'file'}-${Date.now()}`,
+        recordError(rt.errors, {
           message: rec.message,
           source: rec.source,
-          createdAt: Date.now(),
+          ...(rec.component ? { component: rec.component } : {}),
+          ...(rec.errorCode ? { errorCode: rec.errorCode } : {}),
+          ...(sessionId ? { sessionId } : {}),
         });
       },
     });
@@ -2806,11 +2854,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     const result = await scrubKnowledgeSessionFile(file);
     if (result.ok) return;
     void logger.log({ level: 'warn', msg: 'knowledge session scrub failed', ctx: { sessionId, error: result.error } });
-    rt.errors.append({
-      id: `scrub-${sessionId}-${Date.now()}`,
+    recordError(rt.errors, {
       message: `会话知识正文清扫失败：${result.error ?? 'unknown'}`,
       source: 'knowledge-scrub.session',
-      createdAt: Date.now(),
+      component: 'knowledge-scrub',
+      errorCode: 'SCRUB_SESSION_FAILED',
+      sessionId,
     });
   }
 
@@ -3738,11 +3787,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       });
       // id 稳定（同一批目录只留一行）：每次启动不复写同一条诊断（errors.db 按 id 去重）。
       const stableId = `bid-import-cleanup:${orphans.map((entry) => basename(entry.workspacePath)).sort().join('|')}`;
-      rt.errors?.append?.({
+      if (rt.errors) recordError(rt.errors, {
         id: stableId,
         message: `待清理的标书导入目录 ${orphans.length} 个（未自动删除）：${summary}`,
         source: 'bid-import-cleanup',
-        createdAt: Date.now(),
+        component: 'bid-import',
+        errorCode: 'BID_IMPORT_CLEANUP',
       });
     } catch {
       /* 启动扫描不该影响启动 */
@@ -4910,8 +4960,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ): Promise<{ ok: boolean; reason?: 'locked' }> => {
     const previous = applyChatTitleQueues.get(sessionId) ?? Promise.resolve({ ok: true });
     const next = previous.catch(() => ({ ok: false })).then(() => applyChatTitleInner(sessionId, title, source));
-    let tracked: Promise<{ ok: boolean; reason?: 'locked' }>;
-    tracked = next.finally(() => {
+    const tracked: Promise<{ ok: boolean; reason?: 'locked' }> = next.finally(() => {
       if (applyChatTitleQueues.get(sessionId) === tracked) applyChatTitleQueues.delete(sessionId);
     });
     applyChatTitleQueues.set(sessionId, tracked);
@@ -5190,7 +5239,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (revoked || !grant) return;
       try { await rt.security?.taskLifecycle.revokeTask(grant.taskId, 'runtime-released', admission); revoked = true; }
       catch (e) {
-        try { rt.errors.append({ id: randomUUID(), message: `revokeTask failed: task=${grant.taskId} error=${String(e)} session=${sessionId}`, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+        try { recordError(rt.errors, { message: `revokeTask failed: task=${grant.taskId} error=${String(e)} session=${sessionId}`, source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_REVOKE_FAILED' }); } catch { /* best effort */ }
       }
     };
     const assertBinding = (): void => {
@@ -5199,7 +5248,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       if (grant?.taskId) rt.security?.taskLifecycle.assertOwner(sessionId, { taskId: grant.taskId, ...(admission ? { admission } : {}) });
     };
     const emitError = (message: string, extra: Record<string, unknown> = {}) => {
-      try { rt.errors.append({ id: randomUUID(), message, source: 'contract-export', createdAt: Date.now(), ...extra }); } catch { /* best effort */ }
+      try { recordError(rt.errors, { message, source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_FAILED', ...extra }); } catch { /* best effort */ }
     };
     const block = (proposalId: string, detail: string) => exportAudit.businessProvenance({ type: 'execution.blocked', proposalId, toolName: 'report.export', sessionId, detail }).catch(() => {});
     const fail = async (code: string, message: string, detail: string, proposalId = '') => {
@@ -5268,7 +5317,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         });
         if (!resp.success) throw new Error(resp.error ?? 'append workflow_state failed');
       } catch (e) {
-        try { rt.errors.append({ id: randomUUID(), message: `append report_exported failed: session=${sessionId} error=${String(e)} proposal=${result.canonicalProposalId} path=${result.path}`, source: 'contract-export', createdAt: Date.now() }); } catch { /* best effort */ }
+        try { recordError(rt.errors, { message: `append report_exported failed: session=${sessionId} error=${String(e)} proposal=${result.canonicalProposalId} path=${result.path}`, source: 'contract-export', component: 'contract-export', errorCode: 'CONTRACT_EXPORT_AUDIT_FAILED' }); } catch { /* best effort */ }
       }
       if (!hasCurrentWorkflowRun(sessionId)) scheduleIdleRelease(sessionId);
       return { ok: true, approved: true };
@@ -5914,11 +5963,13 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       const message = result.error?.message ?? '文档解析失败';
       void logger.log({ level: 'warn', msg: 'document parse preview failed', ctx: { sessionId: sessionId ?? undefined, fileName, code } });
       if (sessionId) {
-        rt.errors?.append?.({
+        recordError(rt.errors, {
           id: `doc-parse-${sessionId}-${fileName}`,
           message: `${fileName} 解析失败（${message}）`,
           source: '文档解析',
-          createdAt: Date.now(),
+          component: 'document-parse',
+          errorCode: 'DOCUMENT_PARSE_FAILED',
+          sessionId,
         });
       }
       return { ok: false as const, error: message, code };
@@ -5993,13 +6044,12 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return { ok: false, message: checked.error.message };
   }
 
-  ipcMain.handle('sparkii:decideApproval', async (
-    _e,
+  async function decideApprovalCore(
     id: string,
     approved: boolean,
     note?: string,
     approvalScope?: 'once' | 'session' | 'trust-dir',
-  ) => {
+  ): Promise<Proposal | undefined> {
     const expectedTaskId = broker.ownerTaskId(id);
     const pending = rt.gate.get(id);
     let subject = rt.subject;
@@ -6025,7 +6075,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
         } catch (e) {
           if (e instanceof GateError && e.code === 'AUDIT_FAILED') {
             gateAuditFailed = true;
-            try { rt.errors.append({ id: randomUUID(), message: `failApprovedExecution audit failed: proposal=${out.id} session=${out.sessionId} code=AUDIT_FAILED`, source: 'gate', createdAt: Date.now() }); } catch { /* best effort */ }
+            try { recordError(rt.errors, { message: `failApprovedExecution audit failed: proposal=${out.id} session=${out.sessionId} code=AUDIT_FAILED`, source: 'gate', component: 'approval-gate', errorCode: 'GATE_AUDIT_FAILED' }); } catch { /* best effort */ }
           } else throw e;
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -6046,6 +6096,125 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     }
     broker.decide(out.id, { approved: true, status: out.status, ...(approvalScope ? { approvalScope } : {}) });
     return out;
+  }
+
+  ipcMain.handle('sparkii:decideApproval', async (
+    _e,
+    id: string,
+    approved: boolean,
+    note?: string,
+    approvalScope?: 'once' | 'session' | 'trust-dir',
+  ) => {
+    // 复用 decideApprovalCore：内部调用 rt.gate.decide 并结算 broker.decide（不执行动作）。
+    return decideApprovalCore(id, approved, note, approvalScope);
+  });
+
+  ipcMain.handle('sparkii:decideApprovalsBatch', async (
+    _e,
+    ids: unknown,
+    approved: boolean,
+    note?: string,
+  ) => {
+    const requested = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0) : [];
+    const results: Array<{ id: string; status: 'approved' | 'denied' | 'skipped' | 'failed'; error?: string }> = [];
+    let decidedCount = 0;
+    let skippedHighRisk = 0;
+    for (const id of [...new Set(requested)]) {
+      const pending = rt.gate.get(id);
+      if (!pending) {
+        // 悬挂 resolver/残留提案：不批量绕过、安全结算为拒绝。
+        try { broker.decide(id, { approved: false, status: 'denied', cancelReason: 'user-denied' }); } catch { /* best effort */ }
+        results.push({ id, status: 'skipped', error: 'NOT_PENDING' });
+        continue;
+      }
+      if (pending.risk === 'high-risk') {
+        // 高风险永远逐条二次确认，绝不因批量/静音被绕过。
+        skippedHighRisk += 1;
+        results.push({ id, status: 'skipped', error: 'HIGH_RISK_REQUIRES_INDIVIDUAL_CONFIRM' });
+        continue;
+      }
+      try {
+        const out = await decideApprovalCore(id, approved, note, approved ? 'once' : undefined);
+        const status = out?.status === 'approved' ? 'approved' : out?.status === 'denied' ? 'denied' : 'skipped';
+        if (status !== 'skipped') decidedCount += 1;
+        results.push({ id, status });
+      } catch (error) {
+        try { broker.decide(id, { approved: false, status: 'denied', cancelReason: 'user-denied' }); } catch { /* best effort */ }
+        results.push({ id, status: 'failed', error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    try {
+      await rt.audit.append({
+        actor: rt.subject.userId,
+        action: approved ? 'approval.batch-approved' : 'approval.batch-denied',
+        resource: 'approval',
+        decision: approved ? 'approved' : 'denied',
+        payloadSummary: JSON.stringify({ requested: requested.length, decided: decidedCount, skippedHighRisk }),
+      });
+    } catch { /* 审批决定已写各自审计；汇总审计失败不伪造结果 */ }
+    return { ok: true, results, decided: decidedCount, skippedHighRisk };
+  });
+
+  ipcMain.handle('sparkii:listSessionApprovals', () => {
+    const memory = rt.security?.approvalMemory;
+    if (!memory) return [];
+    return memory.list().map((grant) => ({ ...grant }));
+  });
+
+  ipcMain.handle('sparkii:revokeSessionApproval', async (_e, input: {
+    sessionId?: string; kind?: 'shell' | 'tool'; toolName?: string; resourceKey?: string;
+  }) => {
+    const memory = rt.security?.approvalMemory;
+    if (!memory || !input || typeof input.sessionId !== 'string') return { ok: false };
+    const revoked = input.kind === 'tool'
+      ? memory.revokeTool(input.sessionId, String(input.toolName ?? ''), String(input.resourceKey ?? ''))
+      : memory.revokeShell(input.sessionId);
+    if (revoked) {
+      try {
+        await rt.audit.append({
+          actor: rt.subject.userId,
+          action: 'approval.session-grant-revoked',
+          resource: 'approval',
+          sessionId: input.sessionId,
+          decision: 'approved',
+          payloadSummary: input.kind === 'tool' ? `tool:${String(input.toolName ?? '')}` : 'shell',
+        });
+      } catch { /* 撤销已生效；审计失败不回滚授权状态 */ }
+    }
+    return { ok: true, revoked };
+  });
+
+  ipcMain.handle('sparkii:revokeAllSessionApprovals', async (_e, sessionId: string) => {
+    const memory = rt.security?.approvalMemory;
+    if (!memory || typeof sessionId !== 'string') return { ok: false };
+    const before = memory.list().filter((grant) => grant.sessionId === sessionId).length;
+    memory.clearSession(sessionId);
+    try {
+      await rt.audit.append({
+        actor: rt.subject.userId,
+        action: 'approval.session-grant-revoked',
+        resource: 'approval',
+        sessionId,
+        decision: 'approved',
+        payloadSummary: `all:${before}`,
+      });
+    } catch { /* best effort */ }
+    return { ok: true, revoked: before };
+  });
+
+  ipcMain.handle('sparkii:auditApprovalUiAction', async (_e, action: unknown) => {
+    const allowed = action === 'pause-auto-popup' || action === 'resume-auto-popup' || action === 'dismiss-drawer';
+    if (!allowed) return { ok: false };
+    try {
+      await rt.audit.append({
+        actor: rt.subject.userId,
+        action: `approval.ui-${action}`,
+        resource: 'approval',
+        decision: 'approved',
+        payloadSummary: String(action),
+      });
+    } catch { /* 本地 UI 状态不因审计失败回滚 */ }
+    return { ok: true };
   });
 
   // 审计查询：`limit` / `cursor` 都不传时保持旧契约（完整数组，导出与旧调用方依赖它）。
@@ -6886,8 +7055,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       exportService: contractExportService,
     });
   }
+  if (typeof (rt.errors as { setNotifier?: unknown }).setNotifier === 'function') {
+    rt.errors.setNotifier((event) => {
+      getWindow()?.webContents.send('sparkii:event:error-updated', event);
+    });
+  }
   ipcMain.handle('sparkii:listErrors', () => rt.errors.list());
-  ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number }) => rt.errors.append(rec));
+  ipcMain.handle('sparkii:listErrorsPage', (_e, opts?: { limit?: number; cursor?: number | string; offset?: number }) => rt.errors.listPage(opts));
+  ipcMain.handle('sparkii:listErrorPage', (_e, opts?: { limit?: number; cursor?: number | string; offset?: number }) => rt.errors.listPage(opts));
+  ipcMain.handle('sparkii:appendError', (_e, rec: { id: string; message: string; source: string; createdAt: number; component?: string; errorCode?: string; traceId?: string }) =>
+    recordError(rt.errors, rec).record);
   ipcMain.handle('sparkii:clearError', (_e, id: string) => { rt.errors.clearOne(id); return { ok: true }; });
   ipcMain.handle('sparkii:clearErrors', () => { rt.errors.clear(); return { ok: true }; });
   ipcMain.handle('sparkii:markAllErrorsRead', () => { rt.errors.markAllRead(); return { ok: true }; });

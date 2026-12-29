@@ -82,7 +82,15 @@ export function ApprovalCard({ proposal, onDecide, claimOnMount = false }: Appro
           <div className="ui-approval-queue-item-subtitle">宿主执行，非沙箱</div>
         )}
       </div>
+      {(vm.ruleId || vm.reason) && (
+        <div className="ui-approval-queue-item-subtitle ui-approval-reason" data-testid="approval-reason">
+          {vm.ruleId && <code className="ui-approval-rule">{vm.ruleId}</code>}
+          {vm.reason && <span>{vm.reason}</span>}
+        </div>
+      )}
+      {vm.impact && <div className="ui-approval-impact ui-muted" data-testid="approval-impact">影响范围：{vm.impact}</div>}
       <ApprovalPreviewBlock preview={vm.preview} />
+      {vm.noiseHint && <div className="ui-approval-noise-hint" data-testid="approval-noise-hint">{vm.noiseHint}</div>}
       <button
         type="button"
         className="ui-btn ui-btn--sm ui-approval-queue-toggle"

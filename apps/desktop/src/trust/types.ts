@@ -35,4 +35,6 @@ export interface ApprovalProposalLike {
   resourceKind?: string;
   memoryEligible?: 'session-shell' | 'session-tool' | null;
   highRiskCategory?: string;
+  ruleId?: string;
+  reason?: string;
 }

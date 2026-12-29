@@ -7,6 +7,10 @@ export const HIGH_RISK_WARNING_COPY =
 
 export type ApprovalViewModel = {
   title: string;
+  ruleId: string | null;
+  reason: string | null;
+  impact: string | null;
+  noiseHint: string | null;
   subtitle: string | null;
   highRiskCategory: string | null;
   preview: {
@@ -62,8 +66,23 @@ export function present(proposal: unknown): ApprovalViewModel {
       ? '本会话允许此工具'
       : null;
   const trustDir = externalPathWrite && memoryEligible === null ? '信任此目录' : null;
+  const ruleId = typeof rec.ruleId === 'string' && rec.ruleId.trim() ? rec.ruleId.trim() : null;
+  const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : null;
+  const impactParts = [capability, resourceKind].filter((part) => typeof part === 'string' && part.trim().length > 0);
+  const impact = impactParts.length ? impactParts.join(' · ') : null;
+  const noiseHint = highRisk
+    ? '高危操作永远逐次确认（不可关闭/不可批量/不受静音影响）'
+    : session
+      ? `如何以后不再弹：点「${session}」（仅本次会话有效，重启失效）`
+      : trustDir
+        ? '如何以后不再弹：点「信任此目录」（高危目录不可信任；设置→权限与审批可撤销）'
+        : '如何以后不再弹：在「设置 → 运行 → 权限与审批」管理信任目录与会话级授权';
   return {
     title: (typeof rec.summary === 'string' ? rec.summary : '').trim() || '需要你确认',
+    ruleId,
+    reason,
+    impact,
+    noiseHint,
     subtitle: highRisk ? HIGH_RISK_WARNING_COPY : null,
     highRiskCategory: typeof rec.highRiskCategory === 'string' ? rec.highRiskCategory : null,
     preview: {

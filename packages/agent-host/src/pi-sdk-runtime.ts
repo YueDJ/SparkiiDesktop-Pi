@@ -24,7 +24,7 @@ import { handleToolExecutionEnd, toolAuditEnvelope } from "./tool-audit.js";
 import { resolveToolDefinitions } from "./tool-registry.js";
 import { wrapSessionManagerPersistence, DOCUMENT_IMAGE_REDACTED_PLACEHOLDER } from "./knowledge-redaction.js";
 import { normalizeHistoryMessagesForProvider } from "./session-content-policy.js";
-import { contentPolicyErrorEnvelope } from "./pi-runtime-transport.js";
+import { contentPolicyErrorsEnvelope } from "./pi-runtime-transport.js";
 import {
   runtimeActionEnvelope,
   type ActionExecutionResult,
@@ -162,6 +162,29 @@ export function clearSessionQueue(session: {
     steering: cleared?.steering ? [...cleared.steering] : [],
     followUp: cleared?.followUp ? [...cleared.followUp] : [],
   };
+}
+
+/** 从 Pi assistant message_end 检测模型/流失败与空响应（Pi 不 reject prompt，只发失败消息）。 */
+export function detectAssistantFailureEvent(event: any): { message: string; code: string } | null {
+  if (!event || event.type !== "message_end") return null;
+  const message = event.message;
+  if (!message || message.role !== "assistant") return null;
+  const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
+  const rawError = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+  const content = Array.isArray(message.content) ? message.content : [];
+  const hasText = content.some((block: any) => block?.type === "text" && String(block.text ?? "").trim().length > 0);
+  const hasThinking = content.some((block: any) => block?.type === "thinking" && String(block.thinking ?? "").trim().length > 0);
+  const hasToolCall = content.some((block: any) => block?.type === "toolCall");
+  if (stopReason === "error" || rawError) {
+    return { code: "MODEL_REQUEST_FAILED", message: rawError || "模型请求失败（未返回详细原因）" };
+  }
+  if (stopReason === "aborted") {
+    return { code: "STREAM_ABORTED", message: rawError || "模型输出已中断" };
+  }
+  if (!hasText && !hasThinking && !hasToolCall) {
+    return { code: "EMPTY_ASSISTANT_RESPONSE", message: "模型返回了空响应（没有正文、思考或工具调用）" };
+  }
+  return null;
 }
 
 export function startPromptWithoutBlocking(
@@ -406,12 +429,29 @@ export async function createPiSdkSessionHost(
     sessionStartEvent,
   }) => {
     // 知识检索正文只在本轮内存上下文里；写会话 JSONL 前先剥成元数据。
+    // 真错误批量/一次 flush 聚合一条 envelope（不再逐条 IPC 风暴）。
+    const pendingPolicyErrors = new Map<string, { code: string; message: string; count: number }>();
+    let policyFlushScheduled = false;
+    const flushPolicyErrors = () => {
+      policyFlushScheduled = false;
+      if (pendingPolicyErrors.size === 0) return;
+      const list = [...pendingPolicyErrors.values()];
+      pendingPolicyErrors.clear();
+      options.transport.postMessage(contentPolicyErrorsEnvelope(
+        list,
+        options.transport.sessionGeneration ?? 0,
+      ));
+    };
     wrapSessionManagerPersistence(sessionManager as unknown as { appendMessage(message: unknown): unknown }, {
       onError: (error) => {
-        options.transport.postMessage(contentPolicyErrorEnvelope(
-          error,
-          options.transport.sessionGeneration ?? 0,
-        ));
+        const key = `${error.code}|${error.message}`;
+        const existing = pendingPolicyErrors.get(key);
+        if (existing) existing.count += 1;
+        else pendingPolicyErrors.set(key, { code: error.code, message: error.message, count: 1 });
+        if (!policyFlushScheduled) {
+          policyFlushScheduled = true;
+          queueMicrotask(flushPolicyErrors);
+        }
       },
     });
     const saddle = pendingSaddle;
@@ -641,7 +681,19 @@ export async function createPiSdkSessionHost(
             oauthAuth: Boolean(provider.auth?.oauth),
           };
         }),
-      subscribe: (callback) => session.subscribe(callback),
+      subscribe: (callback) => session.subscribe((event: any) => {
+        callback(event);
+        const failure = detectAssistantFailureEvent(event);
+        if (failure) {
+          callback({
+            type: "runtime_error",
+            message: failure.message,
+            command: "prompt",
+            code: failure.code,
+            errorCode: failure.code,
+          });
+        }
+      }),
       onRuntimeError: (callback) => {
         runtimeErrorListeners.add(callback);
         return () => runtimeErrorListeners.delete(callback);

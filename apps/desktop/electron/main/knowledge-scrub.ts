@@ -207,7 +207,7 @@ export async function scrubSessionFileBestEffort(
     now?: number;
     scrubFile?: (path: string) => Promise<ScrubResult>;
     log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
-    registerError?: (rec: { message: string; source: string }) => void;
+    registerError?: (rec: { message: string; source: string; component?: string; errorCode?: string }) => void;
   } = {},
 ): Promise<void> {
   const policyErrors: SessionContentPolicyError[] = [];
@@ -277,7 +277,7 @@ export interface KnowledgeScrubberOptions {
   dirs: string[];
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 清扫失败必须可见：写 error-store（30 天保留）+ 设置 → 诊断。 */
-  registerError?: (rec: { message: string; source: string }) => void;
+  registerError?: (rec: { message: string; source: string; component?: string; errorCode?: string }) => void;
   /** 测试注入点；生产用模块内的原子重写。 */
   scrubFile?: (path: string) => Promise<ScrubResult>;
   now?: () => number;

@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import type { ErrorStore } from '../error-store.js';
+import { recordError, type ErrorStore } from '../error-store.js';
 
 /**
  * M1 第 0 步：运行时探测 FTS5 trigram。
@@ -55,10 +55,13 @@ export function ftsWindowQuery(query: string, maxTerms = 6): string | null {
 }
 
 export function recordMemoryError(errors: ErrorStore | undefined, source: string, message: string): void {
-  errors?.append({
+  if (!errors) return;
+  recordError(errors, {
     id: `memory:${source}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
     message,
     source: `memory.${source}`,
+    component: 'memory',
+    errorCode: 'MEMORY_ERROR',
     createdAt: Date.now(),
   });
 }

@@ -4,6 +4,7 @@
  * 磁盘上的工具名不止一种写法：连接器注册的是 `knowledge.search`，而 Pi 运行时把
  * 工具名当 function name 下发（点号非法），回写会话时记的是 `knowledge_search`。
  */
+import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
@@ -270,29 +271,47 @@ export function redactKnowledgeEntryForSerialization(entry: unknown): { value: u
 }
 
 function applyPersistencePolicies(entry: unknown, now: number): SessionContentPolicyResult {
-  const knowledge = redactKnowledgeEntryForSerialization(entry);
-  const policy = redactSessionEntryForPersistence(knowledge.value, now);
-  if (policy.changed) return policy;
-  return {
-    value: knowledge.value,
-    changed: knowledge.changed,
-    ...(policy.error ? { error: policy.error } : {}),
-    ...(policy.errors ? { errors: policy.errors } : {}),
-  };
+  try {
+    const knowledge = redactKnowledgeEntryForSerialization(entry);
+    const policy = redactSessionEntryForPersistence(knowledge.value, now);
+    if (policy.changed) return policy;
+    if (knowledge.changed) {
+      return {
+        value: knowledge.value,
+        changed: true,
+        action: 'redacted',
+        severity: 'info',
+        diagnostic: { code: 'knowledge-body-redacted', severity: 'info', message: '知识检索正文/图片本地已剥离' },
+      };
+    }
+    return { value: knowledge.value, changed: false, action: 'unchanged' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      value: entry,
+      changed: false,
+      action: 'error',
+      severity: 'error',
+      error: { code: 'serialize-error', message },
+      errors: [{ code: 'serialize-error', message }],
+    };
+  }
 }
 
 function serializeEntryForDisk(
   entry: unknown,
   now: number,
   onError?: (error: SessionContentPolicyError) => void,
+  reportError?: (error: SessionContentPolicyError) => void,
 ): string | null {
   const result = applyPersistencePolicies(entry, now);
-  for (const error of result.errors ?? (result.error ? [result.error] : [])) onError?.(error);
+  const emit = reportError ?? onError;
+  for (const error of result.errors ?? (result.error ? [result.error] : [])) emit?.(error);
   if (result.remove) return null;
   try {
     return `${JSON.stringify(result.value)}\n`;
   } catch (error) {
-    onError?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
+    emit?.({ code: 'serialize-error', message: error instanceof Error ? error.message : String(error) });
     return `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`;
   }
 }
@@ -328,6 +347,23 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
   wrappedManagers.add(sessionManager as object);
   const manager = sessionManager as unknown as WrappableSessionManager;
   const currentNow = (): number => options.now?.() ?? Date.now();
+  // 稳定 dedupe key：同一 entry/同一问题在 _persist/_rewriteFile/getBranch 反复重放时只报一次。
+  const reportedKeys = new Set<string>();
+  const entryKey = (entry: unknown): string => {
+    if (isRecord(entry) && typeof entry.id === 'string' && entry.id) return `id:${entry.id}`;
+    try { return `hash:${createHash('sha256').update(JSON.stringify(entry ?? null)).digest('hex').slice(0, 24)}`; } catch { return 'hash:unserializable'; }
+  };
+  const stableErrorKey = (entry: unknown, error: SessionContentPolicyError): string =>
+    `${entryKey(entry)}|${error.code}|${error.message}`;
+  const reportOnce = (entry: unknown, error: SessionContentPolicyError): void => {
+    const key = stableErrorKey(entry, error);
+    if (reportedKeys.has(key)) return;
+    reportedKeys.add(key);
+    options.onError?.(error);
+  };
+  const reportResult = (entry: unknown, result: SessionContentPolicyResult): void => {
+    for (const error of result.errors ?? (result.error ? [result.error] : [])) reportOnce(entry, error);
+  };
   manager._persist = function persistRedacted(this: WrappableSessionManager, entry: unknown): void {
     if (!this.persist || !this.sessionFile) return;
     const now = currentNow();
@@ -339,16 +375,23 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       const fd = openSync(this.sessionFile, 'wx');
       try {
         for (const item of this.fileEntries ?? []) {
-          const line = serializeEntryForDisk(item, now, options.onError);
-          if (line !== null) writeFileSync(fd, line);
+          const result = applyPersistencePolicies(item, now);
+          reportResult(item, result);
+          if (result.remove) continue;
+          try { writeFileSync(fd, `${JSON.stringify(result.value)}\n`); }
+          catch (error) { reportOnce(item, { code: 'serialize-error', message: error instanceof Error ? error.message : String(error) }); writeFileSync(fd, `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`); }
         }
       } finally {
         closeSync(fd);
       }
       this.flushed = true;
     } else {
-      const line = serializeEntryForDisk(entry, now, options.onError);
-      if (line !== null) appendFileSync(this.sessionFile, line);
+      const result = applyPersistencePolicies(entry, now);
+      reportResult(entry, result);
+      if (!result.remove) {
+        try { appendFileSync(this.sessionFile, `${JSON.stringify(result.value)}\n`); }
+        catch (error) { reportOnce(entry, { code: 'serialize-error', message: error instanceof Error ? error.message : String(error) }); appendFileSync(this.sessionFile, `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`); }
+      }
     }
   };
   manager._rewriteFile = function rewriteRedacted(this: WrappableSessionManager): void {
@@ -359,8 +402,11 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
     const fd = openSync(this.sessionFile, 'w');
     try {
       for (const item of this.fileEntries ?? []) {
-        const line = serializeEntryForDisk(item, now, options.onError);
-        if (line !== null) writeFileSync(fd, line);
+        const result = applyPersistencePolicies(item, now);
+        reportResult(item, result);
+        if (result.remove) continue;
+        try { writeFileSync(fd, `${JSON.stringify(result.value)}\n`); }
+        catch (error) { reportOnce(item, { code: 'serialize-error', message: error instanceof Error ? error.message : String(error) }); writeFileSync(fd, `${JSON.stringify({ type: 'custom', customType: 'serialize_error', data: { redacted: 'serialize-error', note: SERIALIZE_ERROR_NOTE } })}\n`); }
       }
     } finally {
       closeSync(fd);
@@ -373,7 +419,7 @@ export function wrapSessionManagerPersistence<T extends { appendMessage(message:
       const out: unknown[] = [];
       for (const entry of originalGetBranch.call(manager, fromId)) {
         const result = applyPersistencePolicies(entry, now);
-        for (const error of result.errors ?? (result.error ? [result.error] : [])) options.onError?.(error);
+        reportResult(entry, result);
         if (result.remove) continue;
         out.push(result.value);
       }

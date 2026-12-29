@@ -1,0 +1,256 @@
+import Database from 'better-sqlite3';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ErrorStore, onErrorRecorded, recordError } from '../electron/main/error-store.js';
+import { ERROR_STORE_SCHEMA_VERSION } from '../electron/main/error-store-migrations.js';
+
+function dbPath() {
+  return join(mkdtempSync(join(tmpdir(), 'errors-v2-')), 'errors.db');
+}
+
+function columns(path: string) {
+  const db = new Database(path, { readonly: true });
+  try {
+    return db.prepare('PRAGMA table_info(error_events)').all() as Array<{ name: string; notnull: number; pk: number }>;
+  } finally {
+    db.close();
+  }
+}
+
+function indexes(path: string) {
+  const db = new Database(path, { readonly: true });
+  try {
+    return (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'error_events' ORDER BY name").all() as Array<{ name: string; sql: string }>);
+  } finally {
+    db.close();
+  }
+}
+
+describe('ErrorStore v2 aggregation', () => {
+  it('1000 same-fingerprint appends collapse into 1 row with occurrences=1000 and unreadGroups=1', () => {
+    const s = new ErrorStore(dbPath());
+    const base = Date.now() - 5000;
+    for (let i = 0; i < 1000; i += 1) {
+      s.append({ id: `id-${i}`, message: '会话内容处理失败：write/edit toolResult 不是合法 JSON', source: 'session-content-policy', createdAt: base + i });
+    }
+    const page = s.listPage();
+    expect(page.totalGroups).toBe(1);
+    expect(page.unreadGroups).toBe(1);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]!.occurrences).toBe(1000);
+    expect(page.items[0]!.id).toBe('id-999');
+    expect(page.items[0]!.firstSeen).toBe(base);
+    expect(page.items[0]!.lastSeen).toBe(base + 999);
+    expect(page.items[0]!.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+    // 不同问题独立
+    s.append({ id: 'other', message: '更新清单验签失败', source: 'update', createdAt: base + 1000 });
+    expect(s.listPage().totalGroups).toBe(2);
+    expect(s.listPage().unreadGroups).toBe(2);
+    s.close();
+  }, 20_000);
+
+  it('same id keeps legacy first-row semantics even if message differs', () => {
+    const s = new ErrorStore(dbPath());
+    const now = Date.now();
+    s.append({ id: 'e1', message: 'first', source: 'x', createdAt: now - 1 });
+    s.append({ id: 'e1', message: 'second', source: 'x', createdAt: now });
+    expect(s.list()).toHaveLength(1);
+    expect(s.list()[0]).toMatchObject({ id: 'e1', message: 'first', occurrences: 1 });
+    s.close();
+  });
+
+  it('read cooldown: mark-all-read keeps read within 24h, reappears unread after 24h', () => {
+    let now = Date.now();
+    const s = new ErrorStore(dbPath(), { now: () => now });
+    s.append({ id: 'a', message: '反复错误', source: 'system', createdAt: now });
+    s.markAllRead();
+    now += 60_000;
+    s.append({ id: 'b', message: '反复错误', source: 'system', createdAt: now });
+    expect(s.listPage().unreadGroups).toBe(0);
+    expect(s.listPage().items[0]!.occurrences).toBe(2);
+    now += 25 * 60 * 60 * 1000;
+    s.append({ id: 'c', message: '反复错误', source: 'system', createdAt: now });
+    expect(s.listPage().unreadGroups).toBe(1);
+    expect(s.listPage().items[0]!.occurrences).toBe(3);
+    s.close();
+  });
+
+  it('migrates 600 legacy storm rows: folded, default read, other sources untouched, second start no change and schema parity', () => {
+    const path = dbPath();
+    const old = new Database(path);
+    old.exec(`CREATE TABLE error_events (id TEXT PRIMARY KEY, message TEXT NOT NULL, source TEXT NOT NULL, created_at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0)`);
+    const ins = old.prepare('INSERT INTO error_events (id,message,source,created_at,read) VALUES (?,?,?,?,?)');
+    for (let i = 0; i < 600; i += 1) {
+      ins.run(`storm-${i}`, '会话内容序列化失败：write/edit toolResult 不是合法 JSON', 'session-content-policy', 1_000 + i, 0);
+    }
+    ins.run('update-1', '更新清单验签失败（SEQUENCE_REGRESSION）', 'update', 2000, 0);
+    ins.run('gate-1', 'failApprovedExecution audit failed proposal=p1 code=AUDIT_FAILED', 'gate', 2001, 1);
+    old.close();
+
+    const s = new ErrorStore(path);
+    const page = s.listPage({ limit: 500 });
+    expect(page.totalGroups).toBe(3);
+    // 旧风暴折叠行默认已读；其他来源 read 保持（update 未读，gate 已读）
+    expect(page.unreadGroups).toBe(1);
+    const storm = s.listReadOnly().find((r) => r.source === 'session-content-policy')!;
+    expect(storm.occurrences).toBe(600);
+    expect(storm.read).toBe(true);
+    expect(storm.firstSeen).toBe(1000);
+    expect(storm.lastSeen).toBe(1599);
+    expect(s.listReadOnly().find((r) => r.id === 'update-1')!.read).toBe(false);
+    expect(s.listReadOnly().find((r) => r.id === 'gate-1')!.read).toBe(true);
+    // 所有行 fingerprint/component/error_code/message_template 非空
+    for (const row of s.listReadOnly()) {
+      expect(row.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.component).toBeTruthy();
+      expect(row.errorCode).toBeTruthy();
+      expect(row.messageTemplate).toBeTruthy();
+    }
+    s.close();
+
+    // 二启零变更：user_version 不变、行不新增、schema/index 与 fresh 一致。
+    const before = readFileSync(path);
+    const again = new ErrorStore(path);
+    expect(again.listPage().totalGroups).toBe(3);
+    again.close();
+    expect(readFileSync(path).equals(before)).toBe(true);
+
+    const freshPath = dbPath();
+    const fresh = new ErrorStore(freshPath);
+    fresh.close();
+    expect(columns(path)).toEqual(columns(freshPath));
+    expect(indexes(path)).toEqual(indexes(freshPath));
+    const versionDb = new Database(path, { readonly: true });
+    expect(versionDb.pragma('user_version', { simple: true })).toBe(ERROR_STORE_SCHEMA_VERSION);
+    versionDb.close();
+  });
+
+  it('expands colliding 12-prefix fingerprints to 16 hex consistently in append/listPage/list and shrinks after partner removal', () => {
+    const s = new ErrorStore(dbPath());
+    const now = Date.now();
+    const fpA = 'a'.repeat(12) + '1' + '0'.repeat(51);
+    const fpB = 'a'.repeat(12) + '2' + '0'.repeat(51);
+    const a = s.append({ id: 'a', message: '碰撞问题 A', source: 'ui', createdAt: now, fingerprint: fpA });
+    const b = s.append({ id: 'b', message: '碰撞问题 B', source: 'ui', createdAt: now + 1, fingerprint: fpB });
+    expect(a.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+    expect(b.problemCode).toMatch(/^E-[0-9A-F]{16}$/);
+    const page = s.listPage();
+    for (const item of page.items) expect(item.problemCode).toMatch(/^E-[0-9A-F]{16}$/);
+    expect(new Set(page.items.map((item) => item.problemCode)).size).toBe(2);
+    for (const item of s.list()) expect(item.problemCode).toMatch(/^E-[0-9A-F]{16}$/);
+    s.clearOne('b');
+    const single = s.listPage();
+    expect(single.items).toHaveLength(1);
+    expect(single.items[0]!.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+    s.close();
+  });
+
+  it('listPage/listReadOnly/listFingerprintsReadOnly are pure SELECT (no prune/write) and report true totals beyond 500', () => {
+    const path = dbPath();
+    const s = new ErrorStore(path);
+    const twoLetters = (n: number) => String.fromCharCode(65 + Math.floor(n / 26) % 26) + String.fromCharCode(65 + n % 26);
+    const base = Date.now() - 20000;
+    for (let i = 0; i < 600; i += 1) {
+      s.append({ id: `id-${i}`, message: `独立问题 ${twoLetters(i)} 类别 ${twoLetters(Math.floor(i / 3) + 7)}`, source: 'ui', createdAt: base + i });
+    }
+    const page = s.listPage({ limit: 500 });
+    expect(page.items).toHaveLength(500);
+    expect(page.totalGroups).toBe(600);
+    expect(page.unreadGroups).toBe(600);
+    expect(page.hasMore).toBe(true);
+    expect(s.list(500)).toHaveLength(500);
+    expect(s.listFingerprintsReadOnly()).toHaveLength(600);
+    s.close();
+
+    // 手动插入一条 31 天前旧行，确认只读查询不 prune（list() 仍兼容 prune）
+    const raw = new Database(path);
+    raw.prepare('INSERT INTO error_events (id,message,source,created_at,read,fingerprint,component,error_code,message_template,occurrences,first_seen,last_seen,last_trace_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('old-manual', '旧记录', 'ui', 1, 0, 'f'.repeat(64), 'ui', 'OLD', '旧记录', 1, 1, 1, null);
+    raw.close();
+    const beforeBytes = readFileSync(path);
+    const beforeStat = statSync(path);
+    const ro = new ErrorStore(path);
+    const snapshot = ro.listReadOnly();
+    const page2 = ro.listPage({ limit: 10 });
+    const fps = ro.listFingerprintsReadOnly();
+    expect(snapshot.length).toBeGreaterThanOrEqual(601);
+    expect(page2.totalGroups).toBeGreaterThanOrEqual(601);
+    expect(fps.length).toBeGreaterThanOrEqual(601);
+    ro.close();
+    expect(readFileSync(path).equals(beforeBytes)).toBe(true);
+    expect(statSync(path).mtimeMs).toBe(beforeStat.mtimeMs);
+  });
+
+  it('redactTexts rewrites all columns, preserves aggregate fields/index/user_version, and stays clean after restart', () => {
+    const path = dbPath();
+    const secret = 'R8_V2_SECRET_71C';
+    const s = new ErrorStore(path);
+    const base = Date.now() - 1000;
+    s.append({ id: `id-${secret}`, message: `message ${secret}`, source: `source-${secret}`, createdAt: base });
+    s.append({ id: `id2-${secret}`, message: `message ${secret}`, source: `source-${secret}`, createdAt: base + 100 });
+    const before = s.listPage().items[0]!;
+    expect(before.occurrences).toBe(2);
+    s.redactTexts([secret]);
+    const after = s.listPage().items[0]!;
+    expect(after.occurrences).toBe(2);
+    expect(after.firstSeen).toBe(before.firstSeen);
+    expect(after.lastSeen).toBe(before.lastSeen);
+    expect(after.fingerprint).toBe(before.fingerprint);
+    expect(JSON.stringify(s.listReadOnly())).not.toContain(secret);
+    s.close();
+    // 重启/只读后仍无明文；user_version/唯一索引仍在
+    const reopened = new ErrorStore(path);
+    expect(JSON.stringify(reopened.listReadOnly())).not.toContain(secret);
+    expect(reopened.listPage().items[0]!.occurrences).toBe(2);
+    reopened.close();
+    const db = new Database(path, { readonly: true });
+    expect(db.pragma('user_version', { simple: true })).toBe(ERROR_STORE_SCHEMA_VERSION);
+    const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_error_events_fingerprint'").get() as { sql?: string } | undefined;
+    expect(idx?.sql).toContain('UNIQUE');
+    db.close();
+    const files = [path, `${path}-wal`, `${path}-shm`, `${path}-journal`].filter(existsSync);
+    expect(files.map((f) => readFileSync(f).toString('utf8')).join('\n')).not.toContain(secret);
+  });
+
+  it('recordError normalizes codes, returns authoritative record with problemCode/traceId, and notifies onErrorRecorded', () => {
+    const s = new ErrorStore(dbPath());
+    const seen: Array<{ record: unknown; meta: unknown }> = [];
+    const off = onErrorRecorded((record, meta) => seen.push({ record, meta }));
+    const rec = recordError(s, {
+      source: 'renderer',
+      message: '会话处理失败 C:/Users/alice/a.docx',
+      component: 'agent-host',
+      errorCode: 'serialize-error',
+      traceId: 'trace-fixed-1',
+      sessionId: 's1',
+    });
+    off();
+    expect(rec.id).toBeTruthy();
+    expect(rec.errorId).toBe(rec.id);
+    expect(rec.problemCode).toMatch(/^E-[0-9A-F]{12}$/);
+    expect(rec.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(rec.errorCode).toBe('SERIALIZE_ERROR');
+    expect(rec.traceId).toBe('trace-fixed-1');
+    expect(rec.lastTraceId).toBe('trace-fixed-1');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.meta).toMatchObject({ traceId: 'trace-fixed-1', sessionId: 's1', created: true });
+    // 同一问题第二次聚合、更新最新 id/occurrences/lastTraceId
+    const rec2 = recordError(s, {
+      source: 'renderer',
+      message: '会话处理失败 D:/work/b.docx',
+      component: 'agent-host',
+      errorCode: 'serialize-error',
+      traceId: 'trace-fixed-2',
+      createdAt: Date.now() + 1000,
+    });
+    expect(rec2.fingerprint).toBe(rec.fingerprint);
+    const page = s.listPage();
+    expect(page.totalGroups).toBe(1);
+    expect(page.items[0]!.id).toBe(rec2.id);
+    expect(page.items[0]!.occurrences).toBe(2);
+    expect(page.items[0]!.lastTraceId).toBe('trace-fixed-2');
+    s.close();
+  });
+});

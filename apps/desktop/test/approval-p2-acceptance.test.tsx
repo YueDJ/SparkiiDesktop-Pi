@@ -55,6 +55,7 @@ describe('P2 acceptance', () => {
         { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'C:/ws/a.txt', content: writeBody } },
         { type: 'toolCall', id: 'c2', name: 'edit', arguments: { path: 'C:/ws/a.txt', edits: [{ oldText: 'EDIT_OLD_SECRET', newText: 'EDIT_NEW_SECRET' }] } },
         { type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'echo CMD_TTL_SECRET' } },
+        { type: 'toolCall', id: 'c4', name: 'read', arguments: { path: 'C:/ws/big.txt' } },
       ] } },
       { type: 'message', id: 'm2', parentId: 'm1', timestamp: new Date(FRESH).toISOString(), message: { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [{ type: 'text', text: JSON.stringify({ ok: true, path: 'C:/ws/a.txt', bytes: 22, backupPath: 'C:/bk/a', content: 'WRITE_RESULT_SECRET' }) }] } },
       { type: 'message', id: 'm3', parentId: 'm2', timestamp: new Date(OLD).toISOString(), message: { role: 'toolResult', toolCallId: 'c3', toolName: 'bash', content: [{ type: 'text', text: 'OLD_BASH_OUTPUT_SECRET' }] } },
@@ -112,8 +113,9 @@ describe('P2 acceptance', () => {
       : []);
     const writeCall = normalizedCalls.find((block) => block.name === 'write');
     const bashCall = normalizedCalls.find((block) => block.name === 'bash');
-    expect(writeCall.arguments.content).toBeUndefined();
-    expect(writeCall.arguments.note).toBe('正文已引用化，需要时请重新 read 该文件');
+    expect(typeof writeCall.arguments.content).toBe('string');
+    expect(writeCall.arguments.content).toContain('历史写入正文已省略');
+    expect(JSON.stringify(normalized)).not.toContain('serialize-error');
     expect(bashCall.arguments.command).toBe(BASH_TTL_COMMAND_PLACEHOLDER);
     expect(JSON.stringify(normalized)).not.toContain('WRITE_BODY_SECRET');
     expect(JSON.stringify(normalized)).toContain('[truncated: totalBytes=');
@@ -152,7 +154,7 @@ describe('P2 acceptance', () => {
     expect(JSON.stringify(scrubbed.text)).not.toContain('BODY');
   });
 
-  it('P2-A4/B13: malformed write/edit arguments become serialize-error markers without raw body', () => {
+  it('B-item371: malformed write/edit arguments fail closed to omitted placeholders without raw body or serialize-error', () => {
     const raw = jsonl([
       { type: 'message', id: 'm1', timestamp: new Date(FRESH).toISOString(), message: { role: 'assistant', content: [
         { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.txt', content: { leak: 'MALFORMED_WRITE_BODY' } } },
@@ -164,8 +166,9 @@ describe('P2 acceptance', () => {
     expect(scrubbed.changed).toBe(true);
     expect(scrubbed.text).not.toContain('MALFORMED_WRITE_BODY');
     expect(scrubbed.text).not.toContain('BAD_EDIT_SHAPE');
-    expect(scrubbed.text).toContain('"redacted":"serialize-error"');
-    expect(errors.length).toBeGreaterThanOrEqual(2);
+    expect(scrubbed.text).not.toContain('serialize-error');
+    expect(scrubbed.text).toContain('"redacted":"omitted"');
+    expect(errors).toEqual([]);
     expect(scrubKnowledgeSessionText(scrubbed.text, NOW).changed).toBe(false);
   });
 
@@ -294,9 +297,9 @@ describe('P2 acceptance', () => {
       await settled;
       expect(errors).toEqual([]);
       expect(captured[0]).not.toContain('REAL_RAW_COMMAND_SECRET');
-      expect(captured[0]).toContain(WRITE_REFERENCE_NOTE);
+      expect(captured[0]).toContain('历史写入正文已省略');
       expect(captured[0]).toContain(BASH_TTL_COMMAND_PLACEHOLDER);
-      expect(captured[0]).toContain('[truncated: totalBytes=999');
+      expect(captured[0]).not.toContain('serialize-error');
     } finally {
       host.current().dispose();
       streamSpy.mockRestore();

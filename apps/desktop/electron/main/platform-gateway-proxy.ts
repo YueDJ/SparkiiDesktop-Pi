@@ -225,7 +225,7 @@ export function createGatewayProxyHandler(deps: GatewayProxyHandlerDeps) {
       payload = rest;
     }
 
-    let cred = await deps.credential();
+    const cred = await deps.credential();
     if (!cred) {
       return finish(jsonError(503, 'platform_unavailable', 'platform model route is unavailable', 'server_error'));
     }

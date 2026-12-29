@@ -1,5 +1,12 @@
 import type { TaskGrantRegistry } from '@sparkii/approval';
 
+export interface SessionApprovalGrant {
+  sessionId: string;
+  kind: 'shell' | 'tool';
+  toolName?: string;
+  resourceKey?: string;
+}
+
 /**
  * Per-session approval memory. It lives only in Main memory: never written to
  * JSONL or settings and lost on app exit / session close. High-risk and
@@ -12,6 +19,10 @@ export interface SessionApprovalMemory {
   grantTool(sessionId: string, toolName: string, resourceKey: string): void;
   clearSession(sessionId: string): void;
   clear(): void;
+  list(): SessionApprovalGrant[];
+  revokeShell(sessionId: string): boolean;
+  revokeTool(sessionId: string, toolName: string, resourceKey: string): boolean;
+  revoke(grant: SessionApprovalGrant): boolean;
 }
 
 const KEY_SEPARATOR = '\u0000';
@@ -27,6 +38,22 @@ function toolKey(sessionId: string, toolName: string, resourceKey: string): stri
 
 function sessionPrefix(sessionId: string): string {
   return `${sessionId}${KEY_SEPARATOR}`;
+}
+
+function parseGrant(key: string): SessionApprovalGrant | null {
+  const parts = key.split(KEY_SEPARATOR);
+  if (parts.length < 2) return null;
+  const sessionId = parts[0] ?? '';
+  if (parts[1] === SHELL_SCOPE) return { sessionId, kind: 'shell' };
+  if (parts[1] === 'tool' && parts.length >= 4) {
+    return {
+      sessionId,
+      kind: 'tool',
+      toolName: parts[2] ?? '',
+      resourceKey: parts.slice(3).join(KEY_SEPARATOR),
+    };
+  }
+  return null;
 }
 
 export function createSessionApprovalMemory(): SessionApprovalMemory {
@@ -48,6 +75,26 @@ export function createSessionApprovalMemory(): SessionApprovalMemory {
       }
     },
     clear: () => { shellKeys.clear(); toolGrants.clear(); },
+    list: () => {
+      const grants: SessionApprovalGrant[] = [];
+      for (const key of shellKeys) {
+        const parsed = parseGrant(key);
+        if (parsed) grants.push(parsed);
+      }
+      for (const key of toolGrants) {
+        const parsed = parseGrant(key);
+        if (parsed) grants.push(parsed);
+      }
+      return grants.sort((a, b) => a.sessionId.localeCompare(b.sessionId)
+        || a.kind.localeCompare(b.kind)
+        || (a.toolName ?? '').localeCompare(b.toolName ?? '')
+        || (a.resourceKey ?? '').localeCompare(b.resourceKey ?? ''));
+    },
+    revokeShell: (sessionId) => shellKeys.delete(shellKey(sessionId)),
+    revokeTool: (sessionId, toolName, resourceKey) => toolGrants.delete(toolKey(sessionId, toolName, resourceKey)),
+    revoke: (grant) => grant.kind === 'shell'
+      ? shellKeys.delete(shellKey(grant.sessionId))
+      : toolGrants.delete(toolKey(grant.sessionId, grant.toolName ?? '', grant.resourceKey ?? '')),
   };
 }
 
