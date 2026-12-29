@@ -158,6 +158,8 @@ html.dark .tender-radar {
 button.ticker-item { cursor:pointer; }
 button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent); }
 .ticker-cat { color:var(--accent); font-size:var(--fs-2xs); }
+.ticker-title { max-width:min(420px, 42vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tender-radar .ticker-item { max-width:min(480px, 60vw); }
 .ticker-empty { padding:0 var(--ticker-fade); color:var(--text-3); font-size:var(--fs-sm); white-space:nowrap; }
 .ticker-pager { display:flex; align-items:center; gap:2px; padding:0 8px; border-left:1px solid var(--border); flex:0 0 auto; }
 .ticker-pager .icon-btn { width:26px; height:26px; }
@@ -252,18 +254,20 @@ button.ticker-item:hover, button.ticker-item:focus-visible { color:var(--accent)
   color:var(--text-2); font-size:var(--fs-2xs);
 }
 .filter-chip:hover { border-color:var(--border-strong); color:var(--text); }
-.filter-drawer-backdrop { position:absolute; inset:0; z-index:6; }
+.filter-drawer-backdrop { position:fixed; inset:0; z-index:39; }
 .filter-drawer {
-  position:absolute; top:0; right:0; z-index:7; width:280px; max-width:92%;
+  position:fixed; top:88px; right:24px; z-index:40; width:300px; max-width:calc(100vw - 48px);
+  max-height:calc(100vh - 112px); overflow:hidden;
   display:flex; flex-direction:column; gap:10px; padding:14px;
-  border-left:1px solid var(--border-strong); background:var(--surface);
-  box-shadow:var(--shadow-md); border-radius:0 0 0 var(--r-card);
+  border:1px solid var(--border-strong); background:var(--surface);
+  box-shadow:var(--shadow-md); border-radius:var(--r-card);
 }
-.filter-drawer-head { display:flex; align-items:center; justify-content:space-between; }
+.filter-drawer-head { display:flex; align-items:center; justify-content:space-between; flex:0 0 auto; }
 .filter-drawer-head b { font-size:var(--fs-sm); font-weight:650; }
+.filter-drawer-body { display:flex; flex-direction:column; gap:10px; min-height:0; flex:1 1 auto; overflow:auto; padding-right:2px; }
 .filter-field { display:flex; flex-direction:column; gap:4px; font-size:var(--fs-2xs); color:var(--text-3); }
 .filter-field select { height:30px; border:1px solid var(--border); border-radius:var(--r-ctl); background:var(--surface); padding:0 24px 0 9px; font-size:var(--fs-xs); color:var(--text); }
-.filter-drawer-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:2px; }
+.filter-drawer-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:2px; flex:0 0 auto; }
 .list-card { position:relative; }
 .check-label { display:flex; align-items:center; gap:5px; font-size:var(--fs-xs); color:var(--text-2); }
 input[type=checkbox] { accent-color:var(--accent); }
@@ -290,6 +294,20 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 .row-imported:hover, .row-imported:focus-visible { color:var(--primary-ink); text-decoration:underline; }
 .opportunity-title { font-weight:600; max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tender-table.announcement-table { table-layout:fixed; width:100%; }
+.announcement-table col.col-score { width:88px; }
+.announcement-table col.col-category { width:84px; }
+.announcement-table col.col-budget { width:108px; }
+.announcement-table col.col-deadline { width:104px; }
+.announcement-table col.col-follow { width:96px; }
+.announcement-table col.col-actions { width:48px; }
+.announcement-table td { padding:10px 12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; overflow-wrap:anywhere; }
+.announcement-table td:nth-child(2) { white-space:normal; }
+.announcement-table .opportunity-title { max-width:100%; }
+.announcement-table .score-band { white-space:nowrap; }
+.announcement-table .deadline-col { white-space:nowrap; }
+.announcement-table .follow-col { white-space:nowrap; }
+.announcement-table .opportunity-meta { flex-wrap:wrap; white-space:normal; }
 .opportunity-meta { display:flex; align-items:center; color:var(--text-3); font-size:var(--fs-2xs); margin-top:4px; }
 .score-band { display:flex; align-items:baseline; gap:5px; }
 .score-band b { font-size:var(--fs-lg); font-variant-numeric:tabular-nums; }
@@ -320,6 +338,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 }
 .empty-state h3 { font-size:var(--fs-md); }
 .empty-hint { font-size:var(--fs-xs); color:var(--text-3); max-width:46ch; line-height:1.7; }
+.crm-accounts .empty-hint { max-width:52ch; text-wrap:balance; }
 .empty-actions { display:flex; gap:8px; margin-top:2px; }
 .empty-icon { width:44px; height:44px; border-radius:var(--r-card); display:grid; place-items:center; background:var(--surface-3); color:var(--text-3); }
 .spinner { width:20px; height:20px; border:2px solid var(--border-strong); border-top-color:var(--accent); border-radius:50%; animation:tr-spin .8s linear infinite; }
@@ -331,25 +350,19 @@ input[type=checkbox] { accent-color:var(--accent); }
 /*
  * 详情页主区宽度（2026-12-15 第四轮）：1080p 最大化后左右大片空白，因为正文被 960px 封顶、
  * 而卡片自己铺满整行。现在分成两层：
- *   ① `.detail-view` 给“整页内容区”封顶 1440 并居中 —— 容器（窗口 - 侧栏）≤1440 时自然用满可用宽，
- *      >1440 时两侧留白对称（1920 实测两侧各 ~204px，见报告的测量表）；
- *   ② `.report-wrap` 跟着容器走（1180 上限），不再自己缩到 960 造成“卡片很宽、正文很窄”的空白。
+ *   ① `.detail-view` 给“整页内容区”封顶 1680 并居中 —— 1920 下主区 ≥1250；
+ *   ② `.report-wrap` 跟着容器走（去 1180 封顶），不再自己缩窄；
+ *   ③ 团队详评正文列自身限宽 760。
  * 事实条与判断区的比例不变：decision-body 仍是 `1fr + 340px`，断点也仍由容器查询给。
  */
-.detail-view { display:flex; gap:16px; min-height:calc(100% - 30px); max-width:1440px; margin:0 auto; }
-.mini-list {
-  width:210px; flex:0 0 210px; align-self:flex-start; max-height:calc(100vh - 180px); overflow:auto;
-  background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card);
-}
-.mini-list-head { padding:11px 13px; font-size:var(--fs-xs); font-weight:650; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; }
-.mini-list button {
-  display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--border);
-  background:none; padding:11px 13px; font-size:var(--fs-xs); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-}
-.mini-list button.active { background:var(--primary-soft); color:var(--primary-ink); }
-.mini-list small { display:block; color:var(--text-3); margin-top:3px; }
+.detail-view { display:flex; gap:16px; min-height:calc(100% - 30px); max-width:1680px; margin:0 auto; }
 .report-pane { flex:1; min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card); box-shadow:var(--shadow-sm); overflow:auto; }
-.report-wrap { max-width:1180px; margin:0 auto; padding:22px 26px var(--fab-clearance); }
+.report-wrap { max-width:none; width:100%; margin:0 auto; padding:22px 26px var(--fab-clearance); }
+.detail-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.detail-header-main { min-width:0; flex:1 1 420px; }
+.detail-actions { display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+.detail-nav { display:flex; gap:4px; }
+.legacy-status-hint { margin:4px 0 0; font-size:var(--fs-2xs); color:var(--amber); line-height:1.5; }
 .detail-title-row { display:flex; align-items:flex-start; gap:9px; }
 .detail-title-row h1 { font-size:var(--fs-lg); line-height:1.4; letter-spacing:-.02em; overflow-wrap:anywhere; }
 .detail-meta { color:var(--text-3); font-size:var(--fs-xs); margin-top:6px; }
@@ -564,6 +577,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .section-head { display:flex; align-items:center; gap:8px; margin-bottom:12px; }
 .section-head h3 { font-size:var(--fs-md); }
 .section-num { width:21px; height:21px; border-radius:var(--r-ctl); background:var(--primary-soft); color:var(--primary-ink); display:grid; place-items:center; font-size:var(--fs-2xs); font-weight:700; }
+.team-report { max-width:760px; }
 .team-report .md { font-size:var(--fs-sm); color:var(--text-2); line-height:1.7; }
 .team-report .md p + p { margin-top:9px; }
 .team-report .md h1, .team-report .md h2, .team-report .md h3 { font-size:var(--fs-base); margin:12px 0 6px; color:var(--text); }
@@ -928,7 +942,7 @@ input[type=checkbox] { accent-color:var(--accent); }
   .tender-radar .decision-side { position:static; order:3; }
   .tender-radar .fact-strip { grid-template-columns:repeat(3,minmax(0,1fr)); }
   /* 底部条占位：条高（含 28px 底距）+ FAB 的既有让位，最后一行正文不会被条盖住。 */
-  .tender-radar .report-wrap { padding-bottom:calc(var(--fab-clearance) + 112px); }
+  .tender-radar .report-wrap { padding-bottom:calc(var(--fab-clearance) + 160px); }
   /* 窄形态的条：一行主动作 + 一行紧凑次要动作，说明文字只在 title（整条 card 的 tooltip）。
      实测高度 ≈ 96px（有额度行时 ≈ 106px），低于「≤110px」的目标，且按钮仍 34/26px 可点。 */
   .tender-radar .next-card {
@@ -1064,7 +1078,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .news-panel-overlay, .news-detail-overlay { transition:none; }
 }
-.tender-radar .ticker-all { flex:0 0 auto; margin:0 6px; }
+.tender-radar .ticker-all { flex:0 0 auto; margin:0 6px; white-space:nowrap; }
 .tender-radar .radar-account-confirming {
   padding:6px 14px; font-size:var(--fs-xs); color:var(--text-2);
   background:var(--surface-2); border-bottom:1px solid var(--border);
@@ -1081,7 +1095,7 @@ input[type=checkbox] { accent-color:var(--accent); }
 .tender-radar .crm-opportunities,
 .tender-radar .crm-accounts,
 .tender-radar .crm-opportunity-detail {
-  display:flex; flex-direction:column; gap:14px; min-width:0; max-width:1440px; margin:0 auto;
+  display:flex; flex-direction:column; gap:14px; min-width:0; max-width:1680px; margin:0 auto;
 }
 .tender-radar .crm-opportunity-detail > .back-btn,
 .tender-radar .crm-accounts > .back-btn { align-self:flex-start; }

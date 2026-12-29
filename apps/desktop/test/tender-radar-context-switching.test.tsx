@@ -388,7 +388,7 @@ describe('contextMode 进快照', () => {
     expect((initial.visible as unknown[]).length).toBeGreaterThan(0);
 
     const before = snapshots().length;
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '医院' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '医院' } });
     await waitFor(() => expect(snapshots().length).toBeGreaterThan(before), { timeout: 3000 });
     const after = snapshots().at(-1)!;
     expect((after.filters as { q?: string }).q).toBe('医院');

@@ -57,6 +57,7 @@ function renderDetail(options: { item?: TenderDetail; progress?: AnalysisProgres
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={detailActions(options.timeline)}
     localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
   return item;
 }
 

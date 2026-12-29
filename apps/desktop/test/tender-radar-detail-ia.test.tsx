@@ -218,17 +218,19 @@ describe('④ 1024 窄形态：底部条与正文让位都由 CSS 负责', () =>
 });
 
 describe('⑤ 下一步：同一个动作只出现一次', () => {
-  it('keeps claim / generate / export / import in the rail and nowhere else on the first screen', () => {
+  it('keeps claim in the header action area and generate / export in the next-step rail exactly once', () => {
     renderDetail({ score: SCORE, hasDetail: true, analysisSummary: { analysisId: 'A-1', version: 3, partial: false } as never }, { analysis: analysisOf() });
     expect(screen.getAllByRole('button', { name: /重新生成详评/ })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: /导出简报/ })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: /认领并跟进/ })).toHaveLength(1);
+    const header = document.querySelector('.detail-actions') as HTMLElement;
+    expect(header).toBeTruthy();
+    expect(within(header).getAllByRole('button', { name: /认领并跟进/ })).toHaveLength(1);
     const next = screen.getByTestId('next-steps');
-    for (const name of [/认领并跟进/, /重新生成详评/, /导出简报/]) {
+    for (const name of [/重新生成详评/, /导出简报/]) {
       expect(within(next).getAllByRole('button', { name })).toHaveLength(1);
     }
-    // 头部不再放第二颗主按钮。
-    expect(document.querySelector('.detail-actions')).toBeNull();
+    expect(within(next).queryByRole('button', { name: /认领并跟进/ })).toBeNull();
   });
 
   it('explains why this is the next step, and reads 标书项目 from the import state', () => {

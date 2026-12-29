@@ -54,6 +54,7 @@ function renderDetail(analysis: Analysis, document?: TenderDocument) {
     item={item as Opportunity} items={[item as Opportunity]} notes={[]} analysis={analysis} progress={null}
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
   return actions;
 }
 

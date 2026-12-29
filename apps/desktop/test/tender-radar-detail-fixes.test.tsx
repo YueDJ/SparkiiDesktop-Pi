@@ -293,13 +293,13 @@ describe('③ 详评主内容封顶 + 居中', () => {
   };
 
   it('caps the detail content and centres it instead of letting it fill 1920', () => {
-    expect(rule('.detail-view')).toMatch(/max-width\s*:\s*1440px/);
+    expect(rule('.detail-view')).toMatch(/max-width\s*:\s*1680px/);
     expect(rule('.detail-view')).toMatch(/margin\s*:\s*0 auto/);
   });
 
   it('lets the report body use the available width below the cap (no 960px letterbox)', () => {
     const wrap = rule('.report-wrap');
-    expect(wrap).toMatch(/max-width\s*:\s*1180px/);
+    expect(wrap).toMatch(/max-width\s*:\s*none/);
     expect(wrap).toMatch(/margin\s*:\s*0 auto/);
     expect(wrap).not.toMatch(/max-width\s*:\s*960px/);
   });
@@ -339,6 +339,7 @@ function renderDetail(extra: { analysis?: Analysis | null; progress?: never; act
     item={item} items={[item]} notes={[]} analysis={extra.analysis ?? null} progress={null}
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
   return { actions, view };
 }
 
@@ -377,6 +378,7 @@ describe('④ 详评区就地生成入口', () => {
       progress={{ analysisId: 'A-1', tenderId: BASE.id, status: 'failed', stage: 'generating_report', progress: 40, updatedAt: '2026-12-11T18:20:00+08:00' } as never}
       busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const retry = screen.getByTestId('team-generate');
     expect(retry.textContent).toContain('重试');
     fireEvent.click(retry);
@@ -392,6 +394,7 @@ describe('④ 详评区就地生成入口', () => {
       analysis={analysisOf({ partial: true, warnings: [{ code: 'announcement_content_gaps' }] as never })}
       progress={null} busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const fill = screen.getByTestId('team-generate');
     expect(fill.textContent).toContain('补齐缺失');
     fireEvent.click(fill);

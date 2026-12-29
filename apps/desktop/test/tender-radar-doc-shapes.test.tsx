@@ -76,6 +76,7 @@ function renderDetail(document: TenderDocument, analysis: Analysis | null = null
     item={baseItem as never} items={[baseItem as never]} notes={[]} analysis={analysis} progress={null}
     busy={false} error={null} onError={vi.fn()} onSelect={vi.fn()} actions={actions(document)} localContactAvailable={false}
   />);
+  fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
 }
 
 function openTab(name: string): void {

@@ -16,7 +16,7 @@ export const DETAIL_ALERT_SLOT_HEIGHT = 92;
 import {
   ARCHIVED_BANNER_NOTE, ARCHIVED_READONLY_NOTE, ARCHIVED_RESULT_ACTION_NOTE, GENERATE_CONFIRM_NOTE, UNCLAIMED_ARCHIVED_RESULT_HINT, accountMatchBaseCopy, analysisTiming, archiveBannerLine, attachmentLabels, bandLabel, buildChangeFeed, claimDisplay, dailyQuotaBlocked, dailyQuotaBlockedReason, dailyQuotaLine, deadlineState, decisionOf, describeBasis, dimensionLabel, documentGroups, evidenceBasis, factStripOf, factsOf, followersOf, formatWhen,
   hasStructuredPages, isArchivedTeam, isClaimedTeam, isPrivate, nextStepReason, originalScopeNotes, pageGapLabel, parseDocumentAnchor, parseFailureReasonLabel, reportSummaryOf, riskItemsOf, LOCAL_RISK_EMPTY_NOTE, RISK_EMPTY_NOTE, SIMILAR_BASIS_MISSING, SIMILAR_HISTORY_CAPTION, similarEndpointMissing, similarLatestLine,
-  LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments,
+  LOCAL_STATUS_NAMES, moneyText, openableInPlace, partialNotice, tabsFor, teamAttachments, legacyStatusBlockedReason, legacyStatusHint, legacyStatusValue,
   creditCodeMissingMarker, type ChangeEntry, type DailyQuota, type DeadlineState, type Decision, type DetailTab, type DocumentAttachmentMeta, type FactCell, type FactRow, type Opportunity, type PartialNotice, type PersonalNote, type RiskItem,
 } from '../model.js';
 
@@ -171,7 +171,8 @@ function WhoFollows({ rows, item, busy, onStatus, bidImported, offline = false, 
     <dl>{rows.map((row) => <div className="fact-row value" key={row.key} data-who={row.key} title={row.title}>
       <dt>{row.label}</dt>
       <dd>{row.key === 'status' && !privateItem
-        ? <select aria-label="商机状态" value={item.followUp?.status ?? 'new'} disabled={busy || offline} title={offline ? '当前离线，联网后才能提交' : undefined} onChange={(event) => { const value = event.target.value; if (archived && value !== 'won' && value !== 'lost') return; onStatus(value); }}><option value="new" disabled={archived}>新商机</option><option value="following" disabled={archived}>跟进中</option><option value="paused" disabled={archived}>已暂停</option><option value="won">已中标</option><option value="lost">未中标</option></select>
+        ? (() => { const legacyStatus = legacyStatusValue(item); const hint = legacyStatusHint(item);
+          return <><select aria-label="商机状态" value={legacyStatus} disabled={busy || offline} title={offline ? '当前离线，联网后才能提交' : hint ?? undefined} onChange={(event) => { const value = event.target.value; if (legacyStatusBlockedReason(item, value)) return; onStatus(value); }}><option value="new" disabled={Boolean(legacyStatusBlockedReason(item, 'new'))}>新商机</option><option value="following" disabled={Boolean(legacyStatusBlockedReason(item, 'following'))}>跟进中</option><option value="paused" disabled={Boolean(legacyStatusBlockedReason(item, 'paused'))}>已暂停</option><option value="won" disabled={Boolean(legacyStatusBlockedReason(item, 'won'))}>已中标</option><option value="lost" disabled={Boolean(legacyStatusBlockedReason(item, 'lost'))}>未中标</option></select>{hint ? <p className="muted legacy-status-hint" data-testid="legacy-status-hint">{hint}</p> : null}</>; })()
         : row.value}</dd>
     </div>)}
     {bidRow ? <div className="fact-row value" data-who={bidRow.key} title={bidRow.title}><dt>{bidRow.label}</dt><dd>{bidRow.value}</dd></div> : null}
@@ -438,7 +439,7 @@ function AttachmentRow({ label, name, size, meta, kind, local, reading, highligh
     </div>
   </div>;
 }
-export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, lifecycleEnabled = true, crmEnabled = false }: {
+export function RadarDetail({ item, items, notes, analysis, progress, task, generating, busy, error, onError, onSelect, actions, localContactAvailable, onRefreshDetail, onRetryHydrate, bidSlot, quota, bidImported, offline = false, annotationPanel, onDismissError, onReadForbidden, attachmentWarning, attachmentCacheRevision, onDismissAttachmentWarning, timelineRefreshToken = 0, lifecycleEnabled = true, crmEnabled = false }: {
   item: Opportunity; items: Opportunity[]; notes: PersonalNote[]; analysis: Analysis | null; progress: AnalysisProgress | null;
   /** Store-driven task view (hydrating/reconnecting/terminal). `progress` stays for legacy callers/tests. */
   task?: AnalysisTaskView | null;
@@ -480,8 +481,10 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   attachmentWarning?: string | null;
   attachmentCacheRevision?: number;
   onDismissAttachmentWarning?(): void;
+  /** Bumped after a write succeeds so WhoFollows/timeline refresh immediately (D3). */
+  timelineRefreshToken?: number;
 }) {
-  const [tab, setTab] = useState<DetailTab>('team');
+  const [tab, setTab] = useState<DetailTab>(() => (tabsFor(item).includes('original') ? 'original' : 'team'));
   const [document, setDocument] = useState<TenderDocument | null>(null);
   const [timeline, setTimeline] = useState<TenderTimelineItem[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
@@ -534,6 +537,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   const [confirming, setConfirming] = useState<{ title: string; body: string; confirmLabel: string; run(): Promise<void> } | null>(null);
   const privateItem = isPrivate(item);
   const paneRef = useRef<HTMLElement | null>(null);
+  const documentLoadRef = useRef<string | null>(null);
   /** 二屏分区条的锚：右栏抄近路 / 「读全文」都落到这里（不新建第二套路由）。 */
   const tabsRef = useRef<HTMLDivElement | null>(null);
   // 从列表（可能滚到很下面）进入详情时，不要把外层/详情区留在旧位置。
@@ -567,7 +571,8 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   useLayoutEffect(() => {
     if (resetItemIdRef.current === item.id) return;
     resetItemIdRef.current = item.id;
-    setTab('team'); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineDismissed(false); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; onError(null);
+    const nextTabs = tabsFor(item);
+    setTab((current) => nextTabs.includes(current) ? current : (nextTabs.includes('original') ? 'original' : 'team')); setDocument(null); setTimeline([]); setTimelineError(null); setTimelineDismissed(false); setTimelineAttempt(0); setDocumentError(null); setCasesError(null); setCasesAttempt(0); setCases([]); setCasesTotal(undefined); setCasesLoad('idle'); setCasesHasMore(false); setCasesCursor(undefined); setCasesLoadingMore(false); setCasesMoreError(null); setCasesMoreNote(null); setDraft(''); setAnchor(''); setEditing(null); setContact(null); setContactError(null); setPreview(null); setFeedbackSent(null); setHighlightAttachment(null); setFocusAnchor(null); setLocalCopies([]); setCopiesLoaded(false); setFileWarning(null); setAttachmentError(null); setAnnotations({ state: 'idle', items: [] }); annotationsFetchRef.current = null; documentLoadRef.current = null; onError(null);
   }, [item.id, onError]);
   /*
    * Team annotations are counted ONLY after the user opens the annotation tab
@@ -647,7 +652,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       })
       .finally(() => { if (alive) setTimelineLoading(false); });
     return () => { alive = false; };
-  }, [item.id, privateItem, timelineAttempt]);
+  }, [item.id, privateItem, timelineAttempt, timelineRefreshToken]);
   /*
    * 同类中标一页：进详情就取（首屏「同类中标条数」与依据 2 都读它，不能等到点开二屏 tab）。
    * 只发一次：tab 切换不再重发（重读会多打一次请求，也可能把已展示的条数刷掉）。
@@ -715,6 +720,7 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   };
   const loadDocument = async () => {
     if (privateItem) return;
+    documentLoadRef.current = item.id;
     setLoading(true); setDocumentError(null);
     try { setDocument(await actions.loadOriginal(item)); }
     catch (reason) {
@@ -723,6 +729,15 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       if (forbiddenCode && onReadForbiddenRef.current) onReadForbiddenRef.current(forbiddenCode);
       else setDocumentError(reason instanceof Error ? reason.message : String(reason));
     } finally { setLoading(false); }
+  };
+  useEffect(() => {
+    if (tab !== 'original' || privateItem || documentLoadRef.current === item.id) return;
+    void loadDocument();
+  }, [tab, item.id, privateItem]);
+  const ensureDocument = (force = false) => {
+    if (privateItem) return;
+    if (documentLoadRef.current === item.id && !(force && document)) return;
+    void loadDocument();
   };
   const save = async () => {
     if (!draft.trim()) return;
@@ -838,21 +853,41 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
   /** 二屏入口：切 tab + 把分区条滚到顶部（不改变数据层，只改入口位置）。 */
   const goTab = (next: DetailTab) => {
     setTab(next);
-    if (next === 'original') void loadDocument();
+    if (next === 'original') ensureDocument(true);
     tabsRef.current?.scrollIntoView?.({ block: 'start' });
   };
   const caseCount = casesLoad === 'unavailable' ? '平台未开放' : typeof casesTotal === 'number' ? `${casesTotal} 条` : '—';
   const originalNote = loadedDocument
     ? loadedDocument.status === 'missing' ? '平台未收录' : `${loadedDocument.pages.length} 段正文`
     : '—';
+  const listIndex = items.findIndex((row) => row.id === item.id);
+  const prevItem = listIndex > 0 ? items[listIndex - 1] : undefined;
+  const nextItem = listIndex >= 0 && listIndex < items.length - 1 ? items[listIndex + 1] : undefined;
   return <div className="detail-view">
-    <aside className="mini-list" aria-label="当前商机列表"><div className="mini-list-head">当前列表<span>{items.length}</span></div>{items.map((row) => <button key={row.id} className={row.id === item.id ? 'active' : ''} title={row.title} onClick={() => onSelect(row)}>{row.title}<small>{row.score?.total ?? '—'} · {row.category}</small></button>)}</aside>
     <article className="report-pane" ref={(node) => { paneRef.current = node; }}><div className="report-wrap">
       <header className="detail-header">
-        <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{archived ? <span className="badge outline archived-badge" data-testid="detail-archived-badge">已归档</span> : null}{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
-        {/* 头部只放身份与出处：动作全部在「下一步」，1024 下头部不再重复主按钮。 */}
-        <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
-        {crmEnabled && !privateItem && (item as { accountMatch?: string | null }).accountMatch ? <div className="opportunity-match-hint" data-testid="detail-match-hint"><span>{accountMatchBaseCopy((item as { accountMatch?: string | null }).accountMatch)}</span>{(item as { creditCodeMissing?: boolean }).creditCodeMissing ? <span className="badge outline">{creditCodeMissingMarker(true)}</span> : null}</div> : null}
+        <div className="detail-header-main">
+          <div className="detail-title-row"><h1>{item.title}</h1><PrivacyBadge item={item} />{archived ? <span className="badge outline archived-badge" data-testid="detail-archived-badge">已归档</span> : null}{partial ? <span className="badge warn" data-testid="partial-badge" title="这份详评基于平台的部分结果">{partial.badge}</span> : null}</div>
+          <p className="detail-meta" data-testid="detail-meta"><span className="mono">{facts?.bidNo?.trim() || '—'}</span><span>{item.region?.trim() || '—'}</span><span>{(facts?.categoryNames?.length ? facts.categoryNames.join('、') : item.category)?.trim() || '—'}</span><span>更新于 {formatWhen(item.updatedAt)}</span></p>
+          {crmEnabled && !privateItem && (item as { accountMatch?: string | null }).accountMatch ? <div className="opportunity-match-hint" data-testid="detail-match-hint"><span>{accountMatchBaseCopy((item as { accountMatch?: string | null }).accountMatch)}</span>{(item as { creditCodeMissing?: boolean }).creditCodeMissing ? <span className="badge outline">{creditCodeMissingMarker(true)}</span> : null}</div> : null}
+        </div>
+        <div className="detail-actions">
+          {!privateItem ? <>
+            <button
+              className={`btn next-primary${item.claim ? '' : ' primary'}`}
+              data-testid="claim-toggle"
+              onClick={() => { if (!archived) actions.claim(item); }}
+              disabled={busy || archived || offline}
+              aria-disabled={busy || archived || offline ? 'true' : undefined}
+              title={archived ? '归档商机仅支持只读查看与结果回填' : offline ? '当前离线，联网后才能提交' : undefined}
+            >{archived ? (item.claim ? '已归档 · 不能取消认领' : '已归档 · 不能认领') : item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
+            <div className="next-import">{bidSlot}</div>
+          </> : null}
+          <div className="detail-nav" aria-label="上下条">
+            <button type="button" className="btn small ghost" aria-label="上一条公告" disabled={!prevItem} onClick={() => { if (prevItem) onSelect(prevItem); }}>上一条</button>
+            <button type="button" className="btn small ghost" aria-label="下一条公告" disabled={!nextItem} onClick={() => { if (nextItem) onSelect(nextItem); }}>下一条</button>
+          </div>
+        </div>
       </header>
       {archived ? <div className="archive-slot" data-testid="archive-slot" data-empty="false" style={{ height: ARCHIVE_SLOT_HEIGHT }}>
         <div className="archive-banner" data-testid="archive-banner" role="status">
@@ -903,16 +938,6 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
                 </div>
                 <button className="btn small ghost" onClick={() => actions.export(item)} disabled={busy}><Icon name="download" />本地导出</button>
               </> : <>
-                <button
-                  className={`btn next-primary${item.claim ? '' : ' primary'}`}
-                  data-testid="claim-toggle"
-                  onClick={() => { if (!archived) actions.claim(item); }}
-                  disabled={busy || archived || offline}
-                  aria-disabled={busy || archived || offline ? 'true' : undefined}
-                  title={archived ? '归档商机仅支持只读查看与结果回填' : offline ? '当前离线，联网后才能提交' : undefined}
-                >{archived ? (item.claim ? '已归档 · 不能取消认领' : '已归档 · 不能认领') : item.claim ? '取消认领' : <><Icon name="user" />认领并跟进</>}</button>
-                {/* 导入那一格：状态属于 surface 的 `useBidImport`，这里只给位置。 */}
-                <div className="next-import">{bidSlot}</div>
                 <div className="next-row">
                   <button
                     className="btn small"
@@ -955,15 +980,16 @@ export function RadarDetail({ item, items, notes, analysis, progress, task, gene
       </details>
       <div className="tabs" role="tablist" aria-label="商机详情分区" ref={tabsRef}>{tabsFor(item).map((key, index, all) => {
         const labels: Record<DetailTab, string> = { team: '团队详评', personal: '批注（我的补充）', original: '招标原文', attachments: privateItem ? '本地附件' : '附件', timeline: privateItem ? '本地时间线' : '时间线', cases: '相似案例' };
+        const visibleLabel = key === 'original' ? '招标原文 / 公告要点' : labels[key];
         return <button key={key} role="tab" id={`radar-tab-${key}`} aria-label={labels[key]} aria-selected={tab === key} aria-controls={tab === key ? `radar-panel-${key}` : undefined} tabIndex={tab === key ? 0 : -1} className={`tab ${tab === key ? 'active' : ''}`} onKeyDown={(event) => {
           const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
           if (!delta) return;
           event.preventDefault();
           const nextKey = all[(index + delta + all.length) % all.length];
           setTab(nextKey);
-          if (nextKey === 'original') void loadDocument();
+          if (nextKey === 'original') ensureDocument(true);
           globalThis.document.getElementById(`radar-tab-${nextKey}`)?.focus();
-        }} onClick={() => { setTab(key); if (key === 'original') void loadDocument(); }}>{key === 'personal' ? <Icon name="lock" size={11} /> : null}{labels[key]}{key === 'team' && analysis ? <span className="tab-count" title={`团队详评的版本 v${analysis.version}`}>· v{analysis.version}</span> : null}{key === 'personal' && notes.length ? <span className="tab-count">{notes.length}</span> : null}{key === 'attachments' && attachments.length ? <span className="tab-count">{attachments.length}</span> : null}</button>;
+        }} onClick={() => { setTab(key); if (key === 'original') ensureDocument(true); }}>{key === 'personal' ? <Icon name="lock" size={11} /> : null}{visibleLabel}{key === 'team' && analysis ? <span className="tab-count" title={`团队详评的版本 v${analysis.version}`}>· v{analysis.version}</span> : null}{key === 'personal' && notes.length ? <span className="tab-count">{notes.length}</span> : null}{key === 'attachments' && attachments.length ? <span className="tab-count">{attachments.length}</span> : null}</button>;
       })}</div>
       {tab === 'team' ? <div role="tabpanel" id="radar-panel-team" aria-labelledby="radar-tab-team">{!privateItem && (item.score?.reasons ?? []).some((entry) => entry.trim())
         ? <section className="score-reasons" data-testid="score-reasons">

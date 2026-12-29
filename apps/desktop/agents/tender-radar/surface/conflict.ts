@@ -1,4 +1,4 @@
-import type { AccountMatch, Stage, Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
+import type { AccountMatch, OpportunityWriteResult, Stage, Tender, TenderConflictCurrent, TenderWriteLifecycle } from '@sparkii/connectors';
 
 const STAGE_VALUES = new Set(['lead', 'following', 'bidding', 'submitted', 'won', 'lost']);
 const isStage = (value: unknown): value is Stage => typeof value === 'string' && STAGE_VALUES.has(value);
@@ -248,6 +248,56 @@ export function applyWriteLifecycle<T extends TenderWriteLifecycle>(item: Tender
     next.accountMatch = additive.accountMatch as AccountMatch | null;
   }
   if (typeof additive.creditCodeMissing === 'boolean') next.creditCodeMissing = additive.creditCodeMissing;
+  return next;
+}
+
+/**
+ * D1: merge a P2 opportunity write result onto a cached P1 announcement row so the same-session
+ * 「打开关联公告」 never shows the stale writable state (archive/stage/claim/release/result).
+ */
+export function applyOpportunityWriteToTender(item: Tender, result: OpportunityWriteResult): Tender {
+  const next: Tender = {
+    ...item,
+    id: result.tenderId || item.id,
+    title: result.title || item.title,
+    revision: result.revision,
+    contentVersion: result.contentVersion,
+    attachmentsVersion: result.attachmentsVersion,
+    archiveState: result.archiveState,
+    archivedAt: result.archivedAt,
+    archiveReason: result.archiveReason === 'deadline_passed' ? 'deadline_passed' : result.archiveReason ? 'manual' : null,
+    updatedAt: result.updatedAt || item.updatedAt,
+    opportunityId: result.opportunityId || item.opportunityId,
+    stage: result.stage,
+    paused: result.paused === true,
+    allowedNextStages: result.allowedNextStages,
+    adminRollbackStages: result.adminRollbackStages,
+    accountId: result.accountId,
+    accountMatch: result.accountMatch,
+    creditCodeMissing: result.creditCodeMissing === true,
+  };
+  const previousFollow = item.followUp;
+  const followUp = {
+    ...(previousFollow ?? {}),
+    status: result.status,
+    updatedAt: result.updatedAt || previousFollow?.updatedAt || item.updatedAt,
+    ...(result.ownerId ? { ownerUserId: result.ownerId } : {}),
+    ...(result.ownerId && result.ownerName ? { ownerName: result.ownerName } : {}),
+  } as NonNullable<Tender['followUp']>;
+  if (!result.ownerId) {
+    delete (followUp as Partial<typeof followUp>).ownerUserId;
+    delete (followUp as Partial<typeof followUp>).ownerName;
+  }
+  next.followUp = followUp;
+  if (result.ownerId) {
+    next.claim = {
+      userId: result.ownerId,
+      userName: result.ownerName ?? (item.claim?.userId === result.ownerId ? item.claim.userName : ''),
+      claimedAt: item.claim && item.claim.userId === result.ownerId ? item.claim.claimedAt : (result.updatedAt || item.updatedAt),
+    };
+  } else {
+    delete next.claim;
+  }
   return next;
 }
 

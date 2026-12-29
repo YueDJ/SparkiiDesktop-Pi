@@ -268,6 +268,16 @@ function renderRecovery(transport: ProgressTransport, options: { strict?: boolea
 async function openTender(title: string) {
   fireEvent.click(await screen.findByText(title));
   await screen.findByRole('heading', { name: title });
+  const teamTab = screen.queryByRole('tab', { name: '团队详评' });
+  if (teamTab) fireEvent.click(teamTab);
+}
+async function switchTender(title: string) {
+  const back = screen.queryByRole('button', { name: '返回列表' });
+  if (back) fireEvent.click(back);
+  fireEvent.click(await screen.findByText(title));
+  await screen.findByRole('heading', { name: title });
+  const teamTab = screen.queryByRole('tab', { name: '团队详评' });
+  if (teamTab) fireEvent.click(teamTab);
 }
 
 beforeEach(() => { installMemoryStorage(); });
@@ -285,10 +295,8 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(transport.subscribeSignals[0]?.aborted).toBe(false);
 
     // Switch to B, then back to A.
-    fireEvent.click(screen.getByTitle(B_TITLE));
-    await screen.findByRole('heading', { name: B_TITLE });
-    fireEvent.click(screen.getByTitle(A_TITLE));
-    await screen.findByRole('heading', { name: A_TITLE });
+    await switchTender(B_TITLE);
+    await switchTender(A_TITLE);
     // Immediate store value, never 0% / queued.
     expect(screen.getByText('45%')).toBeTruthy();
     expect(screen.queryByText('0%')).toBeNull();
@@ -311,6 +319,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(transport.subscribeSignals[0]?.aborted).toBe(false);
     fireEvent.click(screen.getByText(A_TITLE));
     await screen.findByRole('heading', { name: A_TITLE });
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     expect(screen.getByText('45%')).toBeTruthy();
     expect(transport.subscribeCalls).toEqual(['A1']);
     expect(transport.creates).toHaveLength(0);
@@ -325,9 +334,8 @@ describe('analysis progress recovery across navigation and reopen', () => {
     await screen.findByText('45%');
     // Server advances while we are away; returning triggers /status reconcile.
     transport.statuses.set('A1', progressOf('A1', A, { progress: 72 }));
-    fireEvent.click(screen.getByTitle(B_TITLE));
-    await screen.findByRole('heading', { name: B_TITLE });
-    fireEvent.click(screen.getByTitle(A_TITLE));
+    await switchTender(B_TITLE);
+    await switchTender(A_TITLE);
     await screen.findByText('72%');
     expect(screen.queryByText('0%')).toBeNull();
     expect(screen.queryByText('排队中')).toBeNull();
@@ -370,7 +378,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     expect(screen.queryByText('新报告节')).toBeNull();
     expect(screen.queryByTestId('team-report-empty')).toBeNull();
     expect(transport.subscribeCalls).toEqual([]);
-    fireEvent.click(screen.getByTitle(B_TITLE));
+    await switchTender(B_TITLE);
     await screen.findByText('这次详评已取消，可重新生成');
     expect(screen.queryByText('canceled')).toBeNull();
     expect(screen.queryByText('新报告节')).toBeNull();
@@ -461,8 +469,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     renderRecovery(transport);
     await openTender(A_TITLE);
     await screen.findByText('30%');
-    fireEvent.click(screen.getByTitle(B_TITLE));
-    await screen.findByRole('heading', { name: B_TITLE });
+    await switchTender(B_TITLE);
     await screen.findByText('10%');
     expect(transport.subscribeCalls).toEqual(['A1', 'B1']);
     expect(transport.subscribeSignals.every((signal) => !signal.aborted)).toBe(true);
@@ -472,8 +479,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     await screen.findByText('这次详评已取消，可重新生成');
     await waitFor(() => expect(transport.subscribeSignals[1]?.aborted).toBe(true));
     expect(transport.subscribeSignals[0]?.aborted).toBe(false);
-    fireEvent.click(screen.getByTitle(A_TITLE));
-    await screen.findByRole('heading', { name: A_TITLE });
+    await switchTender(A_TITLE);
     expect(screen.getByText('30%')).toBeTruthy();
     expect(transport.cancelCalls).toEqual(['B1']);
   });
@@ -497,7 +503,7 @@ describe('analysis progress recovery across navigation and reopen', () => {
     // demo-tender-006 has hasDetail=false: the old force=item.hasDetail would return the failed job.
     transport.setAnalysis(C, { analysisId: 'C1', type: 'team', version: 1, status: 'failed', createdAt: '2026-12-16T00:00:00Z' },
       progressOf('C1', C, { status: 'failed', stage: 'completed', progress: 100, error: { message: '失败原因' } }));
-    fireEvent.click(screen.getByTitle(C_TITLE));
+    await switchTender(C_TITLE);
     await screen.findByText('失败原因');
     const retry = screen.getByRole('button', { name: '重试' }) as HTMLButtonElement;
     expect(retry.disabled).toBe(false);
@@ -538,10 +544,8 @@ describe('analysis progress recovery across navigation and reopen', () => {
     transport.detailOverrides.set(A, { version: 2, analysisSummary: null, hasDetail: false });
     transport.statusCalls = [];
     transport.analysisCalls = [];
-    fireEvent.click(screen.getByTitle(B_TITLE));
-    await screen.findByRole('heading', { name: B_TITLE });
-    fireEvent.click(screen.getByTitle(A_TITLE));
-    await screen.findByRole('heading', { name: A_TITLE });
+    await switchTender(B_TITLE);
+    await switchTender(A_TITLE);
     await waitFor(() => expect(screen.queryByText('旧版本报告节')).toBeNull());
     expect(screen.queryByText('旧版本报告节')).toBeNull();
     expect(transport.statusCalls).not.toContain('A1');
@@ -562,10 +566,8 @@ describe('analysis progress recovery across navigation and reopen', () => {
     transport.summaries.delete(A);
     transport.detailOverrides.set(A, { version: 2, analysisSummary: null, hasDetail: false });
     transport.statusCalls = [];
-    fireEvent.click(screen.getByTitle(B_TITLE));
-    await screen.findByRole('heading', { name: B_TITLE });
-    fireEvent.click(screen.getByTitle(A_TITLE));
-    await screen.findByRole('heading', { name: A_TITLE });
+    await switchTender(B_TITLE);
+    await switchTender(A_TITLE);
     await waitFor(() => expect(transport.subscribeSignals[0]?.aborted).toBe(true));
     expect(transport.statusCalls).not.toContain('A1');
     expect(screen.queryByText('45%')).toBeNull();
@@ -668,6 +670,8 @@ describe('analysis progress recovery across navigation and reopen', () => {
     transport.subscribeFn = holdStream([progressOf('A1', A, { progress: 45 })]);
     renderRecovery(transport, { strict: true });
     fireEvent.click(await screen.findByText(A_TITLE));
+    const teamTabStrict = await screen.findByRole('tab', { name: '团队详评' });
+    fireEvent.click(teamTabStrict);
     await screen.findByText('45%');
     await waitFor(() => expect(transport.subscribeCalls.length).toBeGreaterThan(0));
     const liveSignals = transport.subscribeSignals.filter((signal) => !signal.aborted);

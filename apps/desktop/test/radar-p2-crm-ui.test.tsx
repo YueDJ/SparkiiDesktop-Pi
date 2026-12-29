@@ -140,6 +140,11 @@ function baseRoutes(transport: StubTransport, extra: (req: TenderRadarTransportR
   };
 }
 
+async function gotoFollowups() {
+  const nav = await screen.findByTestId('crm-nav');
+  fireEvent.click(within(nav).getByRole('tab', { name: '我的跟进' }));
+}
+
 const LIST_A = {
   id: 'opp_1', opportunityId: 'opp_1', primaryTenderId: 'tender_1', tenderId: 'tender_1',
   title: '智慧城市一期', stage: 'following', paused: true, status: 'paused', archiveState: 'active',
@@ -224,6 +229,7 @@ async function openOpportunity(extra?: (req: TenderRadarTransportRequest) => Pro
     return undefined;
   });
   const view = f.renderSurface();
+  await gotoFollowups();
   await screen.findByText('智慧城市一期');
   fireEvent.click(screen.getByText('智慧城市一期'));
   await screen.findByTestId('opp-header');
@@ -247,10 +253,11 @@ describe('P2 CRM-A UI · capability gating & navigation', () => {
       });
       const view = f.renderSurface();
       await screen.findByText('带阶段公告');
-      expect(screen.queryByRole('tab', { name: '机会' })).toBeNull();
+      expect(screen.queryByRole('tab', { name: '我的跟进' })).toBeNull();
       expect(screen.queryByRole('tab', { name: '客户' })).toBeNull();
+      expect(screen.queryByTestId('crm-nav')).toBeNull();
       expect(screen.queryByTestId('opportunity-badge-tender_1')).toBeNull();
-      expect(screen.getByText('招标雷达')).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: '招标公告' })).toBeTruthy();
       expect(f.transport.filtered('GET', '/v1/opportunities')).toHaveLength(0);
       expect(f.transport.filtered('GET', '/v1/accounts')).toHaveLength(0);
       expect(f.transport.filtered('GET', '/v1/contacts')).toHaveLength(0);
@@ -259,7 +266,7 @@ describe('P2 CRM-A UI · capability gating & navigation', () => {
     }
   });
 
-  it('crm:true default opens 机会 with nav 机会/公告/客户; 公告 switches to P1 list with additive stage badge; click badge opens opportunity detail', async () => {
+  it('crm:true default opens 招标公告 with nav 招标公告/我的跟进/客户; 我的跟进 lists mine; 招标公告 shows stage badge and badge opens follow-up detail', async () => {
     const f = createFixture({ capability: readyCapability({ crm: true, lifecycle: true }) });
     baseRoutes(f.transport, (request) => {
       if (request.path === '/v1/tenders' && request.method === 'GET') {
@@ -277,11 +284,12 @@ describe('P2 CRM-A UI · capability gating & navigation', () => {
     });
     f.renderSurface();
     const nav = await screen.findByTestId('crm-nav');
-    expect(within(nav).getByRole('tab', { name: '机会' }).getAttribute('aria-selected')).toBe('true');
-    expect(within(nav).getByRole('tab', { name: '公告' })).toBeTruthy();
-    expect(within(nav).getByRole('tab', { name: '客户' })).toBeTruthy();
+    expect(within(nav).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['招标公告', '我的跟进', '客户']);
+    expect(within(nav).getByRole('tab', { name: '招标公告' }).getAttribute('aria-selected')).toBe('true');
+    await screen.findByText('带阶段公告');
+    fireEvent.click(within(nav).getByRole('tab', { name: '我的跟进' }));
     await screen.findByText('智慧城市一期');
-    fireEvent.click(within(nav).getByRole('tab', { name: '公告' }));
+    fireEvent.click(within(nav).getByRole('tab', { name: '招标公告' }));
     await screen.findByText('带阶段公告');
     const badge = await screen.findByTestId('opportunity-badge-tender_1');
     expect(badge.textContent).toContain('跟进');
@@ -304,9 +312,10 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     const first = f.transport.filtered('GET', '/v1/opportunities')[0]!;
-    expect(first.query).toEqual({ scope: 'active', limit: 20 });
+    expect(first.query).toEqual({ scope: 'active', limit: 20, mine: 1 });
     expect(document.body.textContent).toContain('跟进');
     expect(document.body.textContent).toContain('未关联客户');
     expect(document.body.textContent).toContain('某客户有限公司');
@@ -323,7 +332,7 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     await screen.findByText('第二页机会');
     expect(screen.getAllByText('智慧城市一期')).toHaveLength(1);
-    expect(f.transport.filtered('GET', '/v1/opportunities')[1]?.query).toEqual({ scope: 'active', limit: 20, cursor: 'c2' });
+    expect(f.transport.filtered('GET', '/v1/opportunities')[1]?.query).toEqual({ scope: 'active', limit: 20, cursor: 'c2', mine: 1 });
   });
 
   it('filters: stage/accountId/q trim/mine=1/scope; any change resets cursor; q >128 blocks 0 request + readable error; empty filtered state', async () => {
@@ -334,18 +343,18 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
+    expect(f.transport.filtered('GET', '/v1/opportunities').at(-1)?.query).toEqual({ scope: 'active', limit: 20, mine: 1 });
     fireEvent.change(screen.getByLabelText('阶段'), { target: { value: 'following' } });
-    await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').at(-1)?.query).toEqual({ scope: 'active', limit: 20, stage: 'following' }));
-    fireEvent.change(screen.getByLabelText('搜索机会'), { target: { value: '  智慧  ' } });
-    await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').at(-1)?.query).toEqual({ scope: 'active', limit: 20, stage: 'following', q: '智慧' }));
-    fireEvent.click(screen.getByLabelText('仅我负责'));
+    await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').at(-1)?.query).toEqual({ scope: 'active', limit: 20, stage: 'following', mine: 1 }));
+    fireEvent.change(screen.getByLabelText('搜索跟进'), { target: { value: '  智慧  ' } });
     await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').at(-1)?.query).toEqual({ scope: 'active', limit: 20, stage: 'following', q: '智慧', mine: 1 }));
     const before = f.transport.filtered('GET', '/v1/opportunities').length;
-    fireEvent.change(screen.getByLabelText('搜索机会'), { target: { value: '字'.repeat(129) } });
+    fireEvent.change(screen.getByLabelText('搜索跟进'), { target: { value: '字'.repeat(129) } });
     await screen.findByText('搜索关键词不能超过 128 字');
     expect(f.transport.filtered('GET', '/v1/opportunities')).toHaveLength(before);
-    fireEvent.change(screen.getByLabelText('搜索机会'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('搜索跟进'), { target: { value: '' } });
     await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').length).toBeGreaterThan(before));
     const focusSelect = screen.getByLabelText('客户');
     fireEvent.focus(focusSelect);
@@ -370,21 +379,22 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
       return undefined;
     });
     f.renderSurface();
-    await screen.findByText('还没有机会');
-    expect(document.body.textContent).toContain('机会来自平台同步；可在「公告」查看公告，或手动录入本机商机。');
+    await gotoFollowups();
+    await screen.findByTestId('crm-opportunities-empty');
+    expect(document.body.textContent).toContain('还没有在跟的商机。在「招标公告」里认领一条，它会出现在这里。');
     mode = 'error';
     fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
     await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities').length).toBeGreaterThan(1));
     await screen.findByTestId('crm-opportunities-error');
-    expect(document.body.textContent).toContain('机会读取失败');
-    expect(screen.queryByText('还没有机会')).toBeNull();
+    expect(document.body.textContent).toContain('跟进读取失败');
+    expect(screen.queryByTestId('crm-opportunities-empty')).toBeNull();
     fireEvent.click(screen.getByTestId('crm-opportunities-error-close'));
     // real offline failure shows offline card with close (not empty state)
     mode = 'offline';
     fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
     const offlineCard = await screen.findByTestId('crm-opportunities-offline');
     expect(offlineCard.textContent).toContain('当前离线，暂时无法读取平台数据');
-    expect(screen.queryByText('还没有机会')).toBeNull();
+    expect(screen.queryByTestId('crm-opportunities-empty')).toBeNull();
     fireEvent.click(screen.getByTestId('crm-opportunities-offline-close'));
     expect(screen.queryByTestId('crm-opportunities-offline')).toBeNull();
     // 400 validation: persistent readable prompt, no retry button, no empty state
@@ -393,7 +403,7 @@ describe('P2 CRM-A UI · opportunity workbench', () => {
     const validationCard = await screen.findByTestId('crm-opportunities-error');
     expect(validationCard.textContent).toContain('q must be at most 128 characters');
     expect(within(validationCard).queryByRole('button', { name: '重试' })).toBeNull();
-    expect(screen.queryByText('还没有机会')).toBeNull();
+    expect(screen.queryByTestId('crm-opportunities-empty')).toBeNull();
   });
 });
 
@@ -448,6 +458,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-archive-banner');
@@ -456,7 +467,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(body).toContain('主动放弃');
     expect(body).toContain('已归档 · 仅可回填中标/未中标结果');
     expect(body).toContain('只有认领人或管理员（可代管理）可以回填这条商机的中标/未中标结果。');
-    expect(body).toContain('已归档机会的联系人仅供查看；新增或编辑联系人请在客户详情页操作。');
+    expect(body).toContain('已归档跟进的联系人仅供查看；新增或编辑联系人请在客户详情页操作。');
     // allowedNextStages ['lost'] => only 未中标结果; no other stage buttons
     expect(screen.getByTestId('opp-result-lost')).toBeTruthy();
     expect(screen.queryByTestId('opp-result-won')).toBeNull();
@@ -483,6 +494,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-header');
@@ -495,7 +507,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(rollback.textContent).toContain('管理员回退');
     expect(rollback.textContent).toContain('投标中');
     fireEvent.click(screen.getByTestId('opp-stage-bidding'));
-    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    const dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     expect(dialog.textContent).toContain('把阶段改为「投标中」。阶段变更会同步平台商机状态；不新建分析、不改公告原文。');
     expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('桌面不发送 paused 字段');
     // Real background refresh while the modal stays open: detail revision advances to 555.
@@ -517,7 +529,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     // initial + manual refresh + exactly one post-write timeline refresh
     await waitFor(() => expect(f.transport.filtered('GET', '/v1/opportunities/opp_1/timeline')).toHaveLength(3));
     expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(detailGetsBefore + 1);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新跟进阶段' })).toBeNull());
     // after success backfill, new allowedNextStages + primary tender summary shown without second GET
     await screen.findByTestId('opp-stage-submitted');
     expect(screen.getByTestId('opp-tender-tender_1').textContent).toContain('r502');
@@ -539,6 +551,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-header');
@@ -561,7 +574,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     // PAUSED_* card (not auto retried)
     mode = 'paused';
     fireEvent.click(screen.getByTestId('opp-stage-submitted'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     let card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('已暂停仅适用于跟进阶段');
@@ -572,7 +585,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     mode = 'invalid';
     const getsBefore = f.transport.filtered('GET', '/v1/opportunities/opp_1').length;
     fireEvent.click(screen.getByTestId('opp-stage-submitted'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('这次阶段变更没有提交');
@@ -588,7 +601,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     // TENDER_ARCHIVED card (after refresh latest restored fixture allowedNextStages)
     mode = 'archived';
     fireEvent.click(screen.getByTestId('opp-stage-following'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('这条商机已归档');
@@ -610,6 +623,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-header');
@@ -686,6 +700,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-header');
@@ -693,7 +708,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(detailCalls).toBe(1);
     expect(timelineCalls).toBe(1);
     fireEvent.click(screen.getByTestId('opp-stage-bidding'));
-    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    const dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     const confirm = within(dialog).getByRole('button', { name: '确认更新' });
     fireEvent.click(confirm); fireEvent.click(confirm); fireEvent.click(confirm);
     await waitFor(() => expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1));
@@ -712,7 +727,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     expect(timelineCalls).toBe(2);
     expect(f.transport.filtered('PUT', '/v1/opportunities/opp_1/stage')).toHaveLength(1);
     expect(f.transport.filtered('GET', '/v1/opportunities/opp_1').filter((r) => r.path === '/v1/opportunities/opp_1')).toHaveLength(1);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '更新跟进阶段' })).toBeNull());
   });
 
   it('post-write timeline refresh failure keeps old events + persistent retryable/closable error card, no auto retry or write replay', async () => {
@@ -745,12 +760,13 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByText('旧事件');
     timelineMode = 'fail';
     fireEvent.click(screen.getByTestId('opp-stage-bidding'));
-    let dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    let dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(putCalls).toBe(1));
     const card = await screen.findByTestId('opp-timeline-error');
@@ -771,7 +787,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
     // A second failed post-write refresh has a manually closable card; events stay visible.
     timelineMode = 'fail';
     fireEvent.click(screen.getByTestId('opp-stage-submitted'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(putCalls).toBe(2));
     const card2 = await screen.findByTestId('opp-timeline-error');
@@ -814,6 +830,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByText('旧事件');
@@ -860,11 +877,12 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByText('旧事件');
     fireEvent.click(screen.getByTestId('opp-stage-bidding'));
-    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    const dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(timelineCalls).toBe(2));
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
@@ -892,6 +910,7 @@ describe('P2 CRM-A UI · opportunity detail', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByText('还没有活动记录');
@@ -928,7 +947,7 @@ describe('P2 CRM-A UI · accounts read + contacts write', () => {
     const row = screen.getByTestId('account-row-acc_1');
     expect(row.textContent).toContain('统一社会信用代码缺失');
     expect(row.textContent).toContain('别名数：0');
-    expect(row.textContent).toContain('关联机会数：0');
+    expect(row.textContent).toContain('关联跟进数：0');
     expect(document.body.textContent).not.toContain('疑似重复 ·');
     expect(document.body.textContent).not.toContain('exact_name');
     expect(screen.queryByRole('button', { name: /新建客户|编辑客户|合并/ })).toBeNull();
@@ -1184,14 +1203,15 @@ describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     mode = 'fail';
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await screen.findByTestId('crm-opportunities-error');
     expect(screen.getByText('智慧城市一期')).toBeTruthy();
-    expect(screen.queryByText('还没有机会')).toBeNull();
-    expect(screen.getByTestId('crm-opportunities-error').textContent).toContain('机会读取失败：');
-    expect(screen.getByTestId('crm-opportunities-error').textContent?.match(/机会读取失败：/g)).toHaveLength(1);
+    expect(screen.queryByTestId('crm-opportunities-empty')).toBeNull();
+    expect(screen.getByTestId('crm-opportunities-error').textContent).toContain('跟进读取失败：');
+    expect(screen.getByTestId('crm-opportunities-error').textContent?.match(/跟进读取失败：/g)).toHaveLength(1);
     fireEvent.click(screen.getByTestId('crm-opportunities-error-close'));
     expect(screen.queryByTestId('crm-opportunities-error')).toBeNull();
     expect(screen.getByText('智慧城市一期')).toBeTruthy();
@@ -1221,6 +1241,7 @@ describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('智慧城市一期');
     fireEvent.click(screen.getByText('智慧城市一期'));
     await screen.findByTestId('opp-header');
@@ -1232,7 +1253,7 @@ describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
     expect(screen.getByTestId('opp-header').textContent).toContain('智慧城市一期');
     expect(screen.getByText('商机归档')).toBeTruthy();
     expect(screen.queryByTestId('opp-timeline-empty')).toBeNull();
-    expect(screen.getByTestId('opp-detail-error-card').textContent?.match(/机会读取失败：/g)).toHaveLength(1);
+    expect(screen.getByTestId('opp-detail-error-card').textContent?.match(/跟进读取失败：/g)).toHaveLength(1);
     expect(screen.getByTestId('opp-timeline-error').textContent?.match(/时间线读取失败：/g)).toHaveLength(1);
     fireEvent.click(screen.getByTestId('opp-detail-error-close'));
     expect(screen.queryByTestId('opp-detail-error-card')).toBeNull();
@@ -1329,10 +1350,11 @@ describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
       return undefined;
     });
     const view = f.renderSurface();
+    await gotoFollowups();
     await screen.findByText('未关联机会');
     fireEvent.click(screen.getByText('未关联机会'));
     await screen.findByTestId('opp-header');
-    expect(screen.getByText('该机会尚未关联客户，暂不能添加联系人')).toBeTruthy();
+    expect(screen.getByText('该跟进尚未关联客户，暂不能添加联系人')).toBeTruthy();
     const contacts = screen.getByTestId('opp-contacts');
     expect(within(contacts).queryByRole('button', { name: /添加联系人|编辑|删除/ })).toBeNull();
     expect(f.transport.filtered('GET', '/v1/accounts')).toHaveLength(0);
@@ -1343,7 +1365,7 @@ describe('P2 CRM-A UI review blockers · B1/B2/B4/B5', () => {
     const unknown = createFixture({ capability: { state: 'capability_unknown', legacy: false, confirmed: false, enabled: { lifecycle: false, delta: false, annotations: false, writeIdempotency: false } } });
     baseRoutes(unknown.transport, () => undefined);
     unknown.renderSurface();
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     expect(screen.queryByTestId('crm-nav')).toBeNull();
     expect(unknown.transport.filtered('GET', '/v1/opportunities')).toHaveLength(0);
     expect(unknown.transport.filtered('GET', '/v1/accounts')).toHaveLength(0);
@@ -1387,7 +1409,7 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     const view = render(<RadarOpportunityDetail {...base} />);
     await screen.findByTestId('opp-header');
     fireEvent.click(screen.getByTestId('opp-stage-following'));
-    let dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    let dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     expect(dialog.querySelector('.crm-field-hint')?.textContent).toContain('阶段目标只按服务端允许项提交');
     // Offline: confirm is blocked before write gate/transport (0 requests) and shows a local validation hint.
     view.rerender(<RadarOpportunityDetail {...base} offline />);
@@ -1398,7 +1420,7 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     view.rerender(<RadarOpportunityDetail {...base} offline={false} />);
     // 400 VALIDATION_ERROR message shown in persistent card (no auto replay)
     fireEvent.click(screen.getByTestId('opp-stage-following'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     let card = await screen.findByTestId('radar-conflict-card');
@@ -1406,12 +1428,12 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     fireEvent.click(within(card).getByTestId('conflict-close'));
     // raw INVALID_ARGS gate message also surfaces, never silent
     fireEvent.click(screen.getByTestId('opp-stage-following'));
-    dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('空 stage 非法');
-    expect(screen.queryByRole('dialog', { name: '更新机会阶段' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '更新跟进阶段' })).toBeNull();
   });
 
   it('offline retry/write buttons are disabled with offline title and issue 0 requests (detail + contacts)', async () => {
@@ -1423,7 +1445,7 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     const view = render(<RadarOpportunityDetail {...base} />);
     await screen.findByTestId('opp-header');
     fireEvent.click(screen.getByTestId('opp-stage-following'));
-    const dialog = await screen.findByRole('dialog', { name: '更新机会阶段' });
+    const dialog = await screen.findByRole('dialog', { name: '更新跟进阶段' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }));
     const card = await screen.findByTestId('radar-conflict-card');
     expect(update).toHaveBeenCalledTimes(1);
@@ -1526,7 +1548,7 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     });
     f.renderSurface();
     const nav = await screen.findByTestId('crm-nav');
-    fireEvent.click(within(nav).getByRole('tab', { name: '公告' }));
+    fireEvent.click(within(nav).getByRole('tab', { name: '招标公告' }));
     await screen.findByText('带认领公告');
     fireEvent.click(screen.getByText('带认领公告'));
     await screen.findByTestId('claim-toggle');
@@ -1547,7 +1569,7 @@ describe('P2 CRM-A UI review blockers · B4 offline & additive handlers', () => 
     const hint = await screen.findByTestId('detail-match-hint');
     expect(hint.textContent).toContain('客户按统一社会信用代码精确匹配');
     // P2 opportunity list/detail fetched after release also show unclaimed (no stale owner).
-    fireEvent.click(within(nav).getByRole('tab', { name: '机会' }));
+    fireEvent.click(within(nav).getByRole('tab', { name: '我的跟进' }));
     const row = await screen.findByTestId('opportunity-row-opp_1');
     expect(row.textContent).toContain('未认领');
     expect(row.textContent).not.toContain('张三');
@@ -1574,11 +1596,14 @@ describe('P2 CRM-A UI review blockers · account switch isolation', () => {
       return undefined;
     });
     f.renderSurface();
+    await gotoFollowups();
     await waitFor(() => expect(releaseFirst).toBeTruthy());
     await act(async () => {
       switched = true;
       f.emit('radar-cache-changed', { reason: 'account-changed' });
     });
+    await waitFor(() => expect(within(screen.getByTestId('crm-nav')).getByRole('tab', { name: '招标公告' }).getAttribute('aria-selected')).toBe('true'));
+    fireEvent.click(within(screen.getByTestId('crm-nav')).getByRole('tab', { name: '我的跟进' }));
     await screen.findByText('B账号机会');
     await act(async () => {
       releaseFirst?.(json({ items: [{ ...LIST_A, title: 'A账号机会' }], page: { hasMore: false } }));

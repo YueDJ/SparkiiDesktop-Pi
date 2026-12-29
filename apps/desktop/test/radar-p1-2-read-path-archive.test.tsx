@@ -213,8 +213,8 @@ describe('P1-2 ①/②/⑧ list lifecycle, archive rows, no annotation count, sh
       items={[]} filters={{ ...DEFAULT_FILTERS, archiveState: 'archived' }} setFilters={setFilters}
       loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()}
     />);
-    expect(screen.getByTestId('archived-empty').textContent).toContain('还没有归档商机');
-    expect(screen.getByTestId('archived-empty').textContent).toContain('商机截止 7 天后会自动归到这里');
+    expect(screen.getByTestId('archived-empty').textContent).toContain('还没有归档公告');
+    expect(screen.getByTestId('archived-empty').textContent).toContain('公告截止 7 天后会自动归到这里');
   });
 
   it('shows a removed count bar/view, never silently drops rows, and acknowledges manually', () => {
@@ -228,7 +228,7 @@ describe('P1-2 ①/②/⑧ list lifecycle, archive rows, no annotation count, sh
       removed={removed} onAcknowledgeRemoved={onAck}
       removedRowIds={{ A2: 'deleted' }}
     />);
-    expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见');
+    expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见');
     // Removed row stays visible in place, disabled, with reason copy.
     expect(screen.getByText('被移除商机')).toBeTruthy();
     expect(screen.getByTestId('row-removed-A2').textContent).toBe('已删除 · 不可再操作');
@@ -315,6 +315,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
     fireEvent.click(generate);
     expect(actions.generate).not.toHaveBeenCalled();
     // In-place generate button also disabled.
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const inPlace = screen.getByTestId('team-generate') as HTMLButtonElement;
     expect(inPlace.disabled).toBe(true);
     expect(inPlace.textContent).toBe('已归档 · 不能生成新详评');
@@ -415,6 +416,7 @@ describe('P1-2 ②/③/⑧ detail archive matrix, annotations count, timeline de
       item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={detailActions({ loadTimeline: vi.fn(async () => timeline) })} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const feed = await screen.findByTestId('change-feed');
     const text = feed.textContent ?? '';
     expect(text).toContain('团队批注 · 已删除');
@@ -539,13 +541,14 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     });
     const sparkii = mockWindow(localActionMock);
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, fixture.transport)} personalStore={store} />);
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     fireEvent.click(screen.getByRole('button', { name: '已归档' }));
     const row = await screen.findByText('归档商机');
     fireEvent.click(row);
     await screen.findByRole('heading', { name: '归档商机' });
     await waitFor(() => expect(screen.getByTestId('archive-banner')).toBeTruthy());
     // Historical L3 loaded.
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     expect(await screen.findByText('历史 L3 正文')).toBeTruthy();
     // Archived rows still allow feedback and export (sent once, success path).
     fireEvent.click(await screen.findByRole('button', { name: '值得' }));
@@ -604,14 +607,14 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     });
     const sparkii = mockWindow(localActionMock);
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, fixture.transport)} personalStore={store} />);
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     fireEvent.click(screen.getByRole('button', { name: '已归档' }));
     fireEvent.click(await screen.findByText('归档商机'));
     await screen.findByRole('heading', { name: '归档商机' });
     await waitFor(() => expect(screen.getByTestId('archive-banner')).toBeTruthy());
     const detailRequestsBefore = fixture.requests.filter((request) => request.path === '/v1/tenders/T-ARCH').length;
     fireEvent.change(screen.getByRole('combobox', { name: '商机状态' }), { target: { value: 'lost' } });
-    const dialog = await screen.findByRole('dialog', { name: '回填中标结果' });
+    const dialog = await screen.findByRole('dialog', { name: '回填未中标结果' });
     fireEvent.click(within(dialog).getByRole('button', { name: '确认回填' }));
     const card = await screen.findByTestId('radar-conflict-card');
     expect(card.textContent).toContain('没有权限执行这次操作');
@@ -638,7 +641,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
     });
     const sparkii = mockWindow(localActionMock);
     renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, fixture.transport)} personalStore={store} />);
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     fireEvent.click(screen.getByRole('button', { name: '已归档' }));
     fireEvent.click(await screen.findByText('归档商机'));
     await waitFor(() => expect(screen.getByTestId('archive-banner')).toBeTruthy());
@@ -671,7 +674,7 @@ describe('P1-2 ①②③ surface: archived request count 0, readable resources, 
       });
       const sparkii = mockWindow(localActionMock);
       renderSurface(<TenderRadarSurface {...props} radarApi={new RadarApi(sparkii, fixture.transport)} personalStore={store} />);
-      await screen.findByText('招标雷达');
+      await screen.findByRole('heading', { level: 1, name: '招标公告' });
       fireEvent.click(screen.getByRole('button', { name: '已归档' }));
       fireEvent.click(await screen.findByText('归档商机'));
       await waitFor(() => expect(screen.getByTestId('archive-banner')).toBeTruthy());
@@ -799,7 +802,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     // Local manual row is visible in default cache view.
     expect(screen.getByText('本机手动商机')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '医院' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '医院' } });
     await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '医院')).toBe(true), { timeout: 3000 });
     const first = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '医院')!;
     expect(first.query).toMatchObject({ q: '医院', archiveState: 'active', limit: 50 });
@@ -807,7 +810,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
     expect(first.query?.syncToken).toBeUndefined();
     expect(first.query?.band).toBeUndefined();
     expect(first.query?.urgent).toBeUndefined();
-    expect(screen.getByTestId('search-mode-note').textContent).toContain('搜索显示平台商机；本机手动商机请清除搜索后查看');
+    expect(screen.getByTestId('search-mode-note').textContent).toContain('搜索显示平台公告；本机手动记录请清除搜索后查看');
     expect(screen.queryByText('本机手动商机')).toBeNull();
     expect(screen.getByTestId('search-kpi').textContent).toContain('已加载');
     expect(fixture.requests.some((request) => request.path === '/v1/tenders/delta')).toBe(false);
@@ -874,7 +877,7 @@ describe('P1-2 ④⑤⑥⑦⑨ surface: removed panel, sync failure cache, searc
 
     // Search on legacy server uses old params only.
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '旧' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '旧' } });
     await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '旧')).toBe(true), { timeout: 3000 });
     const query = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '旧')!.query!;
     expect(query).toEqual({ limit: 50, q: '旧' });
@@ -1012,7 +1015,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
       expect(await screen.findByText('能力未确认商机')).toBeTruthy();
       expect(screen.queryByRole('button', { name: '已归档' })).toBeNull();
       expect(screen.getByTestId('capability-unknown-note').textContent).toContain('正在确认平台能力…');
-      fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '能力' } });
+      fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '能力' } });
       await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '能力')).toBe(true), { timeout: 3000 });
       const query = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '能力')!.query!;
       expect(query).toEqual({ limit: 50, q: '能力' });
@@ -1049,7 +1052,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     fireEvent.click(screen.getByRole('button', { name: /^筛选/ }));
     fireEvent.change(screen.getByLabelText('采购人'), { target: { value: '某采购人' } });
     fireEvent.change(screen.getByLabelText('截止日期从'), { target: { value: '2026-12-01' } });
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '按位' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '按位' } });
     await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '按位')).toBe(true), { timeout: 3000 });
     const query = fixture.requests.find((request) => request.path === '/v1/tenders' && request.query?.q === '按位')!.query!;
     expect(query).toMatchObject({ q: '按位', buyer: '某采购人', deadlineFrom: '2026-12-01' });
@@ -1107,7 +1110,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(screen.queryByText('内容已下线')).toBeNull();
     expect(screen.getByRole('heading', { name: '降档商机' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }));
-    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机因匹配度已移出默认列表'));
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告因匹配度已移出默认列表'));
     expect(screen.getByTestId('removed-bar').textContent).not.toContain('已删除或不可见');
     expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).toBe('已移出默认列表（匹配度） · 不可再操作');
     expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).not.toContain('已删除');
@@ -1155,7 +1158,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(panel.textContent).toContain('平台已将这条商机排除，不再对桌面可见。');
     expect(panel.textContent).not.toContain('从平台删除');
     fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
-    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+    await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见'));
     expect(screen.getByTestId('row-removed-T-ACTIVE').textContent).toBe('平台不可见 · 不可再操作');
     cleanup();
 
@@ -1191,7 +1194,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     });
     await screen.findByText('搜索403商机');
     expect(screen.getByText('本机手动商机')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '搜索' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '搜索' } });
     await waitFor(() => expect(screen.queryByText('本机手动商机')).toBeNull());
     fireEvent.click(await screen.findByText('搜索403商机'));
     const panel = await screen.findByTestId('detail-forbidden-panel');
@@ -1215,7 +1218,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     });
     const { localActionMock } = await mountSurface(fixture.transport);
     await screen.findByText('分页结果一');
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '分页' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '分页' } });
     await waitFor(() => expect(screen.getByRole('button', { name: '加载更多' })).toBeTruthy(), { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     const card = await screen.findByTestId('radar-forbidden-card');
@@ -1277,7 +1280,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     fireEvent.change(screen.getByLabelText('匹配度筛选'), { target: { value: 'strong' } });
     fireEvent.click(screen.getByLabelText('仅紧急'));
     fireEvent.click(screen.getByRole('button', { name: '完成' }));
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '医院' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '医院' } });
     await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '医院')).toBe(true), { timeout: 3000 });
     await waitFor(() => expect(screen.getByText('医院观察中')).toBeTruthy());
     expect(screen.getByText('医院强匹配')).toBeTruthy();
@@ -1287,7 +1290,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     expect(first.query).not.toHaveProperty('band');
     expect(first.query).not.toHaveProperty('urgent');
     expect(first.query).not.toHaveProperty('status');
-    expect((screen.getByLabelText('商机排序') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('招标公告排序') as HTMLSelectElement).disabled).toBe(true);
     // Offset continuation carries the opaque o:50 cursor without mixing families.
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     await waitFor(() => expect(fixture.requests.some((request) => request.path === '/v1/tenders' && request.query?.q === '医院' && request.query?.cursor === 'o:50')).toBe(true), { timeout: 3000 });
@@ -1303,7 +1306,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
     const archived = archivedTender({ score: undefined, scoreUnavailable: { code: 'failed', reason: '评分失败', retryable: true }, hasDetail: false, analysisSummary: undefined });
     const fixture = fixtureTransport({ listItems: [archived], detailItem: archived });
     await mountSurface(fixture.transport);
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     fireEvent.click(await screen.findByRole('button', { name: '已归档' }));
     fireEvent.click(await screen.findByText('归档商机'));
     await screen.findByRole('heading', { name: '归档商机' });
@@ -1454,7 +1457,7 @@ describe('P1-2 review-block fixes: B2/B3/B4/B6/B7/B8/B9 surface fixtures', () =>
       },
     });
     const { localActionMock } = await mountSurface(fixture.transport);
-    await screen.findByText('招标雷达');
+    await screen.findByRole('heading', { level: 1, name: '招标公告' });
     fireEvent.click(screen.getByRole('button', { name: '已归档' }));
     fireEvent.click(await screen.findByText('归档商机'));
     await screen.findByRole('heading', { name: '归档商机' });
@@ -1611,7 +1614,7 @@ describe('M1 real ConnectorTransport PLATFORM_ACCESS_DISABLED/403 read path', ()
       disabled: (request) => request.method === 'GET' && request.path === '/v1/tenders' && request.query?.q === '禁用',
     });
     expect(await screen.findByText('搜索403商机')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '禁用' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '禁用' } });
     const card = await screen.findByTestId('radar-forbidden-card', undefined, { timeout: 3000 });
     expect(card.textContent).toContain('当前账号无权查看团队商机');
     expect(screen.queryByText('搜索403商机')).toBeNull();
@@ -1658,7 +1661,7 @@ describe('M1 real ConnectorTransport PLATFORM_ACCESS_DISABLED/403 read path', ()
       disabled: (request) => request.method === 'GET' && request.path === '/v1/tenders' && request.query?.q === '分页' && request.query?.cursor === 'o:50',
     });
     await screen.findByText('分页结果一');
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '分页' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '分页' } });
     await waitFor(() => expect(screen.getByRole('button', { name: '加载更多' })).toBeTruthy(), { timeout: 3000 });
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
     const card = await screen.findByTestId('radar-forbidden-card');
@@ -1719,8 +1722,8 @@ describe('M2 uncached search detail 404 tombstone semantics', () => {
     });
     const mounted = await mountLifecycleSurface(fixture);
     try {
-      await screen.findByText('还没有商机');
-      fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '未缓存' } });
+      await screen.findByText('还没有招标公告');
+      fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '未缓存' } });
       fireEvent.click(await screen.findByText('搜索未缓存', undefined, { timeout: 1500 }));
       const panel = await screen.findByTestId('detail-removed-panel');
       expect(panel.textContent).toContain('内容已下线');
@@ -1734,17 +1737,17 @@ describe('M2 uncached search detail 404 tombstone semantics', () => {
       });
       fireEvent.click(within(panel).getByRole('button', { name: '返回列表' }));
       expect(await screen.findByTestId('removed-bar')).toBeTruthy();
-      expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见');
+      expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见');
       fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
       await waitFor(() => expect(screen.queryByTestId('search-mode-note')).toBeNull());
       fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
-      await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+      await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见'));
       // stale list/delta re-upsert at rev12 cannot revive the removed row.
       mounted.lifecycle.upsertTenderFromList('user-A', { id: 'S-uncached', revision: 12, title: 'stale-revive', archiveState: 'active' });
       expect(mounted.lifecycle.getTender('user-A', 'S-uncached')).toBeUndefined();
       expect(mounted.lifecycle.getRemoved('user-A', 'S-uncached')).toMatchObject({ reason: 'deleted', revision: 13 });
       fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!);
-      await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条商机已删除或不可见'));
+      await waitFor(() => expect(screen.getByTestId('removed-bar').textContent).toContain('有 1 条公告已删除或不可见'));
       expect(screen.queryByText('stale-revive')).toBeNull();
     } finally {
       mounted.dispose();
@@ -1763,8 +1766,8 @@ describe('M2 uncached search detail 404 tombstone semantics', () => {
     });
     const mounted = await mountLifecycleSurface(fixture);
     try {
-      await screen.findByText('还没有商机');
-      fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '无版本' } });
+      await screen.findByText('还没有招标公告');
+      fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '无版本' } });
       fireEvent.click(await screen.findByText('无版本搜索行', undefined, { timeout: 1500 }));
       const panel = await screen.findByTestId('detail-removed-panel');
       expect(panel.textContent).toContain('内容不可用');
@@ -1818,7 +1821,7 @@ describe('M3 lifecycle=false + delta=true gated UI', () => {
     expect(screen.queryByRole('button', { name: '已归档' })).toBeNull();
     expect(screen.getByTestId('lifecycle-disabled-note').textContent).toContain('当前平台不支持归档筛选');
     // Server search must also defensively hide archived rows when lifecycle=false.
-    fireEvent.change(screen.getByLabelText('搜索商机'), { target: { value: '归档' } });
+    fireEvent.change(screen.getByLabelText('搜索招标公告'), { target: { value: '归档' } });
     await waitFor(() => expect(fixture.requests.some((request) => request.query?.q === '归档')).toBe(true), { timeout: 3000 });
     expect(screen.queryByText('不应显示的归档商机')).toBeNull();
     expect(screen.queryByTestId('archived-badge-A-ARCH')).toBeNull();
@@ -1937,7 +1940,7 @@ describe('P1-7 closeout — fixed slots, forbidden empty state, search status ch
       onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} forbidden
     />);
     expect(screen.getByTestId('radar-forbidden-card')).toBeTruthy();
-    expect(screen.queryByText('还没有商机')).toBeNull();
+    expect(screen.queryByText('还没有招标公告')).toBeNull();
     rerender(<RadarList
       items={[privateItem()]} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false}
       onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} forbidden
@@ -1962,10 +1965,10 @@ describe('P1-7 closeout — fixed slots, forbidden empty state, search status ch
   });
 
   it('removed bar copy is reason-aware and archive list meta uses local calendar date', () => {
-    expect(removedBarTitle([{ id: 'a', reason: 'deleted' }])).toBe('有 1 条商机已删除或不可见');
-    expect(removedBarTitle([{ id: 'b', reason: 'band_reject' }])).toBe('有 1 条商机因匹配度已移出默认列表');
-    expect(removedBarTitle([{ id: 'c', reason: 'archived' }])).toBe('有 1 条商机已移入已归档');
-    expect(removedBarTitle([{ id: 'd', reason: 'deleted' }, { id: 'e', reason: 'band_reject' }])).toBe('有 2 条商机已删除或不可见');
+    expect(removedBarTitle([{ id: 'a', reason: 'deleted' }])).toBe('有 1 条公告已删除或不可见');
+    expect(removedBarTitle([{ id: 'b', reason: 'band_reject' }])).toBe('有 1 条公告因匹配度已移出默认列表');
+    expect(removedBarTitle([{ id: 'c', reason: 'archived' }])).toBe('有 1 条公告已移入已归档');
+    expect(removedBarTitle([{ id: 'd', reason: 'deleted' }, { id: 'e', reason: 'band_reject' }])).toBe('有 2 条公告已删除或不可见');
     const archived = archivedTender({ archivedAt: '2026-12-25T23:30:00-08:00' });
     const meta = archiveListMeta(archived)!;
     const local = new Date('2026-12-25T23:30:00-08:00');
@@ -2001,6 +2004,7 @@ describe('P1-7 closeout — fixed slots, forbidden empty state, search status ch
       item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={onError} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const timelineError = await screen.findByTestId('timeline-error-card');
     expect(timelineError.textContent).toContain('时间线网络失败');
     expect(onError).not.toHaveBeenCalled();
@@ -2066,6 +2070,7 @@ describe('P1-7 BLOCK1 — P1 error channels use closable shared DecisionCard/Sta
       onError={vi.fn()} onSelect={vi.fn()} actions={detailActions()} localContactAvailable={false} onRetryHydrate={onRetryHydrate}
     />;
     const view = render(renderDetail({ analysisId: 'A1', tenderId: 'T-TASK', status: 'hydrating', phase: 'hydrating-error', hydratingError: '网络中断' }));
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const hydrateCard = await screen.findByTestId('hydrate-error');
     expect(hydrateCard.className).toContain('bw-decision-card');
     fireEvent.click(within(hydrateCard).getByTestId('hydrate-error-close'));
@@ -2076,6 +2081,7 @@ describe('P1-7 BLOCK1 — P1 error channels use closable shared DecisionCard/Sta
     view.unmount();
 
     const reportView = render(renderDetail({ analysisId: 'A1', tenderId: 'T-TASK', status: 'succeeded', phase: 'polling', reportError: '报告刷新失败' }));
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const reportCard = await screen.findByTestId('report-error');
     expect(reportCard.className).toContain('bw-decision-card');
     fireEvent.click(within(reportCard).getByTestId('report-error-close'));
@@ -2095,6 +2101,7 @@ describe('P1-7 BLOCK1 — P1 error channels use closable shared DecisionCard/Sta
       item={item} items={[item]} notes={[]} analysis={null} progress={null} busy={false} error={null}
       onError={vi.fn()} onSelect={vi.fn()} actions={actions} localContactAvailable={false}
     />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队详评' }));
     const timelineCard = await screen.findByTestId('timeline-error-card');
     fireEvent.click(within(timelineCard).getByTestId('timeline-error-close'));
     expect(screen.getByTestId('timeline-dismissed-slot').textContent).toContain('时间线读取失败');
