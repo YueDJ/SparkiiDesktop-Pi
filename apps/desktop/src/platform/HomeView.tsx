@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RuntimePoolSummary } from '@sparkii/ui';
-import { Button, SearchIcon, useCommandPalette } from '@sparkii/ui';
+import { Button, SearchIcon, useCommandPalette, useFocusScope } from '@sparkii/ui';
 import type { ShellAgent, ShellSession, ScreenId } from '../shell/Shell.js';
 import type { ApprovalProposalLike } from '../trust/types.js';
 import {
@@ -59,6 +59,38 @@ export function HomeView(props: HomeViewProps) {
 
   const [menu, setMenu] = useState<'none' | 'new-work'>('none');
   const commandPalette = useCommandPalette();
+  const newWorkWrapRef = useRef<HTMLDivElement | null>(null);
+  const closeNewWork = () => setMenu('none');
+  const newWorkRef = useFocusScope<HTMLDivElement>(menu === 'new-work', closeNewWork);
+  const focusNewWorkTrigger = () => {
+    newWorkWrapRef.current?.querySelector<HTMLButtonElement>('.home-new-work-trigger')?.focus();
+  };
+  const wasNewWorkOpen = useRef(false);
+
+  useEffect(() => {
+    if (menu !== 'new-work') return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (newWorkRef.current?.contains(target)) return;
+      if (newWorkWrapRef.current?.contains(target)) return;
+      setMenu('none');
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [menu, newWorkRef]);
+
+  useEffect(() => {
+    if (menu === 'new-work') {
+      wasNewWorkOpen.current = true;
+      return;
+    }
+    if (!wasNewWorkOpen.current) return;
+    wasNewWorkOpen.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected || newWorkRef.current?.contains(active)) {
+      focusNewWorkTrigger();
+    }
+  }, [menu, newWorkRef]);
 
   const openCommandPalette = () => {
     if (commandPalette) commandPalette.toggle();
@@ -102,12 +134,12 @@ export function HomeView(props: HomeViewProps) {
               <span className="home-command-key">Ctrl K</span>
             </button>
           </div>
-          <div className="home-command-wrap">
-            <Button variant="primary" aria-expanded={menu === 'new-work'} onClick={() => setMenu((cur) => (cur === 'new-work' ? 'none' : 'new-work'))}>
+          <div className="home-command-wrap" ref={newWorkWrapRef}>
+            <Button variant="primary" className="home-new-work-trigger" aria-expanded={menu === 'new-work'} onClick={() => setMenu((cur) => (cur === 'new-work' ? 'none' : 'new-work'))}>
               ＋ 新建工作
             </Button>
             {menu === 'new-work' && (
-              <div className="home-palette home-new-work" role="dialog" aria-label="新建工作">
+              <div ref={newWorkRef} className="home-palette home-new-work" role="dialog" aria-modal="true" aria-label="新建工作">
                 <p className="home-section-label">选择一个智能体</p>
                 <div className="home-new-work-list">
                   {agents.map((agent) => (

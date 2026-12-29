@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useState } from 'react';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { TextField, TextArea, Select, SelectMenu, Switch, Tabs, EmptyState, Toolbar, Divider } from '@sparkii/ui';
 
@@ -115,6 +116,63 @@ describe('ui form and layout primitives', () => {
     expect(screen.getByRole('tab', { name: 'A' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('tab', { name: 'B' }));
     expect(onChange).toHaveBeenCalledWith('b');
+  });
+
+  it('tabs implements roving tabIndex, Arrow/Home/End keys, and aria-controls to the tabpanel', () => {
+    function Harness() {
+      const [active, setActive] = useState('a');
+      return (
+        <Tabs
+          tabs={[
+            { id: 'a', label: 'A', panel: <p>面板 A</p> },
+            { id: 'b', label: 'B', panel: <p>面板 B</p> },
+            { id: 'c', label: 'C', panel: <p>面板 C</p> },
+          ]}
+          active={active}
+          onChange={setActive}
+          idPrefix="demo"
+        />
+      );
+    }
+    render(<Harness />);
+    const tabA = screen.getByRole('tab', { name: 'A' });
+    const tabB = screen.getByRole('tab', { name: 'B' });
+    const tabC = screen.getByRole('tab', { name: 'C' });
+    expect(tabA.getAttribute('tabindex')).toBe('0');
+    expect(tabB.getAttribute('tabindex')).toBe('-1');
+    expect(tabA.getAttribute('aria-controls')).toBe('demo-panel-a');
+    expect(tabB.getAttribute('aria-controls')).toBe('demo-panel-b');
+    expect(document.getElementById('demo-panel-b')?.hasAttribute('hidden')).toBe(true);
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel.id).toBe('demo-panel-a');
+    expect(panel.getAttribute('aria-labelledby')).toBe('demo-tab-a');
+    expect(panel.textContent).toContain('面板 A');
+
+    tabA.focus();
+    fireEvent.keyDown(tabA, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(tabB);
+    expect(tabB.getAttribute('aria-selected')).toBe('true');
+    expect(tabB.getAttribute('tabindex')).toBe('0');
+    expect(tabA.getAttribute('tabindex')).toBe('-1');
+    expect(screen.getByRole('tabpanel').id).toBe('demo-panel-b');
+
+    fireEvent.keyDown(tabB, { key: 'End' });
+    expect(document.activeElement).toBe(tabC);
+    expect(tabC.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(tabC, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(tabA);
+    fireEvent.keyDown(tabA, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(tabC);
+    fireEvent.keyDown(tabC, { key: 'Home' });
+    expect(document.activeElement).toBe(tabA);
+  });
+
+  it('tabs without panels renders no empty tabpanel and no dangling aria-controls', () => {
+    render(<Tabs tabs={[{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]} active="a" onChange={vi.fn()} />);
+    expect(screen.queryByRole('tabpanel')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'A' }).getAttribute('aria-controls')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'B' }).getAttribute('aria-controls')).toBeNull();
   });
 
   it('renders empty state, toolbar and divider', () => {

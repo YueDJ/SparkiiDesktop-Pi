@@ -191,9 +191,40 @@ describe('ui shell patterns', () => {
     expect(onOpenSettings).toHaveBeenLastCalledWith();
     expect(screen.queryByRole('dialog', { name: '账号' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    // 托管态不提供「管理知识与数据」死入口，改为平台管理员说明。
+    const managedDialog = screen.getByRole('dialog', { name: '账号' });
+    expect(within(managedDialog).queryByRole('button', { name: /管理知识与数据/ })).toBeNull();
+    expect(within(managedDialog).getByTestId('platform-managed-note').textContent).toContain('平台管理员');
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: /管理知识与数据/ }));
-    expect(onOpenSettings).toHaveBeenLastCalledWith('knowledge');
+  it('account drawer keeps the knowledge shortcut clickable for non-managed installs', () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <Shell
+        active="contract"
+        agents={[{ id: 'contract', name: '合同审核', status: 'running' }]}
+        sessions={{ contract: [] }}
+        pendingApprovals={0}
+        statusText=""
+        userName="陈晨"
+        userRole="审核员"
+        platform={{
+          state: 'loggedOut',
+          managed: false,
+          baseUrl: 'https://platform.company.example',
+          source: 'local',
+        }}
+        onPlatformLogin={vi.fn()}
+        onNavigate={vi.fn()}
+        onNewSession={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '账号' }));
+    const dialog = screen.getByRole('dialog', { name: '账号' });
+    expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /管理知识与数据/ }));
+    expect(onOpenSettings).toHaveBeenCalledWith('knowledge');
   });
 
   it('drawer appearance keeps light as the default checked choice when no theme is wired', () => {

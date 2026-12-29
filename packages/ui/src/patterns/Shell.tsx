@@ -413,15 +413,12 @@ export function Shell(props: ShellProps) {
     }
   };
 
-  // 「平台连接」只呈现真实存在的部署配置状态：真源是 platformStatus()，
-  // 不再读 settings.rag / hasApiKey——那会在平台态显示 127.0.0.1:9380（S2）。
   const openSettingsPane = (pane?: string) => {
     closeDrawer();
     if (!props.onOpenSettings) {
       onNavigate('settings');
       return;
     }
-    // 不传 pane 等于「回到默认分组」，调用方靠参数个数区分，不要塞一个 undefined。
     if (pane) props.onOpenSettings(pane);
     else props.onOpenSettings();
   };
@@ -583,10 +580,14 @@ export function Shell(props: ShellProps) {
               {platform.managedSaveFailed && (
                 <p className="ui-muted" role="alert">登录状态无法保存，重启后可能需要重新登录。</p>
               )}
+              {/*
+                托管态下设置里的「知识与数据」已隐藏，这里不能再给一个会落到别的页面的死入口；
+                改成平台管理员统一管理的说明。
+              */}
+              <p className="ui-account-note" data-testid="platform-managed-note">
+                知识与数据由平台管理员统一管理，本机无需配置。
+              </p>
               <div className="ui-account-actions">
-                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
-                  管理知识与数据
-                </Button>
                 {platform.state !== 'live' && props.onPlatformLogin && (
                   <Button variant="ghost" size="sm" onClick={() => props.onPlatformLogin?.()}>
                     重新登录
@@ -635,6 +636,13 @@ export function Shell(props: ShellProps) {
                     登录
                   </Button>
                 )}
+              </section>
+
+              <section className="ui-account-section" aria-label="知识与数据">
+                <div className="ui-account-label">知识与数据</div>
+                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
+                  管理知识与数据
+                </Button>
               </section>
             </>
           )}

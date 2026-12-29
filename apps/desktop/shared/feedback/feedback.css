@@ -291,3 +291,4 @@ textarea.bw-modal-payload { width: 100%; box-sizing: border-box; }
 }
 .bw-modal .bw-btn:disabled { opacity: .55; cursor: not-allowed; }
 .bw-modal .bw-btn-primary { background: var(--fb-accent, var(--fb-text)); color: var(--fb-on-primary); border-color: var(--fb-accent, var(--fb-text)); }
+.bw-modal .bw-btn-danger { background: var(--fb-risk); color: var(--fb-on-primary); border-color: var(--fb-risk); }

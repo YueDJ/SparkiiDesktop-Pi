@@ -193,3 +193,61 @@ describe('HomeView · 开工工作台', () => {
     expect(screen.queryByPlaceholderText('搜索命令、智能体或会话标题…')).toBeNull();
   });
 });
+
+describe('HomeView · 新建工作浮层可访问性', () => {
+  it('opens the popover as a modal dialog, focuses the first item, traps Tab, closes on Esc and returns focus', () => {
+    renderHome();
+    const trigger = screen.getByRole('button', { name: '＋ 新建工作' });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole('dialog', { name: '新建工作' });
+    expect(menu.getAttribute('aria-modal')).toBe('true');
+    const first = within(menu).getByRole('button', { name: /标书写作/ });
+    const last = within(menu).getByRole('button', { name: /通用助手/ });
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '新建工作' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes on outside pointerdown, ignores inside pointerdown, and returns focus to the trigger', () => {
+    renderHome();
+    const trigger = screen.getByRole('button', { name: '＋ 新建工作' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('dialog', { name: '新建工作' });
+    const first = within(menu).getByRole('button', { name: /标书写作/ });
+
+    fireEvent.pointerDown(first);
+    expect(screen.getByRole('dialog', { name: '新建工作' })).toBeTruthy();
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('dialog', { name: '新建工作' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes after choosing an agent and navigates', () => {
+    const { onNavigate } = renderHome();
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新建工作' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '新建工作' })).getByRole('button', { name: /合同审核/ }));
+    expect(onNavigate).toHaveBeenCalledWith('contract');
+    expect(screen.queryByRole('dialog', { name: '新建工作' })).toBeNull();
+  });
+
+  it('does not steal focus on first mount while the popover is closed', () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    renderHome();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+});

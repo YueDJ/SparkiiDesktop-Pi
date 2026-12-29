@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -95,22 +95,35 @@ export function normalizeMarkdownTables(text: string): string {
 }
 
 function CodeBlock(props: { className?: string; children?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const text = String(props.children ?? '').replace(/\n$/, '');
   const lang = /language-([\w+-]+)/.exec(props.className ?? '')?.[1] ?? '';
   const langLabel = (LANG_HINTS[lang.toLowerCase()] ?? lang) || '代码';
-  const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  useEffect(() => () => { if (resetTimer.current) clearTimeout(resetTimer.current); }, []);
+  const resetLater = (ms: number) => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+    resetTimer.current = setTimeout(() => setCopyState('idle'), ms);
   };
+  const copy = async () => {
+    try {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      if (!clipboard?.writeText) throw new Error('剪贴板不可用');
+      await clipboard.writeText(text);
+      setCopyState('copied');
+      resetLater(1500);
+    } catch {
+      setCopyState('failed');
+      resetLater(2000);
+    }
+  };
+  const label = copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败' : '复制';
   return (
     <div className="code-block" data-testid="code-block">
       <div className="code-block-head">
         <span className="code-block-lang">{langLabel}</span>
-        <button type="button" className="copy-btn" data-testid="copy-btn" onClick={copy}>
-          {copied ? '已复制' : '复制'}
+        <button type="button" className="copy-btn" data-testid="copy-btn" aria-live="polite" onClick={() => void copy()}>
+          {label}
         </button>
       </div>
       <pre><code className={props.className}>{props.children}</code></pre>

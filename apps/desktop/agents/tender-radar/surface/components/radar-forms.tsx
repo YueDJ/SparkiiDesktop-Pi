@@ -10,7 +10,7 @@ export const EMPTY_MANUAL: ManualInput = { title: '', buyer: '', region: '', cat
 const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
 
 /** Focus trap + Escape close for both dialects (modal, drawer). */
-function useDialog(open: boolean, onClose: () => void) {
+export function useDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement | null>(null);
   // Keep the latest callback without re-running the effect: re-renders while the dialog
   // is open (busy toggles) must not steal focus back to the first control.
@@ -24,7 +24,13 @@ function useDialog(open: boolean, onClose: () => void) {
     if (!node) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusable = (): HTMLElement[] => Array.from(node.querySelectorAll<HTMLElement>('button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'))
-      .filter((element) => element.offsetParent !== null);
+      .filter((element) => {
+        if (element.hasAttribute('hidden') || element.closest('[hidden]') || element.getAttribute('aria-hidden') === 'true') return false;
+        const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(element)
+          : null;
+        return style?.display !== 'none' && style?.visibility !== 'hidden';
+      });
     (node.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0])?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       // Esc 结束拼音候选时不许关掉对话框：那会连同草稿一起丢掉（现网数据丢失）。

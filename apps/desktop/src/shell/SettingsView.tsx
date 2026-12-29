@@ -33,6 +33,7 @@ import { COMPANY_NAME, PRODUCT_NAME, RELEASE_CHANNEL } from '../branding.js';
 import { SettingsUpdatePane } from './SettingsUpdatePane.js';
 import { SettingsPermissionsPane } from './SettingsPermissionsPane.js';
 import { redactSecret } from '../surface/export-feedback.js';
+import { useConfirmModal } from '../../shared/feedback/index.js';
 import type {
   KnowledgeBackendId,
   KnowledgeProbeOverride,
@@ -340,6 +341,8 @@ export function SettingsView(props: SettingsViewProps) {
   const [logRows, setLogRows] = useState<Array<{ ts: number; level: string; msg: string; ctx?: unknown }>>([]);
   const [appVersion, setAppVersion] = useState('');
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
+  const [managedKnowledgeNotice, setManagedKnowledgeNotice] = useState(false);
+  const confirm = useConfirmModal();
 
   const active = entries.find((e) => e.id === llm.providerId);
   const platformLlm = platformGateway?.platformLlm;
@@ -594,24 +597,45 @@ export function SettingsView(props: SettingsViewProps) {
   };
 
   // 平台托管时本机没有可配置的知识库/数据项：导航与渲染都隐藏该页，
-  // 任何入口（initialPane / paneRequest / 状态切换）落到 knowledge 都回退到默认页。
+  // 任何入口（initialPane / paneRequest / 状态切换）落到 knowledge 都落「账号与平台」并解释原因。
   const platformManaged = platformGateway?.managed === true;
-  const activePane: Pane = platformManaged && pane === 'knowledge' ? DEFAULT_PANE : pane;
+  const activePane: Pane = platformManaged && pane === 'knowledge' ? 'account' : pane;
 
   useEffect(() => {
-    if (platformManaged && pane === 'knowledge') setPane(DEFAULT_PANE);
+    if (platformManaged && pane === 'knowledge') {
+      setManagedKnowledgeNotice(true);
+      setPane('account');
+    } else if (!platformManaged) {
+      setManagedKnowledgeNotice(false);
+    }
   }, [platformManaged, pane]);
 
   const goPane = (next: Pane) => {
-    const target = platformManaged && next === 'knowledge' ? DEFAULT_PANE : next;
-    if (target === pane) return;
-    if (paneDirty(pane)) {
-      if (!window.confirm('当前页面有未保存的更改，离开将丢弃这些更改。')) return;
-      if (pane === 'llm') { setLlm(llmSaved); setLlmDirty(false); setLlmError(''); }
-      if (pane === 'runtime') { setRuntime(runtimeSaved); setRuntimeDirty(false); setRuntimeError(''); }
-      setChildDirty((prev) => ({ ...prev, [pane]: false }));
+    const diverted = platformManaged && next === 'knowledge';
+    const target: Pane = diverted ? 'account' : next;
+    if (target === pane) {
+      if (diverted) setManagedKnowledgeNotice(true);
+      return;
     }
-    setPane(target);
+    const from = pane;
+    const perform = () => {
+      if (from === 'llm') { setLlm(llmSaved); setLlmDirty(false); setLlmError(''); }
+      if (from === 'runtime') { setRuntime(runtimeSaved); setRuntimeDirty(false); setRuntimeError(''); }
+      setChildDirty((prev) => ({ ...prev, [from]: false }));
+      if (diverted) setManagedKnowledgeNotice(true);
+      else if (target === 'account') setManagedKnowledgeNotice(false);
+      setPane(target);
+    };
+    if (!paneDirty(from)) {
+      perform();
+      return;
+    }
+    void confirm.ask({
+      title: '放弃未保存的更改？',
+      confirmLabel: '放弃更改',
+      danger: true,
+      children: <p>当前页面有未保存的更改，离开将丢弃这些更改。</p>,
+    }).then((ok) => { if (ok) perform(); });
   };
 
   /**
@@ -663,6 +687,7 @@ export function SettingsView(props: SettingsViewProps) {
   );
 
   return (
+    <>
     <SettingsLayout nav={nav}>
       {activePane === 'llm' && (
         <>
@@ -876,6 +901,11 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'account' && (
         <>
           <SettingsPageHeader title="账号与平台" />
+          {platformManaged && managedKnowledgeNotice && (
+            <p className="ui-muted" role="status" data-testid="managed-knowledge-notice">
+              当前由平台管理员统一管理知识与数据，本机无需配置；如需调整请联系平台管理员。
+            </p>
+          )}
           <PlatformSection api={api} onOpenLogin={props.onOpenPlatformLogin} />
         </>
       )}
@@ -1010,5 +1040,7 @@ export function SettingsView(props: SettingsViewProps) {
         </>
       )}
     </SettingsLayout>
+    {confirm.modal}
+    </>
   );
 }

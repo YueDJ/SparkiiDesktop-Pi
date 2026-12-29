@@ -9,6 +9,7 @@ import {
   TextArea,
   TextField,
 } from '@sparkii/ui';
+import { useConfirmModal } from '../../shared/feedback/index.js';
 import type {
   MemoryEntryViewApi,
   MemoryListResultApi,
@@ -53,6 +54,7 @@ export function SettingsMemoryPane({ api, onDirtyChange }: { api?: MemoryPaneApi
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<MemorySearchHitApi[]>([]);
   const [repairDrafts, setRepairDrafts] = useState<Record<string, string>>({});
+  const confirm = useConfirmModal();
 
   const refresh = useCallback(async () => {
     if (!api?.listMemories) return;
@@ -165,15 +167,25 @@ export function SettingsMemoryPane({ api, onDirtyChange }: { api?: MemoryPaneApi
               <Button onClick={() => { setEditingId(entry.id); setEditingText(entry.text); }}>编辑</Button>
               <Button
                 onClick={() => {
-                  if (!window.confirm('删除这条记忆？')) return;
-                  void run(() => api?.deleteMemory?.(entry.id, { mode: 'normal' }) ?? Promise.resolve(), '记忆已删除');
+                  void confirm.ask({
+                    title: '删除记忆', confirmLabel: '删除', danger: true,
+                    children: <p>删除这条记忆？</p>,
+                  }).then((ok) => {
+                    if (!ok) return;
+                    void run(() => api?.deleteMemory?.(entry.id, { mode: 'normal' }) ?? Promise.resolve(), '记忆已删除');
+                  });
                 }}
               >删除</Button>
               {entry.source?.sessionId && (
                 <Button
                   onClick={() => {
-                    if (!window.confirm('将连同来源会话一起删除，且不可恢复。确认继续？')) return;
-                    void run(() => api?.deleteMemory?.(entry.id, { mode: 'privacy' }) ?? Promise.resolve(), '来源会话与相关记忆已删除');
+                    void confirm.ask({
+                      title: '连同来源会话删除', confirmLabel: '删除', danger: true,
+                      children: <p>将连同来源会话一起删除，且不可恢复。确认继续？</p>,
+                    }).then((ok) => {
+                      if (!ok) return;
+                      void run(() => api?.deleteMemory?.(entry.id, { mode: 'privacy' }) ?? Promise.resolve(), '来源会话与相关记忆已删除');
+                    });
                   }}
                 >连源会话删除</Button>
               )}
@@ -324,14 +336,25 @@ export function SettingsMemoryPane({ api, onDirtyChange }: { api?: MemoryPaneApi
               <div className="settings-actions">
                 <Button onClick={() => {
                   const path = scope.workspacePath ?? '';
-                  if (!path || !window.confirm('重新整理会清空该项目的现有记忆，且不可恢复。确认继续？')) return;
-                  void run(() => api?.repairProjectMemory?.(path, 'empty') ?? Promise.resolve(), '已重新整理');
+                  if (!path) return;
+                  void confirm.ask({
+                    title: '重新整理项目记忆', confirmLabel: '重新整理', danger: true,
+                    children: <p>重新整理会清空该项目的现有记忆，且不可恢复。确认继续？</p>,
+                  }).then((ok) => {
+                    if (!ok) return;
+                    void run(() => api?.repairProjectMemory?.(path, 'empty') ?? Promise.resolve(), '已重新整理');
+                  });
                 }}>重新整理</Button>
                 <Button onClick={() => {
                   const path = scope.workspacePath ?? '';
                   if (!path || !repairText.trim()) { setError('请先填写该项目的修复内容'); return; }
-                  if (!window.confirm('按提供内容修复会覆盖该项目的现有记忆文件，且不可恢复。确认继续？')) return;
-                  void run(() => api?.repairProjectMemory?.(path, 'replace', repairText) ?? Promise.resolve(), '已按提供内容修复');
+                  void confirm.ask({
+                    title: '覆盖项目记忆', confirmLabel: '覆盖', danger: true,
+                    children: <p>按提供内容修复会覆盖该项目的现有记忆文件，且不可恢复。确认继续？</p>,
+                  }).then((ok) => {
+                    if (!ok) return;
+                    void run(() => api?.repairProjectMemory?.(path, 'replace', repairText) ?? Promise.resolve(), '已按提供内容修复');
+                  });
                 }}>按提供内容修复</Button>
               </div>
             </div>
@@ -346,6 +369,7 @@ export function SettingsMemoryPane({ api, onDirtyChange }: { api?: MemoryPaneApi
 
       {status && <div className="memory-note">{status}</div>}
       {error && <div className="memory-warning">{error}</div>}
+      {confirm.modal}
     </>
   );
 }

@@ -194,8 +194,8 @@ describe('settings redesign', () => {
     expect(await screen.findByText('设置已保存')).toBeTruthy();
   });
 
-  it('切换页面时拦截未保存改动；取消则留在原页', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  it('切换页面时拦截未保存改动；应用内确认取消留在原页、确认放弃才离开', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     render(<SettingsView api={baseApi()} />);
     await screen.findByText('已加载本机配置');
 
@@ -203,8 +203,27 @@ describe('settings redesign', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '高' }));
     fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
 
-    expect(confirm).toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog', { name: '放弃未保存的更改？' });
+    expect(dialog.textContent).toContain('当前页面有未保存的更改，离开将丢弃这些更改。');
+    expect(screen.getByTestId('confirm-modal-confirm').textContent).toBe('放弃更改');
     expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('confirm-modal-cancel'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+    expect(screen.getByText('有未保存的更改')).toBeTruthy();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
+    await screen.findByRole('dialog', { name: '放弃未保存的更改？' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: '大模型连接' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '知识与数据' }));
+    await screen.findByRole('dialog', { name: '放弃未保存的更改？' });
+    fireEvent.click(screen.getByTestId('confirm-modal-confirm'));
+    expect(await screen.findByRole('heading', { name: '知识与数据' })).toBeTruthy();
+    expect(screen.queryByText('有未保存的更改')).toBeNull();
   });
 
   it('设置页不再出现签名 / 静态清单 / 身份信息 / 审计机制说明', async () => {
