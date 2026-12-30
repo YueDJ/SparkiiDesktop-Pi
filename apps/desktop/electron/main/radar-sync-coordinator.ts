@@ -1,6 +1,6 @@
 import { normalizeTenderDelta } from '@sparkii/connectors';
 import type { RadarCapabilityProbe, RadarCapabilitySnapshot } from './radar-capability-probe.js';
-import type { RadarLifecycleService, RadarSyncState } from './radar-lifecycle-service.js';
+import type { RadarCacheChangedEvent, RadarLifecycleService, RadarSyncState } from './radar-lifecycle-service.js';
 import type { RadarAccountResolution } from './tender-radar-account.js';
 
 export type RadarSyncStatus =
@@ -84,6 +84,10 @@ export interface RadarSyncCoordinatorOptions {
   reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   now?: () => number;
   scheduler?: RadarSyncScheduler;
+  /** Production deterministic first-tick offset (60s..180s); omitted keeps legacy intervalMs. */
+  initialPeriodicDelayMs?: number;
+  /** Test/injection seam for cooperative yielding inside drain/event batching. */
+  yieldToMain?: () => Promise<void>;
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
 }
 
@@ -173,6 +177,8 @@ export class RadarSyncCoordinator {
   private readonly clearAccountAttachmentBytes?: (accountKey: string, reason: string) => Promise<void | { ok?: boolean; failedCount?: number; failureCodes?: Record<string, number> }> | void;
   private readonly reprobeCapabilities?: (accountKey: string) => Promise<RadarCapabilitySnapshot | void> | void;
   private readonly scheduler: RadarSyncScheduler;
+  private readonly initialPeriodicDelayMs?: number;
+  private readonly yieldToMain: () => Promise<void>;
   private readonly log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   private readonly inflight = new Map<string, Promise<RadarSyncResult>>();
   private readonly controllers = new Map<string, AbortController>();
@@ -197,6 +203,8 @@ export class RadarSyncCoordinator {
       setTimeout: defaultScheduler.setTimeout,
       clearTimeout: defaultScheduler.clearTimeout,
     };
+    this.initialPeriodicDelayMs = options.initialPeriodicDelayMs;
+    this.yieldToMain = options.yieldToMain ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
     this.log = options.log;
   }
 
@@ -328,20 +336,23 @@ export class RadarSyncCoordinator {
     return this.sync('online');
   }
 
-  startPeriodicTimer(intervalMs = RADAR_SYNC_INTERVAL_MS): () => void {
+  startPeriodicTimer(intervalMs = RADAR_SYNC_INTERVAL_MS, opts: { initialDelayMs?: number } = {}): () => void {
     const stop = (): void => {
       if (this.periodicTimer !== undefined) {
         this.scheduler.clearTimeout(this.periodicTimer);
         this.periodicTimer = undefined;
       }
     };
+    const safeInterval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : RADAR_SYNC_INTERVAL_MS;
+    const requestedFirst = opts.initialDelayMs ?? this.initialPeriodicDelayMs ?? safeInterval;
+    const firstDelay = Number.isFinite(requestedFirst) && requestedFirst >= 0 ? requestedFirst : safeInterval;
     const tick = (): void => {
       if (this.disposed) return;
       void this.sync('timer').catch(() => undefined);
-      this.periodicTimer = this.scheduler.setTimeout(tick, intervalMs);
+      this.periodicTimer = this.scheduler.setTimeout(tick, safeInterval);
     };
     stop();
-    this.periodicTimer = this.scheduler.setTimeout(tick, intervalMs);
+    this.periodicTimer = this.scheduler.setTimeout(tick, firstDelay);
     return stop;
   }
 
@@ -401,7 +412,7 @@ export class RadarSyncCoordinator {
       }
       let since: string | undefined = full ? undefined : state.syncToken ?? undefined;
 
-      let outcome = await this.drain(accountKey, epoch, controller, { full, generation, since, isCurrent });
+      let outcome = await this.drain(accountKey, controller, { full, generation, since, isCurrent });
 
       if (outcome.kind === 'token_invalid' && !full) {
         // No old-token retry loop: clear cloud metadata cache atomically, then one first-full rebuild.
@@ -415,7 +426,7 @@ export class RadarSyncCoordinator {
         generation = nextGeneration;
         since = undefined;
         if (!isCurrent()) return this.abortedResult(accountKey, epoch);
-        outcome = await this.drain(accountKey, epoch, controller, { full, generation, since, isCurrent });
+        outcome = await this.drain(accountKey, controller, { full, generation, since, isCurrent });
       }
       if (outcome.kind === 'token_invalid') {
         outcome = { kind: 'failure', status: 'validation_error', errorCode: 'SYNC_TOKEN_INVALID', retryable: false };
@@ -504,7 +515,6 @@ export class RadarSyncCoordinator {
 
   private async drain(
     accountKey: string,
-    epoch: number,
     controller: AbortController,
     ctx: {
       full: boolean;
@@ -571,6 +581,7 @@ export class RadarSyncCoordinator {
       // archived/unarchived window-move removed entries even if a server ignores the default.
       const windowItems = lifecycleWindow ? delta.items : delta.items.filter((item) => item.archiveState !== 'archived');
       const windowRemoved = lifecycleWindow ? delta.removed : delta.removed.filter((entry) => entry.reason !== 'archived' && entry.reason !== 'unarchived');
+      const applyStartedAt = Date.now();
       const applied = this.lifecycle.applyDeltaPageForCoordinator(accountKey, {
         items: windowItems,
         removed: windowRemoved,
@@ -580,9 +591,30 @@ export class RadarSyncCoordinator {
         syncToken: delta.syncToken,
         nextCursor: delta.nextCursor,
         now: this.scheduler.now(),
+        deferEvents: true,
       });
-      if (!applied.applied) return { kind: 'aborted' };
-      if (applied.removedApplied > 0) await this.lifecycle.whenAttachmentCleanupsSettled();
+      const applyMs = Date.now() - applyStartedAt;
+      const pageEvents = applied.events ?? [];
+      if (!applied.applied) {
+        pageEvents.length = 0;
+        return { kind: 'aborted' };
+      }
+      this.log?.('info', 'radar_sync_page', {
+        page: pages,
+        items: applied.itemsAccepted,
+        removed: applied.removedApplied,
+        applyMs,
+      });
+      if (!ctx.isCurrent()) {
+        pageEvents.length = 0;
+        return { kind: 'aborted' };
+      }
+      await this.emitPageEvents(ctx, pageEvents);
+      if (!ctx.isCurrent()) return { kind: 'aborted' };
+      if (applied.removedApplied > 0) {
+        await this.lifecycle.whenAttachmentCleanupsSettled();
+        if (!ctx.isCurrent()) return { kind: 'aborted' };
+      }
       if (applied.diagnostics.length) {
         this.log?.('info', 'radar_sync_page_diagnostics', { codes: [...new Set(applied.diagnostics)] });
       }
@@ -590,6 +622,7 @@ export class RadarSyncCoordinator {
       removedApplied += applied.removedApplied;
       removedIgnored += applied.removedIgnored;
       if (!delta.hasMore) {
+        if (!ctx.isCurrent()) return { kind: 'aborted' };
         if (!applied.committed) return { kind: 'aborted' };
         return { kind: 'done', pages, itemsAccepted, removedApplied, removedIgnored, lastSyncedAt: applied.lastSyncedAt };
       }
@@ -601,6 +634,29 @@ export class RadarSyncCoordinator {
         return { kind: 'failure', status: 'validation_error', errorCode: 'INVALID_DELTA_CURSOR', retryable: false };
       }
       since = delta.nextCursor;
+      await this.yieldToMain();
+      if (!ctx.isCurrent()) return { kind: 'aborted' };
+    }
+  }
+
+  private async emitPageEvents(
+    ctx: { isCurrent: () => boolean },
+    events: Array<Omit<RadarCacheChangedEvent, 'type'>>,
+  ): Promise<void> {
+    const BATCH = 20;
+    try {
+      for (let i = 0; i < events.length; i += BATCH) {
+        await this.yieldToMain();
+        if (!ctx.isCurrent()) return;
+        const end = Math.min(i + BATCH, events.length);
+        for (let j = i; j < end; j += 1) {
+          if (!ctx.isCurrent()) return;
+          this.lifecycle.emitCacheChanged(events[j]!);
+        }
+      }
+    } finally {
+      // Drop any remaining old-account events; token already committed in the transaction is not rolled back.
+      events.length = 0;
     }
   }
 

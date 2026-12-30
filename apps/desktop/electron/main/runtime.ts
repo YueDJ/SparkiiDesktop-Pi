@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
 import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
@@ -11,6 +12,10 @@ import {
   CapabilityGateway,
   ConnectorExecutor,
   AuditStore,
+  HOST_SHELL_BACKEND,
+  HOST_SHELL_LIMITATIONS,
+  HOST_SHELL_UNAVAILABLE,
+  HOST_SHELL_VERSION,
   TaskGrantRegistry,
   type HostShellAdapter,
   type HostShellProbeReport,
@@ -78,6 +83,14 @@ import type { Logger } from "./logger.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/** Deterministic radar first-tick offset (60s..180s) derived from dataDir|version; never touches the network. */
+export function radarInitialPeriodicDelayMs(dataDir: string, version: string): number {
+  const digest = createHash('sha256').update(`${dataDir}|${version}`).digest();
+  const min = 60_000;
+  const max = 180_000;
+  return min + (digest.readUInt32BE(0) % (max - min + 1));
+}
 
 export interface ProfileRuntime {
   profile: Awaited<ReturnType<typeof loadProfile>>;
@@ -610,6 +623,7 @@ export async function assemble(opts: {
   const radarSyncCoordinator = new RadarSyncCoordinator({
     lifecycle: radarLifecycle,
     capabilities: radarCapabilities,
+    initialPeriodicDelayMs: radarInitialPeriodicDelayMs(opts.dataDir, opts.version ?? '0.0.0'),
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
     request: async (input) => {
       const hub = runtimeRef.current?.externalServices;
@@ -745,7 +759,18 @@ export async function assemble(opts: {
         cwd: process.cwd(),
       }),
     });
-    const hostShellReport = await hostShell.probe();
+    const hostShellReport = (): HostShellProbeReport => {
+      const available = hostShell.canRun();
+      return {
+        backend: HOST_SHELL_BACKEND,
+        status: available ? 'available' : 'unavailable',
+        executionBoundary: 'host',
+        version: HOST_SHELL_VERSION,
+        limitations: available
+          ? [...HOST_SHELL_LIMITATIONS]
+          : [HOST_SHELL_UNAVAILABLE, ...HOST_SHELL_LIMITATIONS],
+      };
+    };
     security = {
       pathProbe,
       protectedRoots,
@@ -768,7 +793,9 @@ export async function assemble(opts: {
       scratchParent: join(opts.dataDir, 'tasks'),
       bashPath: runtimePaths.bashPath,
       hostShell,
-      hostShellReport,
+      get hostShellReport(): HostShellProbeReport {
+        return hostShellReport();
+      },
       trustedDirs,
       approvalMemory,
       // Research prototype only. Probing or running AppContainer is never a
@@ -785,7 +812,7 @@ export async function assemble(opts: {
         || action.capability === 'memory.write'
         || (
           action.capability === 'process.exec'
-          && hostShellReport.status === 'available'
+          && hostShell.canRun()
         ),
     };
   }

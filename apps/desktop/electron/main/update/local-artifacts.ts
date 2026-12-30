@@ -22,11 +22,12 @@ export interface ScanOptions {
   now(): number;
   audit?: AuditLike;
   logger?: LoggerLike;
+  signal?: AbortSignal;
 }
 
 export type VerifyCompanionResult =
   | { ok: true; release: ReleaseJson; channel: ChannelJson }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; aborted?: true };
 
 /** 包体名的形状判据：唯一权威在 dirs.ts（三处判据同源，R8 · Major-2 之后不再各自抄一份）。 */
 
@@ -47,11 +48,15 @@ export async function verifyCompanion(
   pendingDir: string,
   opts: ScanOptions,
 ): Promise<VerifyCompanionResult> {
+  const signal = opts.signal;
+  const aborted = (): VerifyCompanionResult => ({ ok: false, reason: 'ABORTED', aborted: true });
   const fail = async (reason: string): Promise<VerifyCompanionResult> => {
+    if (signal?.aborted) return aborted();
     await logUpdateEvent(opts.audit, 'update.verify-failed', { reason, dir: pendingDir }, opts.logger);
     return { ok: false, reason };
   };
 
+  if (signal?.aborted) return aborted();
   let channelBytes: Buffer, channelSigText: string, releaseBytes: Buffer, releaseSigText: string;
   try {
     [channelBytes, channelSigText, releaseBytes, releaseSigText] = await Promise.all([
@@ -61,16 +66,20 @@ export async function verifyCompanion(
       readFile(join(pendingDir, COMPANION.releaseSig), 'utf8'),
     ]);
   } catch {
+    if (signal?.aborted) return aborted();
     return fail('POINTER_INVALID');
   }
+  if (signal?.aborted) return aborted();
 
   let channel: ChannelJson, release: ReleaseJson;
   try {
     channel = JSON.parse(channelBytes.toString('utf8')) as ChannelJson;
     release = JSON.parse(releaseBytes.toString('utf8')) as ReleaseJson;
   } catch {
+    if (signal?.aborted) return aborted();
     return fail('POINTER_INVALID');
   }
+  if (signal?.aborted) return aborted();
 
   // 指针形态：用固定占位 baseUrl 做纯形态 / path 校验（本地清单无远程 host）。
   // 相对 manifestPath 与 base 同源，host 校验不会误报；绝对 URL / .. / query 一律被 regex 拒绝。
@@ -121,9 +130,15 @@ export async function verifyCompanion(
     return fail('ARTIFACT_INVALID');
   }
 
-  // 包体 sha512 / bytes 双校验。
+  // 包体 sha512 / bytes 双校验（每次完整重算；中止返回 ABORTED，不写审计/不删包）。
   const artifactPath = join(pendingDir, release.artifact.name);
-  const artifact = await verifyArtifactBytes(artifactPath, release.artifact.sha512, release.artifact.bytes);
+  const artifact = await verifyArtifactBytes(
+    artifactPath,
+    release.artifact.sha512,
+    release.artifact.bytes,
+    { signal },
+  );
+  if (signal?.aborted || (!artifact.ok && artifact.aborted === true)) return aborted();
   if (!artifact.ok) return fail(artifact.reason);
 
   return { ok: true, release, channel };
@@ -134,7 +149,24 @@ export async function verifyCompanion(
  * 校验通过 → 生成 LocalUpdateInfo(valid:true)；不通过 → 删除整个坏包目录 + 写审计，不显示「可安装」。
  * 全程零网络、不读 update-state.json（derived state）。
  */
+const scanPendingInflight = new Map<string, Promise<LocalUpdateInfo[]>>();
+
 export async function scanPending(dataDir: string, opts: ScanOptions): Promise<LocalUpdateInfo[]> {
+  const key = `${dataDir}\u0000${opts.currentVersion}\u0000${opts.lastSeenSequence ?? 'null'}`;
+  const existing = scanPendingInflight.get(key);
+  if (existing) return existing;
+  const run = scanPendingCore(dataDir, opts);
+  scanPendingInflight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (scanPendingInflight.get(key) === run) scanPendingInflight.delete(key);
+  }
+}
+
+async function scanPendingCore(dataDir: string, opts: ScanOptions): Promise<LocalUpdateInfo[]> {
+  const signal = opts.signal;
+  if (signal?.aborted) return [];
   const root = pendingRoot(dataDir);
   let entries;
   try {
@@ -142,8 +174,10 @@ export async function scanPending(dataDir: string, opts: ScanOptions): Promise<L
   } catch {
     return [];
   }
+  if (signal?.aborted) return [];
   const result: LocalUpdateInfo[] = [];
   for (const entry of entries) {
+    if (signal?.aborted) break;
     if (!entry.isDirectory()) continue;
     const version = entry.name;
     // R3 · Major：目录名不是合法版本段 ⇒ 这不是本模块写下的包目录（遗留 `0.2.0.tmp`、
@@ -153,14 +187,17 @@ export async function scanPending(dataDir: string, opts: ScanOptions): Promise<L
     if (!isSafeVersionSegment(version)) continue;
     const pendingDir = pendingVersionDir(dataDir, version);
     const verdict = await verifyCompanion(pendingDir, opts);
+    if (signal?.aborted || (!verdict.ok && verdict.aborted === true)) break;
     if (!verdict.ok) {
       // 删不掉的坏包**不能谎报已清理**，也绝不能让一次 rm 异常把整扫抛穿调用方
       // （startupScan / 手动检查会被一个坏目录拖下水，R13 · Major-1 的同型问题）。
+      if (signal?.aborted) break;
       let removed = false;
       try {
         await rm(pendingDir, { recursive: true, force: true });
         removed = true;
       } catch { /* 保留现场，审计里如实记 removed:false */ }
+      if (signal?.aborted) break;
       await logUpdateEvent(opts.audit, 'update.verify-failed', {
         reason: verdict.reason, dir: pendingDir, removed,
       }, opts.logger);

@@ -65,6 +65,22 @@ function repoChecksumsCandidates(): string[] {
   return runtimeDocumentParseDir().map((dir) => join(dir, 'checksums.json'));
 }
 
+/**
+ * Unified resources root: explicit argument > SPARKII_RESOURCES_PATH > Electron process.resourcesPath.
+ * Pure Node tests have no process.resourcesPath and simply skip that candidate.
+ */
+export function resolveResourcesPath(
+  env: NodeJS.ProcessEnv = process.env,
+  explicit?: string,
+): string | undefined {
+  if (typeof explicit === 'string' && explicit.length > 0) return explicit;
+  if (typeof env.SPARKII_RESOURCES_PATH === 'string' && env.SPARKII_RESOURCES_PATH.length > 0) {
+    return env.SPARKII_RESOURCES_PATH;
+  }
+  const fromProcess = (process as { resourcesPath?: string }).resourcesPath;
+  return typeof fromProcess === 'string' && fromProcess.length > 0 ? fromProcess : undefined;
+}
+
 export function documentParseArchivePath(
   env: NodeJS.ProcessEnv = process.env,
   resourcesPath?: string,
@@ -73,8 +89,9 @@ export function documentParseArchivePath(
   if (override) {
     return existsSync(override) ? override : null;
   }
+  const resolvedResources = resolveResourcesPath(env, resourcesPath);
   const candidates = [
-    resourcesPath ? join(resourcesPath, 'runtime', 'document-parse', DOCUMENT_PARSE_ARCHIVE_NAME) : undefined,
+    resolvedResources ? join(resolvedResources, 'runtime', 'document-parse', DOCUMENT_PARSE_ARCHIVE_NAME) : undefined,
     ...repoArchiveCandidates(),
   ];
   for (const candidate of candidates) {
@@ -90,8 +107,9 @@ export function documentParseChecksumsPath(
   if (env.SPARKII_DOCUMENT_PARSE_CHECKSUMS) {
     return env.SPARKII_DOCUMENT_PARSE_CHECKSUMS;
   }
+  const resolvedResources = resolveResourcesPath(env, resourcesPath);
   const candidates = [
-    resourcesPath ? join(resourcesPath, 'runtime', 'document-parse', 'checksums.json') : undefined,
+    resolvedResources ? join(resolvedResources, 'runtime', 'document-parse', 'checksums.json') : undefined,
     ...repoChecksumsCandidates(),
   ];
   for (const candidate of candidates) {
@@ -101,9 +119,12 @@ export function documentParseChecksumsPath(
     ?? join(process.cwd(), 'apps/desktop/runtime/document-parse', 'checksums.json');
 }
 
+const inflightEnsure = new Map<string, Promise<void>>();
+
 /**
  * Extract the 7z SFX when present. If the archive is missing, skip — do not throw.
  * `document.read` still fails with NOT_READY when nothing was extracted.
+ * Concurrent calls for the same destination/archive/checksums share one extraction.
  */
 export async function ensureDocumentParse(
   env: NodeJS.ProcessEnv = process.env,
@@ -116,10 +137,22 @@ export async function ensureDocumentParse(
   if (!archivePath || !existsSync(archivePath)) {
     return;
   }
-  await verifyArchiveChecksum(archivePath, documentParseChecksumsPath(env, opts.resourcesPath));
   const dest = resolveDocumentParsePaths(env).root;
-  mkdirSync(dest, { recursive: true });
-  await extractArchive(archivePath, dest);
+  const checksumsPath = documentParseChecksumsPath(env, opts.resourcesPath);
+  const key = `${dest}\u0000${archivePath}\u0000${checksumsPath}`;
+  const existing = inflightEnsure.get(key);
+  if (existing) return existing;
+  const run = (async () => {
+    await verifyArchiveChecksum(archivePath, checksumsPath);
+    mkdirSync(dest, { recursive: true });
+    await extractArchive(archivePath, dest);
+  })();
+  inflightEnsure.set(key, run);
+  try {
+    await run;
+  } finally {
+    if (inflightEnsure.get(key) === run) inflightEnsure.delete(key);
+  }
 }
 
 export async function diskFreeBytes(targetPath?: string, env: NodeJS.ProcessEnv = process.env): Promise<number> {

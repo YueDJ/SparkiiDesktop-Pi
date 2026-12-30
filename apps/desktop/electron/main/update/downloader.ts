@@ -64,24 +64,62 @@ export class ProgressAccumulator {
   }
 }
 
-/** 流式 sha512(base64) + size 双校验。 */
+export interface VerifyArtifactBytesOptions {
+  signal?: AbortSignal;
+  /** Yield to the event loop after this many bytes (default 4 MiB). */
+  yieldEveryBytes?: number;
+}
+
+export type VerifyArtifactBytesResult =
+  | { ok: true }
+  | { ok: false; reason: string; aborted?: true };
+
+const VERIFY_YIELD_BYTES = 2 * 1024 * 1024;
+const abortedResult = (): { ok: false; reason: 'ABORTED'; aborted: true } => ({
+  ok: false, reason: 'ABORTED', aborted: true,
+});
+
+/** 流式 sha512(base64) + size 双校验；支持 AbortSignal（中止返回 ABORTED，不当作 ARTIFACT_INVALID）。 */
 export async function verifyArtifactBytes(
   filePath: string,
   expectedSha512: string,
   expectedBytes: number,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+  opts: VerifyArtifactBytesOptions = {},
+): Promise<VerifyArtifactBytesResult> {
+  const signal = opts.signal;
+  if (signal?.aborted) return abortedResult();
   let bytes = 0;
   const hash = createHash('sha512');
+  let aborted = false;
+  const stream = createReadStream(filePath);
+  const onAbort = (): void => {
+    aborted = true;
+    stream.destroy();
+  };
+  signal?.addEventListener?.('abort', onAbort, { once: true });
   try {
-    const stream = createReadStream(filePath);
+    const yieldEvery = opts.yieldEveryBytes ?? VERIFY_YIELD_BYTES;
+    let sinceYield = 0;
     for await (const chunk of stream) {
+      if (signal?.aborted) { aborted = true; break; }
       const buf = chunk as Buffer;
       bytes += buf.length;
       hash.update(buf);
+      sinceYield += buf.length;
+      if (yieldEvery > 0 && sinceYield >= yieldEvery) {
+        sinceYield = 0;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (signal?.aborted) { aborted = true; break; }
+      }
     }
   } catch {
+    if (aborted || signal?.aborted) return abortedResult();
     return { ok: false, reason: 'ARTIFACT_INVALID' };
+  } finally {
+    signal?.removeEventListener?.('abort', onAbort);
+    if (aborted) stream.destroy();
   }
+  if (aborted || signal?.aborted) return abortedResult();
   if (bytes !== expectedBytes) return { ok: false, reason: 'ARTIFACT_INVALID' };
   if (hash.digest('base64') !== expectedSha512) return { ok: false, reason: 'ARTIFACT_INVALID' };
   return { ok: true };

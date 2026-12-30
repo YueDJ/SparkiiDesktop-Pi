@@ -89,7 +89,7 @@ export interface RuntimeActionRouterOptions {
   platformName?: string;
   sandboxVersion?: string;
   hardDenyPolicyVersion?: string;
-  allowShellExecution?: boolean;
+  allowShellExecution?: boolean | (() => boolean);
   declaredToolsOf?(profileId: string): ReadonlySet<string>;
   proposalOfApproval?(proposalId: string): Proposal | undefined;
 }
@@ -389,7 +389,10 @@ export function createRuntimeActionRouter(options: RuntimeActionRouterOptions) {
         return taskRevoked({ decision: 'deny', ruleId: 'task-grant.revoked', reason: 'Task grant is no longer active' });
       }
 
-      if (action.capability === 'process.exec' && options.allowShellExecution !== true) {
+      const shellAllowed = typeof options.allowShellExecution === 'function'
+        ? options.allowShellExecution() === true
+        : options.allowShellExecution === true;
+      if (action.capability === 'process.exec' && !shellAllowed) {
         const outcome: PolicyOutcome = {
           decision: 'deny',
           ruleId: 'platform.shell-disabled',

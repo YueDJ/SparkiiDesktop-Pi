@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensureRuntime, verifyRuntime } from '../electron/main/runtime-provision.js';
+import {
+  ensurePortableGit,
+  ensureRuntime,
+  ensureSearchTools,
+  getCachedRuntimeVerification,
+  verifyRuntime,
+} from '../electron/main/runtime-provision.js';
 
 const childProcessMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 
@@ -93,7 +99,7 @@ describe('ensureRuntime', () => {
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
   });
 
-  it('extracts document-parse when that archive exists and the dest is missing', async () => {
+  it('does not extract document-parse by default even when the archive exists', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
     provision(root);
     const archive = join(root, 'sparkii-document-parse.7z.exe');
@@ -110,6 +116,29 @@ describe('ensureRuntime', () => {
         SPARKII_DOCUMENT_PARSE_ARCHIVE: archive,
         SPARKII_DOCUMENT_PARSE_CHECKSUMS: checksums,
       },
+    });
+
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it('extracts document-parse when includeDocumentParse is explicitly true', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    provision(root);
+    const archive = join(root, 'sparkii-document-parse.7z.exe');
+    writeFileSync(archive, 'sfx');
+    const checksums = join(root, 'checksums.json');
+    writeFileSync(checksums, JSON.stringify({
+      archive: createHash('sha256').update(readFileSync(archive)).digest('hex'),
+    }));
+    stubSpawnExit(0);
+
+    await ensureRuntime({
+      env: {
+        SPARKII_RUNTIME_ROOT: root,
+        SPARKII_DOCUMENT_PARSE_ARCHIVE: archive,
+        SPARKII_DOCUMENT_PARSE_CHECKSUMS: checksums,
+      },
+      includeDocumentParse: true,
     });
 
     expect(childProcessMock.spawn).toHaveBeenCalledTimes(1);
@@ -130,6 +159,138 @@ describe('ensureRuntime', () => {
       env: { SPARKII_RUNTIME_ROOT: root, SPARKII_DOCUMENT_PARSE_ARCHIVE: join(root, 'missing.7z.exe') },
       toolsDir: sourceToolsDir,
     })).rejects.toThrow('search tools missing');
+  });
+});
+
+describe('background provisioning split', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('copies search tools independently and is single-flight per root', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    const sourceToolsDir = join(root, 'source-tools');
+    mkdirSync(sourceToolsDir, { recursive: true });
+    writeFileSync(join(sourceToolsDir, 'fd.exe'), 'fd');
+    writeFileSync(join(sourceToolsDir, 'rg.exe'), 'rg');
+    const env = { SPARKII_RUNTIME_ROOT: root };
+    await Promise.all([
+      ensureSearchTools(env, sourceToolsDir),
+      ensureSearchTools(env, sourceToolsDir),
+    ]);
+    expect(existsSync(join(root, 'tools', 'fd.exe'))).toBe(true);
+    expect(existsSync(join(root, 'tools', 'rg.exe'))).toBe(true);
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it('ensurePortableGit is single-flight for concurrent callers and extracts only Portable Git', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    const archive = join(root, 'PortableGit.7z.exe');
+    writeFileSync(archive, 'sfx');
+    childProcessMock.spawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      setTimeout(() => child.emit('close', 0), 20);
+      return child;
+    });
+    const env = { SPARKII_RUNTIME_ROOT: root };
+    await Promise.all([
+      ensurePortableGit({ archivePath: archive, env }),
+      ensurePortableGit({ archivePath: archive, env }),
+    ]);
+    expect(childProcessMock.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the provisioning child on AbortSignal and allows a later retry', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    const archive = join(root, 'PortableGit.7z.exe');
+    writeFileSync(archive, 'sfx');
+    const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn> };
+    child.kill = vi.fn(() => true);
+    childProcessMock.spawn.mockReturnValue(child);
+    const controller = new AbortController();
+    const pending = ensurePortableGit({
+      archivePath: archive,
+      env: { SPARKII_RUNTIME_ROOT: root },
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(child.kill).toHaveBeenCalled();
+    childProcessMock.spawn.mockClear();
+    stubSpawnExit(0);
+    await ensurePortableGit({ archivePath: archive, env: { SPARKII_RUNTIME_ROOT: root } });
+    expect(childProcessMock.spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runtime verification cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('keeps the existing not-provisioned shape when runtime files are missing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    const snapshot = getCachedRuntimeVerification({ SPARKII_RUNTIME_ROOT: root });
+    expect(snapshot.ready).toBe(false);
+    expect(snapshot.error).toBe('runtime not provisioned');
+    expect(snapshot.root).toBe(root);
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it('returns a full RuntimeVerification-shaped pending snapshot without spawning', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    const tools = join(root, 'tools');
+    mkdirSync(tools, { recursive: true });
+    writeFileSync(join(tools, 'fd.exe'), 'fd');
+    provision(root);
+    const env = { SPARKII_RUNTIME_ROOT: root };
+    const snapshot = getCachedRuntimeVerification(env);
+    expect(snapshot).toEqual({
+      root,
+      bashPath: join(root, 'portable-git', 'bin', 'bash.exe'),
+      gitPath: join(root, 'portable-git', 'cmd', 'git.exe'),
+      fdPath: join(root, 'tools', 'fd.exe'),
+      rgPath: join(root, 'tools', 'rg.exe'),
+      ready: false,
+      bashVersion: null,
+      gitVersion: null,
+      fdReady: true,
+      rgReady: false,
+      fdVersion: null,
+      rgVersion: null,
+      error: 'runtime verify pending',
+    });
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it('updates cache only after a real successful verifyRuntime', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sparkii-rt-'));
+    provision(root);
+    childProcessMock.spawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.from('git version 2.47.1.windows.2'));
+        child.emit('close', 0);
+      });
+      return child;
+    });
+    const env = { SPARKII_RUNTIME_ROOT: root };
+    const verified = await verifyRuntime(env);
+    expect(verified.ready).toBe(true);
+    childProcessMock.spawn.mockClear();
+    const cached = getCachedRuntimeVerification(env);
+    expect(cached).toEqual(verified);
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('diagnostics runtime snapshot wiring', () => {
+  it('sparkii:diagnostics reads the cached snapshot instead of spawning verifyRuntime', () => {
+    const ipc = readFileSync(join(process.cwd(), 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    expect(ipc).toContain('runtime: getCachedRuntimeVerification(process.env)');
+    expect(ipc).not.toContain('runtime: await verifyRuntime(process.env)');
   });
 });
 

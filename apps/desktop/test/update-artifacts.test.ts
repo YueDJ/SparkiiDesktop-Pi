@@ -110,18 +110,30 @@ describe('auto-update build artifacts (G2)', () => {
     });
   });
 
-  it('extraResources 原样迁入 yml 的 8 项，并追加随包发布的 watchdog 独立载体', async () => {
+  it('extraResources 保留 yml 的 8 项，追加 P0-B 文档解析三项与 watchdog 独立载体', async () => {
     const { default: config } = await loadConfig();
-    // 前 8 项必须与已删除的 electron-builder.yml 逐字一致（迁移保真）。
-    expect(config.extraResources!.slice(0, YML_EXTRA_RESOURCES.length)).toEqual(YML_EXTRA_RESOURCES);
-    // 第 9 项是 B 关新增：§7.7 的 detached watchdog 必须在安装包内可达。
+    const p0bDocumentParseResources: ExtraResource[] = [
+      { from: 'runtime/document-parse/modules.json', to: 'runtime/document-parse/modules.json' },
+      { from: 'runtime/document-parse/README.md', to: 'runtime/document-parse/README.md' },
+      { from: 'runtime/document-parse/licenses', to: 'runtime/document-parse/licenses' },
+    ];
+    const expected = [
+      ...YML_EXTRA_RESOURCES.slice(0, 5),
+      ...p0bDocumentParseResources,
+      ...YML_EXTRA_RESOURCES.slice(5),
+      { from: 'build/watchdog/sparkii-update-watchdog.exe', to: 'scripts/sparkii-update-watchdog.exe' },
+    ];
+    expect(config.extraResources).toEqual(expected);
     // B1：载体是独立镜像名的 SEA 可执行文件（镜像名 ≠ Sparkii.exe，运行时再部署到 $INSTDIR 之外）。
-    expect(config.extraResources).toHaveLength(YML_EXTRA_RESOURCES.length + 1);
-    const watchdog = config.extraResources![YML_EXTRA_RESOURCES.length];
+    const watchdog = config.extraResources!.at(-1);
     expect(watchdog).toEqual({
       from: 'build/watchdog/sparkii-update-watchdog.exe',
       to: 'scripts/sparkii-update-watchdog.exe',
     });
+    // V4-B1：三项源文件真实存在，避免“断言要求但未打包”。
+    expect(existsSync(join(desktopRoot, 'runtime/document-parse/modules.json'))).toBe(true);
+    expect(existsSync(join(desktopRoot, 'runtime/document-parse/README.md'))).toBe(true);
+    expect(existsSync(join(desktopRoot, 'runtime/document-parse/licenses'))).toBe(true);
     const blob = JSON.stringify(config.extraResources);
     for (const key of [
       'agents',

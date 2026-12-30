@@ -65,9 +65,15 @@ describe('legacy direct-spawn shell path is retired', () => {
 
   it('keeps the AppContainer prototype out of the platform readiness decision', () => {
     const runtime = source('apps/desktop/electron/main/runtime.ts');
-    expect(runtime).toMatch(/process\.exec'?\s*&&\s*hostShellReport\.status === 'available'/);
-    expect(source('apps/desktop/electron/main/ipc.ts'))
-      .not.toContain('sandboxCapabilityDecision');
+    // Runtime readiness for process.exec must be the live adapter predicate, not a probe-time snapshot.
+    expect(runtime).toMatch(/process\.exec'?\s*&&\s*hostShell\.canRun\(\)/);
+    expect(runtime).toMatch(/get hostShellReport\(\): HostShellProbeReport/);
+    expect(runtime).not.toMatch(/researchSandbox.*status|sandboxCapabilityDecision/);
+    const ipc = source('apps/desktop/electron/main/ipc.ts');
+    expect(ipc).toContain('allowShellExecution: () =>');
+    expect(ipc).toMatch(/hostShell\.canRun\(\)\s*===\s*true/);
+    expect(ipc).not.toContain('sandboxCapabilityDecision');
+    expect(ipc).not.toMatch(/allowShellExecution:\s*rt\.security\.hostShellReport\.status === 'available'/);
   });
 });
 

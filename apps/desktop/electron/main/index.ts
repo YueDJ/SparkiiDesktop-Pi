@@ -14,7 +14,13 @@ import { attachRecovery } from './recovery.js';
 import { sweepAttachmentTemp } from './open-attachment.js';
 import { defaultDataDir } from './paths.js';
 import { loadSettings, updateSettings } from './settings.js';
-import { ensureRuntime, runtimeArchivePath, runtimeToolsPath, verifyRuntime } from './runtime-provision.js';
+import {
+  ensurePortableGit,
+  ensureSearchTools,
+  runtimeArchivePath,
+  runtimeToolsPath,
+  verifyRuntime,
+} from './runtime-provision.js';
 import { initUpdateService, type UpdateDeps, type UpdateService } from './update/service.js';
 import { snapshotDataDir } from './update/installer.js';
 import { pruneExpiredWorkspaceBackups } from './security/workspace-backup.js';
@@ -33,6 +39,7 @@ let win: BrowserWindow | null = null;
 const isUpdating: { value: boolean } = { value: false };
 let updateService: UpdateService | null = null;
 let updateScheduling: SchedulingHandle | null = null;
+let appQuitting = false;
 
 /** 与渲染进程 shell/theme.ts 共用的唯一存储键；主进程不再维护第二份主题状态。 */
 const THEME_STORAGE_KEY = 'sparkii-theme';
@@ -241,208 +248,343 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
     logger: log,
   }));
 
-  // 状态①：本地扫描 pending/（零网络、不受闸门约束），让「可安装」立刻可见。
-  await updateService.startupScan();
-
-  updateScheduling = startUpdateScheduling({
-    service: updateService,
-    settings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
-    isPlatformLoggedIn: () => rt.platform.platformSessionExists(),
-    logger: log,
-    now: () => Date.now(),
-    hasActiveWork: deps.hasActiveWork,
-    net,
-    powerMonitor,
-    // 抖动种子只用本地目录 + 版本，永不出网（§6.6）。
-    jitterSeed: `${dataDir}|${app.getVersion()}`,
+  // Fast init only: start the local pending scan in the background (no 345MB hash before
+  // first paint). hasUpdateService() is already true, so early update IPC waits on whenReady().
+  const scanService = updateService;
+  void scanService.startupScan().catch((err) => {
+    log.warn(`update startup scan failed: ${err instanceof Error ? err.message : String(err)}`);
   });
+
+  void scanService.whenReady().then(() => {
+    if (!updateService || appQuitting) return;
+    updateScheduling = startUpdateScheduling({
+      service: updateService,
+      settings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
+      isPlatformLoggedIn: () => rt.platform.platformSessionExists(),
+      logger: log,
+      now: () => Date.now(),
+      hasActiveWork: deps.hasActiveWork,
+      net,
+      powerMonitor,
+      // 抖动种子只用本地目录 + 版本，永不出网（§6.6）。
+      jitterSeed: `${dataDir}|${app.getVersion()}`,
+    });
+  }).catch((err) => {
+    log.warn(`update scheduling setup failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
+}
+
+const SPLASH_FALLBACK_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sparkii</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #f6f7f9; color: #1f2328; font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { html, body { background: #16181d; color: #e6e8eb; } }
+  body { display: flex; align-items: center; justify-content: center; }
+  main { text-align: center; padding: 32px; max-width: 520px; }
+  h1 { font-size: 28px; margin: 0 0 16px; letter-spacing: 0.02em; }
+  #boot-status { font-size: 15px; margin: 0 0 8px; }
+  .hint { font-size: 13px; opacity: 0.7; margin: 0; }
+  .retry { font-size: 13px; margin-top: 12px; }
+  .spinner { width: 24px; height: 24px; border: 3px solid rgba(127,127,127,.25); border-top-color: #4b7bec; border-radius: 50%; margin: 0 auto 18px; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <div class="spinner" aria-hidden="true"></div>
+  <h1>Sparkii</h1>
+  <p id="boot-status" data-state="preparing">正在准备运行环境…</p>
+  <p class="hint">首次启动可能需要一些时间，请稍候。</p>
+  <p class="retry" hidden>如长时间无响应，请重新启动应用重试。</p>
+</main>
+</body>
+</html>`;
+
+async function loadBootSplash(target: BrowserWindow, devServerUrl: string | undefined): Promise<void> {
+  const bootPath = join(__dirname, '../../dist/boot.html');
+  if (!devServerUrl && existsSync(bootPath)) {
+    try {
+      await target.loadFile(bootPath);
+      if (!target.isDestroyed()) target.show();
+      return;
+    } catch {
+      /* fall through to inline splash */
+    }
+  }
+  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(SPLASH_FALLBACK_HTML)}`;
+  try {
+    await target.loadURL(dataUrl);
+  } catch {
+    /* window may be destroyed while loading */
+  }
+  if (!target.isDestroyed()) target.show();
+}
+
+async function showBootError(target: BrowserWindow | null, message: string): Promise<void> {
+  if (!target || target.isDestroyed()) return;
+  try {
+    const payload = JSON.stringify(`启动失败：${message}`);
+    await target.webContents.executeJavaScript(
+      `(() => {
+        const el = document.getElementById('boot-status');
+        if (el) { el.textContent = ${payload}; el.dataset.state = 'error'; }
+        const retry = document.querySelector('.retry');
+        if (retry) retry.hidden = false;
+        const spinner = document.querySelector('.spinner');
+        if (spinner) spinner.style.display = 'none';
+      })()`,
+      true,
+    );
+  } catch {
+    /* splash may already be replaced/destroyed */
+  }
 }
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   const dataDir = process.env.SPARKII_DATA_DIR ?? defaultDataDir();
   mkdirSync(dataDir, { recursive: true });
-  const logger = new Logger(join(dataDir, 'logs'), !app.isPackaged);
-  logger.onWriteError = (op, error) => {
-    try {
-      const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
-      const message = op === 'scrub' ? (code || 'privacy_scrub_failed') : (error instanceof Error ? error.message : String(error));
-      process.stderr.write(`[sparkii-logger:${op}] ${message}\n`);
-    } catch { /* stderr must not break startup */ }
-  };
-  const settings = await loadSettings(dataDir);
-  logger.level = settings.logLevel ?? 'info';
-  await ensureRuntime({
-    archivePath: runtimeArchivePath(process.env, process.resourcesPath),
-    toolsDir: runtimeToolsPath(process.env, process.resourcesPath),
-    resourcesPath: process.resourcesPath,
-    env: process.env,
-  }).catch((e) => {
-    void logger.log({ level: 'error', msg: 'runtime ensure failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-  const runtimeCheck = await verifyRuntime(process.env).catch(() => null);
-  void logger.log({ level: 'debug', msg: 'runtime verify', ctx: (runtimeCheck ?? { error: 'verify failed' }) as unknown as Record<string, unknown> });
-  const single = process.env.SPARKII_PROFILE_DIR;
-  const profileRoot = single
-    ? dirname(single)
-    : (app.isPackaged ? join(process.resourcesPath, 'agents') : join(__dirname, '../../agents'));
-  const profileDirs = single
-    ? [{ id: basename(single), dir: single }]
-    : readdirSync(profileRoot, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && existsSync(join(profileRoot, e.name, 'manifest.yaml')))
-        .map((e) => ({ id: e.name, dir: join(profileRoot, e.name) }));
-  rt = await assemble({
-    profiles: profileDirs,
-    dataDir,
-    allowUnsigned: process.env.NODE_ENV !== 'production',
-    logger,
-    version: app.getVersion(),
-  });
-  scheduleAuditMaintenance(rt, logger);
-  scheduleWorkspaceBackupPrune(rt, logger);
-  // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
-  // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见。
-  const knowledgeScrub = new KnowledgeScrubber({
-    dirs: [join(dataDir, 'pi-agent', 'sessions')],
-    log: (level, msg, ctx) => { void logger.log({ level, msg, ctx }); },
-    registerError: (rec) => {
-      recordError(rt.errors, { message: rec.message, source: rec.source });
-    },
-  });
-  rt.knowledgeScrub = knowledgeScrub;
-  void knowledgeScrub.sweep().catch((e) => {
-    void logger.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-  await rt.platform.init().catch((e) => {
-    void logger.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-  await rt.platformLlm?.syncInitialState().catch(() => undefined);
-  await rt.contractConfig?.init().catch((e) => {
-    void logger.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-  // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
-  app.on('before-quit', () => {
-    void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);
-  });
-  app.on('before-quit', () => {
-    rt.security?.approvalMemory.clear();
-  });
-  attachRecovery(rt, logger);
-  win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 960,
-    minHeight: 640,
-    frame: false,
-    title: 'Sparkii',
-    autoHideMenuBar: true,
-    show: false,
-    backgroundColor: sparkiiLight.color.bg,
-    icon: resolveWindowIcon(),
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
-  });
-  registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
-  if (rt.radarSyncCoordinator) {
-    const sync = rt.radarSyncCoordinator;
-    const updateVisibility = () => {
-      sync.setVisible(Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()));
-    };
-    win.on('show', updateVisibility);
-    win.on('hide', updateVisibility);
-    win.on('minimize', updateVisibility);
-    win.on('restore', updateVisibility);
-    win.on('focus', () => {
-      updateVisibility();
-      void sync.notifyForeground({ visible: sync.isVisible() }).catch(() => undefined);
-    });
-    // Network offline→online edge recovery (Electron net has no online event; poll edge like update-bootstrap).
-    const networkRecovery = startRadarNetworkRecovery({ net, coordinator: sync });
-    win.on('closed', () => { networkRecovery.stop(); sync.dispose(); });
-    updateVisibility();
-    sync.startPeriodicTimer();
-  }
-  rt.platform.start();
-  /**
-   * 白屏诊断：渲染进程 / GPU 崩溃、preload 失败、主文档加载失败都必须落到主进程日志。
-   * 窗口只剩主题底色时，React 抛错由 renderer 的 `[sparkii:diag]` 行定位；
-   * 渲染进程直接没了则只有这里能留下 reason 与 exitCode，两者不能混为一谈。
-   */
-  const surface = win.webContents;
-  surface.on('render-process-gone', (_event, details) => {
-    void logger.log({ level: 'error', msg: 'renderer process gone', ctx: { reason: details.reason, exitCode: details.exitCode } });
-  });
-  surface.on('preload-error', (_event, preloadPath, error) => {
-    void logger.log({ level: 'error', msg: 'renderer preload failed', ctx: { preloadPath, error: error.message } });
-  });
-  surface.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    void logger.log({ level: 'error', msg: 'renderer page load failed', ctx: { errorCode, errorDescription, validatedURL, isMainFrame } });
-  });
-  surface.on('unresponsive', () => {
-    void logger.log({ level: 'warn', msg: 'renderer unresponsive', ctx: {} });
-  });
-  surface.on('responsive', () => {
-    void logger.log({ level: 'info', msg: 'renderer responsive again', ctx: {} });
-  });
-  // GPU / utility 子进程重启也要留痕：canvas/pdf 预览把 GPU 打挂时，窗口同样会空白。
-  app.on('child-process-gone', (_event, details) => {
-    if (details.type === 'Utility' && details.reason === 'clean-exit') return;
-    void logger.log({
-      level: details.reason === 'clean-exit' ? 'info' : 'error',
-      msg: 'child process gone',
-      ctx: { processType: details.type, reason: details.reason, exitCode: details.exitCode, serviceName: details.serviceName },
-    });
-  });
-  // isUpdating 时该钩子直接放行（不 preventDefault、不二次 quit），避免与更新关机协议抢退出（§7.7 步骤 1）。
-  installDocumentParseQuitHook(app, undefined, () => isUpdating.value);
-  app.on('before-quit', () => {
-    // 任何退出路径都先停掉调度与下载：绝不在关机途中再发一次网络检查。
-    updateScheduling?.stop();
-    updateScheduling = null;
-    void updateService?.shutdown().catch(() => {});
-  });
-  await setupUpdateService(dataDir, logger).catch((e) => {
-    // 装配失败只影响更新能力本身：IPC 侧退化为「更新未就绪」，主流程照常启动。
-    void logger.log({ level: 'error', msg: 'update service setup failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
-  });
-
-  // 导航守卫：Sparkii 是本地页面应用，任何外链（聊天里点链接等）都必须交给系统浏览器打开，
-  // 绝不允许主窗口离开应用页面——否则窗口会去加载外网并可能白屏/丢失整个 UI。
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  const appIndexUrl = devServerUrl ?? pathToFileURL(join(__dirname, '../../dist/index.html')).toString();
-  const isAppUrl = (url: string) => {
-    try {
-      if (devServerUrl) {
-        const parsed = new URL(url);
-        const dev = new URL(devServerUrl);
-        if (parsed.origin !== dev.origin) return false;
-        const basePath = dev.pathname.replace(/\/+$/, '');
-        return basePath === '' || parsed.pathname === basePath || parsed.pathname.startsWith(`${basePath}/`);
-      }
-      return url === appIndexUrl || url.startsWith(`${appIndexUrl}#`) || url.startsWith(`${appIndexUrl}?`);
-    } catch {
-      return false;
-    }
-  };
-  const openExternalIfWeb = (url: string) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
-  };
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalIfWeb(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (event, url) => {
-    if (isAppUrl(url)) return;
-    event.preventDefault();
-    openExternalIfWeb(url);
-  });
-
+  let logger: Logger | null = null;
   try {
-    if (devServerUrl) await win.loadURL(devServerUrl);
-    else await win.loadFile(join(__dirname, '../../dist/index.html'));
-    await applyWindowBackground(win);
-  } finally {
-    if (!win.isDestroyed()) win.show();
-    markFirstPaint();
-    schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
+    logger = new Logger(join(dataDir, 'logs'), !app.isPackaged);
+    logger.onWriteError = (op, error) => {
+      try {
+        const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+        const message = op === 'scrub' ? (code || 'privacy_scrub_failed') : (error instanceof Error ? error.message : String(error));
+        process.stderr.write(`[sparkii-logger:${op}] ${message}\n`);
+      } catch { /* stderr must not break startup */ }
+    };
+    const settings = await loadSettings(dataDir);
+    logger.level = settings.logLevel ?? 'info';
+
+    // Show the splash window before any runtime provisioning or heavy assembly.
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+    win = new BrowserWindow({
+      width: 1280,
+      height: 820,
+      minWidth: 960,
+      minHeight: 640,
+      frame: false,
+      title: 'Sparkii',
+      autoHideMenuBar: true,
+      show: false,
+      backgroundColor: sparkiiLight.color.bg,
+      icon: resolveWindowIcon(),
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
+    });
+    await loadBootSplash(win, devServerUrl);
+
+    // Abort in-flight provisioning child processes on quit (keep partial dirs for retry).
+    const provisionAbort = new AbortController();
+    app.on('before-quit', () => { provisionAbort.abort(); });
+
+    // Background provisioning: copy fd/rg first, extract Portable Git independently, then verify.
+    const toolsDir = runtimeToolsPath(process.env, process.resourcesPath);
+    const archivePath = runtimeArchivePath(process.env, process.resourcesPath);
+    const activeLogger = logger;
+    void (async () => {
+      void activeLogger.log({ level: 'info', msg: 'runtime provision start' });
+      const searchToolsTask = ensureSearchTools(process.env, toolsDir, { signal: provisionAbort.signal })
+        .then(() => {
+          void activeLogger.log({ level: 'info', msg: 'runtime search tools ready' });
+        })
+        .catch((e) => {
+          if (!provisionAbort.signal.aborted) {
+            void activeLogger.log({
+              level: 'error', msg: 'runtime ensure failed',
+              ctx: { step: 'search-tools', error: e instanceof Error ? e.message : String(e) },
+            });
+          }
+        });
+      const portableGitTask = ensurePortableGit({
+        archivePath,
+        toolsDir,
+        resourcesPath: process.resourcesPath,
+        env: process.env,
+        signal: provisionAbort.signal,
+      }).catch((e) => {
+        if (!provisionAbort.signal.aborted) {
+          void activeLogger.log({
+            level: 'error', msg: 'runtime ensure failed',
+            ctx: { step: 'portable-git', error: e instanceof Error ? e.message : String(e) },
+          });
+        }
+      });
+      await Promise.allSettled([searchToolsTask, portableGitTask]);
+      if (!provisionAbort.signal.aborted) {
+        const runtimeCheck = await verifyRuntime(process.env).catch(() => null);
+        void activeLogger.log({
+          level: 'debug', msg: 'runtime verify',
+          ctx: (runtimeCheck ?? { error: 'verify failed' }) as unknown as Record<string, unknown>,
+        });
+      }
+      if (!provisionAbort.signal.aborted) {
+        void activeLogger.log({ level: 'info', msg: 'runtime provision complete' });
+      }
+    })();
+
+    const single = process.env.SPARKII_PROFILE_DIR;
+    const profileRoot = single
+      ? dirname(single)
+      : (app.isPackaged ? join(process.resourcesPath, 'agents') : join(__dirname, '../../agents'));
+    const profileDirs = single
+      ? [{ id: basename(single), dir: single }]
+      : readdirSync(profileRoot, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && existsSync(join(profileRoot, e.name, 'manifest.yaml')))
+          .map((e) => ({ id: e.name, dir: join(profileRoot, e.name) }));
+    rt = await assemble({
+      profiles: profileDirs,
+      dataDir,
+      allowUnsigned: process.env.NODE_ENV !== 'production',
+      logger,
+      version: app.getVersion(),
+    });
+    scheduleAuditMaintenance(rt, logger);
+    scheduleWorkspaceBackupPrune(rt, logger);
+    // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见；延后到应用页切换后启动。
+    const knowledgeScrub = new KnowledgeScrubber({
+      dirs: [join(dataDir, 'pi-agent', 'sessions')],
+      log: (level, msg, ctx) => { void logger!.log({ level, msg, ctx }); },
+      registerError: (rec) => {
+        recordError(rt.errors, { message: rec.message, source: rec.source });
+      },
+    });
+    rt.knowledgeScrub = knowledgeScrub;
+    await rt.platform.init().catch((e) => {
+      void logger!.log({ level: 'error', msg: 'platform init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+    });
+    await rt.platformLlm?.syncInitialState().catch(() => undefined);
+    await rt.contractConfig?.init().catch((e) => {
+      void logger!.log({ level: 'error', msg: 'contract config init failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+    });
+    // Plaintext "open in place" copies live in temp for at most the session; sweep on quit.
+    app.on('before-quit', () => {
+      void sweepAttachmentTemp(join(app.getPath('temp'), 'sparkii-attachments'), 0).catch(() => undefined);
+    });
+    app.on('before-quit', () => {
+      rt.security?.approvalMemory.clear();
+    });
+    attachRecovery(rt, logger);
+
+    registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
+    if (rt.radarSyncCoordinator) {
+      const sync = rt.radarSyncCoordinator;
+      const updateVisibility = () => {
+        sync.setVisible(Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()));
+      };
+      win.on('show', updateVisibility);
+      win.on('hide', updateVisibility);
+      win.on('minimize', updateVisibility);
+      win.on('restore', updateVisibility);
+      win.on('focus', () => {
+        updateVisibility();
+        void sync.notifyForeground({ visible: sync.isVisible() }).catch(() => undefined);
+      });
+      // Network offline→online edge recovery (Electron net has no online event; poll edge like update-bootstrap).
+      const networkRecovery = startRadarNetworkRecovery({ net, coordinator: sync });
+      win.on('closed', () => { networkRecovery.stop(); sync.dispose(); });
+      updateVisibility();
+      sync.startPeriodicTimer();
+    }
+    rt.platform.start();
+    /**
+     * 白屏诊断：渲染进程 / GPU 崩溃、preload 失败、主文档加载失败都必须落到主进程日志。
+     * 窗口只剩主题底色时，React 抛错由 renderer 的 `[sparkii:diag]` 行定位；
+     * 渲染进程直接没了则只有这里能留下 reason 与 exitCode，两者不能混为一谈。
+     */
+    const surface = win.webContents;
+    surface.on('render-process-gone', (_event, details) => {
+      void logger!.log({ level: 'error', msg: 'renderer process gone', ctx: { reason: details.reason, exitCode: details.exitCode } });
+    });
+    surface.on('preload-error', (_event, preloadPath, error) => {
+      void logger!.log({ level: 'error', msg: 'renderer preload failed', ctx: { preloadPath, error: error.message } });
+    });
+    surface.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      void logger!.log({ level: 'error', msg: 'renderer page load failed', ctx: { errorCode, errorDescription, validatedURL, isMainFrame } });
+    });
+    surface.on('unresponsive', () => {
+      void logger!.log({ level: 'warn', msg: 'renderer unresponsive', ctx: {} });
+    });
+    surface.on('responsive', () => {
+      void logger!.log({ level: 'info', msg: 'renderer responsive again', ctx: {} });
+    });
+    // GPU / utility 子进程重启也要留痕：canvas/pdf 预览把 GPU 打挂时，窗口同样会空白。
+    app.on('child-process-gone', (_event, details) => {
+      if (details.type === 'Utility' && details.reason === 'clean-exit') return;
+      void logger!.log({
+        level: details.reason === 'clean-exit' ? 'info' : 'error',
+        msg: 'child process gone',
+        ctx: { processType: details.type, reason: details.reason, exitCode: details.exitCode, serviceName: details.serviceName },
+      });
+    });
+    // isUpdating 时该钩子直接放行（不 preventDefault、不二次 quit），避免与更新关机协议抢退出（§7.7 步骤 1）。
+    installDocumentParseQuitHook(app, undefined, () => isUpdating.value);
+    app.on('before-quit', () => {
+      appQuitting = true;
+      // 任何退出路径都先停掉调度与下载：绝不在关机途中再发一次网络检查。
+      updateScheduling?.stop();
+      updateScheduling = null;
+      void updateService?.shutdown().catch(() => {});
+    });
+    await setupUpdateService(dataDir, logger).catch((e) => {
+      // 装配失败只影响更新能力本身：IPC 侧退化为「更新未就绪」，主流程照常启动。
+      void logger!.log({ level: 'error', msg: 'update service setup failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+    });
+
+    // 导航守卫：Sparkii 是本地页面应用，任何外链（聊天里点链接等）都必须交给系统浏览器打开，
+    // 绝不允许主窗口离开应用页面——否则窗口会去加载外网并可能白屏/丢失整个 UI。
+    const appIndexUrl = devServerUrl ?? pathToFileURL(join(__dirname, '../../dist/index.html')).toString();
+    const isAppUrl = (url: string) => {
+      try {
+        if (devServerUrl) {
+          const parsed = new URL(url);
+          const dev = new URL(devServerUrl);
+          if (parsed.origin !== dev.origin) return false;
+          const basePath = dev.pathname.replace(/\/+$/, '');
+          return basePath === '' || parsed.pathname === basePath || parsed.pathname.startsWith(`${basePath}/`);
+        }
+        return url === appIndexUrl || url.startsWith(`${appIndexUrl}#`) || url.startsWith(`${appIndexUrl}?`);
+      } catch {
+        return false;
+      }
+    };
+    const openExternalIfWeb = (url: string) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    };
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      openExternalIfWeb(url);
+      return { action: 'deny' };
+    });
+    win.webContents.on('will-navigate', (event, url) => {
+      if (isAppUrl(url)) return;
+      event.preventDefault();
+      openExternalIfWeb(url);
+    });
+
+    try {
+      if (devServerUrl) await win.loadURL(devServerUrl);
+      else await win.loadFile(join(__dirname, '../../dist/index.html'));
+      await applyWindowBackground(win);
+    } finally {
+      if (!win.isDestroyed()) win.show();
+      markFirstPaint();
+      schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
+    }
+    const scrubTimer = setTimeout(() => {
+      void knowledgeScrub.sweep().catch((e) => {
+        void logger!.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
+      });
+    }, 0);
+    scrubTimer.unref?.();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    try {
+      await logger?.log({ level: 'error', msg: 'startup failed', ctx: { error: message } });
+    } catch { /* logging must not mask startup failure */ }
+    await showBootError(win, message);
   }
 });

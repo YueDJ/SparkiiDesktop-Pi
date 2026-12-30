@@ -1,0 +1,277 @@
+// @vitest-environment node
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { resetAuditThrottle } from '../electron/main/update/audit.js';
+import { pendingVersionDir, stateFilePath } from '../electron/main/update/dirs.js';
+import { verifyArtifactBytes } from '../electron/main/update/downloader.js';
+import { scanPending, verifyCompanion, type ScanOptions } from '../electron/main/update/local-artifacts.js';
+import { initUpdateService, type UpdateDeps } from '../electron/main/update/service.js';
+import type { ChannelJson, ReleaseJson } from '../electron/main/update/types.js';
+import { signatureInput } from '../electron/main/update/verifier.js';
+
+const KID = 'test-key-1';
+const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const KEYS = {
+  [KID]: { pem: publicKey as string, notBefore: '2000-01-01T00:00:00.000Z', notAfter: '2099-12-31T23:59:59.000Z' },
+};
+function signEnvelope(bytes: Buffer, kid = KID): string {
+  return JSON.stringify({ kid, signature: sign(null, Buffer.from(signatureInput(bytes, kid)), privateKey).toString('base64') });
+}
+const VERSION = '0.3.0';
+const NAME = `Sparkii-${VERSION}-win-x64.exe`;
+const NOW = Date.parse('2026-11-06T05:00:00.000Z');
+
+function buildCompanion(artifact: Buffer) {
+  const sha512 = createHash('sha512').update(artifact).digest('base64');
+  const release: ReleaseJson = {
+    schemaVersion: 2, product: 'Sparkii', channel: 'stable', platform: 'win-x64',
+    sequence: 7, nonce: 'nonce-A',
+    publishedAt: new Date(NOW - 3600_000).toISOString(),
+    expiresAt: new Date(NOW + 72 * 3600_000).toISOString(),
+    version: VERSION, minSupportedVersion: '0.1.0',
+    rollback: false, allowDowngrade: false, mandatory: false, mandatoryAfter: null,
+    rollout: { percentage: 100, salt: 's' },
+    releaseNotes: { summary: 's', highlights: ['h'] },
+    artifact: { name: NAME, bytes: artifact.length, sha512, url: `releases/${VERSION}/${NAME}` },
+    requires: { minOSBuild: '10.0.0', minFreeDiskBytes: 0 },
+  };
+  const releaseBytes = Buffer.from(JSON.stringify(release), 'utf8');
+  const channel: ChannelJson = {
+    schemaVersion: 1, product: 'Sparkii', channel: 'stable', platform: 'win-x64',
+    sequence: release.sequence, targetVersion: release.version,
+    manifestPath: `releases/${release.version}/release.json`,
+    manifestSha256: createHash('sha256').update(releaseBytes).digest('hex'),
+    signaturePath: `releases/${release.version}/release.json.sig`,
+    publishedAt: release.publishedAt,
+  };
+  const channelBytes = Buffer.from(JSON.stringify(channel), 'utf8');
+  return {
+    release,
+    files: {
+      'release.json': releaseBytes,
+      'release.json.sig': Buffer.from(signEnvelope(releaseBytes)),
+      'channel.json': channelBytes,
+      'channel.json.sig': Buffer.from(signEnvelope(channelBytes)),
+      [NAME]: artifact,
+    } as Record<string, Buffer>,
+  };
+}
+
+function writePending(dataDir: string, files: Record<string, Buffer>): string {
+  const vdir = pendingVersionDir(dataDir, VERSION);
+  mkdirSync(vdir, { recursive: true });
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(vdir, name), body);
+  return vdir;
+}
+
+function scanOpts(signal?: AbortSignal): ScanOptions & { audit: { append: ReturnType<typeof vi.fn> } } {
+  return {
+    currentVersion: '0.1.0',
+    keys: KEYS,
+    lastSeenSequence: null,
+    nonceFor: () => null,
+    now: () => NOW,
+    audit: { append: vi.fn(async () => ({})) },
+    ...(signal ? { signal } : {}),
+  };
+}
+
+function serviceDeps(dataDir: string, audit: { append: ReturnType<typeof vi.fn> }): UpdateDeps {
+  return {
+    dataDir,
+    currentVersion: '0.1.0',
+    isPackaged: true,
+    resourcesPath: join(dataDir, 'resources'),
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    audit: audit as unknown as UpdateDeps['audit'],
+    sendEvent: vi.fn(),
+    loadSettings: async () => ({ update: { baseUrl: '', autoCheck: false } }) as never,
+    saveSettings: async () => {},
+    keyringSecret: async () => Buffer.alloc(32, 7),
+    now: () => NOW,
+    keys: KEYS,
+    updater: null as never,
+    freeDiskBytes: 10 ** 12,
+  };
+}
+
+let dirs: string[] = [];
+beforeEach(() => resetAuditThrottle());
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  dirs = [];
+});
+
+describe('P0-4 background scan / abort / B5', () => {
+  it('re-hashes same-size tampered bytes even when mtime is restored, deletes package, writes audit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-bg-scan-'));
+    dirs.push(dir);
+    const artifact = Buffer.from('ARTIFACT-BYTES-0123456789-ABCDEF-XYZ');
+    const companion = buildCompanion(artifact);
+    const vdir = writePending(dir, companion.files);
+    const artifactPath = join(vdir, NAME);
+    const original = statSync(artifactPath);
+    const tampered = Buffer.from(artifact);
+    tampered[0] = tampered[0]! ^ 0xff;
+    expect(tampered.length).toBe(artifact.length);
+    writeFileSync(artifactPath, tampered);
+    utimesSync(artifactPath, original.atime, original.mtime);
+    const opts = scanOpts();
+    const locals = await scanPending(dir, opts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(false);
+    expect(opts.audit.append).toHaveBeenCalled();
+    const calls = opts.audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    const failed = calls.filter((c) => c[0].action === 'update.verify-failed');
+    expect(failed.length).toBeGreaterThan(0);
+    expect(String(failed.at(-1)![0].payloadSummary)).toContain('ARTIFACT_INVALID');
+  });
+
+  it('verifyArtifactBytes returns ABORTED (never ARTIFACT_INVALID) when aborted mid-stream', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-bg-abort-'));
+    dirs.push(dir);
+    const artifact = Buffer.alloc(16 * 1024 * 1024, 0x61);
+    const path = join(dir, 'large.bin');
+    writeFileSync(path, artifact);
+    const sha512 = createHash('sha512').update(artifact).digest('base64');
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 0);
+    const result = await verifyArtifactBytes(path, sha512, artifact.length, { signal: controller.signal });
+    expect(result).toEqual({ ok: false, reason: 'ABORTED', aborted: true });
+    const preAborted = new AbortController();
+    preAborted.abort();
+    expect(await verifyArtifactBytes(path, sha512, artifact.length, { signal: preAborted.signal }))
+      .toEqual({ ok: false, reason: 'ABORTED', aborted: true });
+  });
+
+  it('verifyCompanion short-circuits on abort at read/JSON/stream phases without audit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-bg-companion-'));
+    dirs.push(dir);
+
+    // Read phase: abort in microtask while four readFile promises are pending.
+    const small = buildCompanion(Buffer.from('small-artifact-bytes'));
+    const vdir1 = writePending(dir, small.files);
+    const c1 = new AbortController();
+    queueMicrotask(() => c1.abort());
+    const opts1 = scanOpts(c1.signal);
+    const r1 = await verifyCompanion(vdir1, opts1);
+    expect(r1).toMatchObject({ ok: false, reason: 'ABORTED', aborted: true });
+    expect(opts1.audit.append).not.toHaveBeenCalled();
+    expect(existsSync(vdir1)).toBe(true);
+
+    // JSON parse phase: abort during JSON.parse; no audit, no delete.
+    const vdir2 = writePending(dir, small.files);
+    const c2 = new AbortController();
+    const originalParse = JSON.parse;
+    const parseSpy = vi.spyOn(JSON, 'parse').mockImplementation((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      c2.abort();
+      return originalParse(text, reviver);
+    });
+    const opts2 = scanOpts(c2.signal);
+    const r2 = await verifyCompanion(vdir2, opts2);
+    parseSpy.mockRestore();
+    expect(r2).toMatchObject({ ok: false, reason: 'ABORTED', aborted: true });
+    expect(opts2.audit.append).not.toHaveBeenCalled();
+    expect(existsSync(vdir2)).toBe(true);
+
+    // Stream/sha512 phase: abort while hashing the artifact; no audit, no delete.
+    const big = buildCompanion(Buffer.alloc(16 * 1024 * 1024, 0x62));
+    const vdir3 = writePending(dir, big.files);
+    const c3 = new AbortController();
+    setTimeout(() => c3.abort(), 0);
+    const opts3 = scanOpts(c3.signal);
+    const r3 = await verifyCompanion(vdir3, opts3);
+    expect(r3).toMatchObject({ ok: false, reason: 'ABORTED', aborted: true });
+    expect(opts3.audit.append).not.toHaveBeenCalled();
+    expect(existsSync(vdir3)).toBe(true);
+  });
+
+  it('scanPending abort keeps the pending package and writes no verify-failed audit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-bg-scan-abort-'));
+    dirs.push(dir);
+    const big = buildCompanion(Buffer.alloc(16 * 1024 * 1024, 0x63));
+    const vdir = writePending(dir, big.files);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 0);
+    const opts = scanOpts(controller.signal);
+    const locals = await scanPending(dir, opts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(true);
+    expect(opts.audit.append).not.toHaveBeenCalled();
+  });
+
+  it('whenReady waits for the single-flight startupScan; getState waits for ready; shutdown aborts without delete/audit/state', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-bg-service-'));
+    dirs.push(dir);
+    const big = buildCompanion(Buffer.alloc(16 * 1024 * 1024, 0x64));
+    writePending(dir, big.files);
+    const audit = { append: vi.fn(async () => ({})) };
+    const svc = initUpdateService(serviceDeps(dir, audit));
+
+    const scan = svc.startupScan();
+    expect(svc.startupScan()).toBe(scan);
+    let readySettled = false;
+    const ready = svc.whenReady().then(() => { readySettled = true; });
+    let stateSettled = false;
+    const statePromise = svc.getState().then((state) => { stateSettled = true; return state; });
+    await Promise.resolve();
+    expect(readySettled).toBe(false);
+    expect(stateSettled).toBe(false);
+    await scan;
+    await ready;
+    expect(readySettled).toBe(true);
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    const state = await statePromise;
+    expect(stateSettled).toBe(true);
+    expect(state.local?.version).toBe(VERSION);
+    expect(state.phase).toBe('readyToInstall');
+
+    // New instance: abort during scan via shutdown; package stays, no audit, no state write, whenReady settles.
+    const dir2 = mkdtempSync(join(tmpdir(), 'sparkii-bg-service-abort-'));
+    dirs.push(dir2);
+    const big2 = buildCompanion(Buffer.alloc(16 * 1024 * 1024, 0x65));
+    const vdir2 = writePending(dir2, big2.files);
+    const audit2 = { append: vi.fn(async () => ({})) };
+    const svc2 = initUpdateService(serviceDeps(dir2, audit2));
+    const scan2 = svc2.startupScan();
+    const shutdown = svc2.shutdown();
+    await expect(Promise.all([scan2.catch(() => undefined), shutdown])).resolves.toBeDefined();
+    await expect(svc2.whenReady()).resolves.toBeUndefined();
+    expect(existsSync(vdir2)).toBe(true);
+    expect(existsSync(stateFilePath(dir2))).toBe(false);
+    expect(audit2.append.mock.calls.some((c) => (c[0] as { action?: string }).action === 'update.verify-failed')).toBe(false);
+
+    // Next instance rescans completely and succeeds.
+    const audit3 = { append: vi.fn(async () => ({})) };
+    const svc3 = initUpdateService(serviceDeps(dir2, audit3));
+    await svc3.startupScan();
+    const state3 = await svc3.getState();
+    expect(state3.local?.version).toBe(VERSION);
+    expect(state3.phase).toBe('readyToInstall');
+    expect(existsSync(vdir2)).toBe(true);
+  });
+
+  it('index/ipc fast init + whenReady gate source contract', () => {
+    const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const repoRoot = join(desktopRoot, '..', '..');
+    const index = readFileSync(join(repoRoot, 'apps/desktop/electron/main/index.ts'), 'utf8');
+    expect(index).toContain('updateService = initUpdateService(deps)');
+    expect(index).not.toContain('await updateService.startupScan()');
+    expect(index).toContain('void scanService.startupScan().catch');
+    expect(index).toContain('whenReady().then');
+    expect(index).toContain('update startup scan failed');
+    const ipc = readFileSync(join(repoRoot, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    expect(ipc).toContain('await s.whenReady()');
+    expect(ipc).toContain("ipcMain.handle('sparkii:getAppVersion', withUpdateService(");
+    expect(ipc).toContain('whenReady(): Promise<void>');
+  });
+});

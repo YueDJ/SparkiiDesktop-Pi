@@ -264,7 +264,7 @@ function makeWorkspaceSecurity(protectedRoots: Array<{ path: string; policy: 'cl
     approvalMemory: createSessionApprovalMemory(),
     actionNormalizer: {},
     workspaceExecutor: { ensureWorkspace: vi.fn(), execute: vi.fn() },
-    hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+    hostShell: { canRun: () => true, run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
     trustedDirs: { paths: () => [], add: vi.fn(), remove: vi.fn() },
     capabilityGateway: { issue: vi.fn(), execute: vi.fn(), revokeTask: vi.fn() },
     platformReadyFor: () => false,
@@ -2036,7 +2036,7 @@ describe('ipc provider handlers', () => {
       security: {
         profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: join(dataDir, 'scratch'),
-        hostShell: { terminate: vi.fn(async () => {}) },
+        hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
         approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { revokeTask: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
@@ -3491,7 +3491,7 @@ describe('ipc provider handlers', () => {
         backend: 'host-git-bash', status: 'available', executionBoundary: 'host',
         version: 'host-job-v1', limitations: [],
       },
-      hostShell: { terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
     };
     const sessions = new Map<string, any>([['s1', {
       id: 's1', profileId: 'general', kind: 'chat', workspaceKind: 'auto',
@@ -8412,7 +8412,7 @@ describe('ipc user skill library', () => {
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
       capabilityGateway: { revokeTask: vi.fn() },
       approvalMemory,
-      hostShell: { terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
     };
     const memory = {
       setEmitter: vi.fn(),
@@ -8562,7 +8562,7 @@ describe('ipc user skill library', () => {
       taskGrants: { onRevoke: vi.fn(() => () => {}) },
       capabilityGateway: { revokeTask: vi.fn() },
       approvalMemory: createSessionApprovalMemory(),
-      hostShell: { terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
     };
     const memory = {
       setEmitter: vi.fn(),
@@ -8875,8 +8875,10 @@ describe('host shell IPC', () => {
       };
     });
     let liveGrant: { taskId: string; sessionId: string; workspaceIdentity: string } | undefined;
+    let shellReady = false;
     const auditEvents: Array<Record<string, unknown>> = [];
     const stub = securityStub();
+    stub.security.hostShellReport = { ...(stub.security.hostShellReport as Record<string, unknown>), status: 'unavailable' };
     Object.assign(stub.security, {
       pathProbe,
       protectedRoots: [],
@@ -8896,7 +8898,7 @@ describe('host shell IPC', () => {
         action.capability === 'fs.read'
         || action.capability === 'fs.write'
         || (action.capability === 'process.exec'
-          && stub.security.hostShellReport.status === 'available'),
+          && shellReady),
       taskLifecycle: {
         start: vi.fn(async (factory: () => Promise<any>, _beforeCommit?: () => void, onStarted?: (created: any) => void) => {
           const created = await factory();
@@ -8909,7 +8911,7 @@ describe('host shell IPC', () => {
         end: vi.fn(async () => { liveGrant = undefined; }),
         registerCancellation: vi.fn(() => () => {}),
       },
-      hostShell: { run, probe: async () => stub.security.hostShellReport, terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => shellReady, run, probe: async () => stub.security.hostShellReport, terminate: vi.fn(async () => {}) },
     });
 
     const listeners = new Set<(event: any) => void>();
@@ -8978,6 +8980,13 @@ describe('host shell IPC', () => {
 
     const onAction = (rt as any).__onAction as (request: unknown) => Promise<any>;
     expect(typeof onAction).toBe('function');
+    // B6: before runtime/helper exists the same router rejects process.exec with SHELL_DISABLED + audit.
+    const deniedAction = await onAction({ requestId: 'r0', toolName: 'bash', args: { command: 'node --version' } });
+    expect(deniedAction).toMatchObject({ status: 'denied', error: { code: 'SHELL_DISABLED' } });
+    expect(run).not.toHaveBeenCalled();
+    expect(auditEvents).toContainEqual(expect.objectContaining({ action: 'action.denied', ruleId: 'platform.shell-disabled' }));
+    // Dynamic predicate: same IPC/router instance succeeds after readiness flips true (no rebuild/restart).
+    shellReady = true;
     const result = await onAction({ requestId: 'r1', toolName: 'bash', args: { command: 'node --version' } });
 
     expect(result).toMatchObject({
@@ -9549,7 +9558,7 @@ describe('R8 runtime binding regressions', () => {
           liveWorkspaceIdentity: () => `object:${key(workspacePath)}`,
         },
         platformReadyFor: () => true,
-        hostShell: { terminate: vi.fn(async () => {}) },
+        hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
         approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
@@ -9719,7 +9728,7 @@ describe('R8 runtime binding regressions', () => {
       security: {
         profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: dataDir,
-        hostShell: { terminate: vi.fn(async () => {}) },
+        hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
         approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
@@ -9801,7 +9810,7 @@ describe('R8 runtime binding regressions', () => {
       security: {
         profilePolicies: new Map([['general', { requireApproval: [], timeoutMs: 300_000 }]]),
         taskLifecycle, taskGrants: registry, pathProbe, protectedRoots: [], scratchParent: dataDir,
-        hostShell: { terminate: vi.fn(async () => {}) },
+        hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
         approvalMemory: createSessionApprovalMemory(),
         capabilityGateway: { issue: vi.fn(() => ({ id: 'lease', fingerprint: 'fingerprint' })), execute: vi.fn(async (_action, _lease, _grant, handler) => handler()), revokeTask: vi.fn() },
         hostShellReport: { backend: 'host-git-bash', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
@@ -10527,7 +10536,7 @@ describe('approval execution canonical race regressions', () => {
       taskLifecycle,
       taskGrants: taskRegistry,
       scratchParent: 'C:/scratch',
-      hostShell: { terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, terminate: vi.fn(async () => {}) },
       actionNormalizer: createActionNormalizer({
         descriptors: DEFAULT_TOOL_DESCRIPTORS,
         protectedRoots: [],
@@ -11350,7 +11359,7 @@ describe('P0b-A4 production IPC/router integration', () => {
       hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       approvalMemory: createSessionApprovalMemory(),
       taskLifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
-      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
       actionNormalizer, pathProbe, protectedRoots: [],
       workspaceExecutor: {
         execute: vi.fn(async () => ({ ok: true })),
@@ -11560,7 +11569,7 @@ describe('P0b-2 production IPC acceptance (report.export + requestExportReport +
       hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       approvalMemory: createSessionApprovalMemory(),
       taskLifecycle: lifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
-      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
       actionNormalizer, pathProbe, protectedRoots: [],
       workspaceExecutor: {
         execute: vi.fn(async () => ({ ok: true })),
@@ -11954,7 +11963,7 @@ describe('P0b-3 production IPC knowledge.fetch_document', () => {
       hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       approvalMemory: createSessionApprovalMemory(),
       taskLifecycle: lifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
-      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
       actionNormalizer, pathProbe, protectedRoots: [],
       workspaceExecutor: {
         execute: vi.fn(async () => ({ ok: true })),
@@ -12266,7 +12275,7 @@ describe('P0b-A11 production IPC Win32 security memory router', () => {
       hostShellReport: { backend: 'host', status: 'available', executionBoundary: 'host', version: 'test', limitations: [] },
       approvalMemory: createSessionApprovalMemory(),
       taskLifecycle: lifecycle, taskGrants: registry, scratchParent: join(dataDir, 'tasks'),
-      hostShell: { run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
+      hostShell: { canRun: () => true, run: vi.fn(), probe: vi.fn(), terminate: vi.fn(async () => {}) },
       actionNormalizer, pathProbe, protectedRoots: [],
       workspaceExecutor: {
         execute: vi.fn(async () => ({ ok: true })),

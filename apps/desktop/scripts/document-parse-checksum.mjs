@@ -1,16 +1,27 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 
 const HEX64 = /^[0-9a-fA-F]{64}$/;
 
-export function sha256File(path) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256');
-    createReadStream(path)
-      .on('data', (chunk) => hash.update(chunk))
-      .on('end', () => resolve(hash.digest('hex')))
-      .on('error', reject);
-  });
+const READ_CHUNK_BYTES = 512 * 1024;
+
+export async function sha256File(path) {
+  const hash = createHash('sha256');
+  const handle = await open(path, 'r');
+  const buf = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+  try {
+    for (;;) {
+      const { bytesRead } = await handle.read(buf, 0, READ_CHUNK_BYTES, null);
+      if (bytesRead <= 0) break;
+      hash.update(buf.subarray(0, bytesRead));
+      // Cooperative yield after each bounded read; no per-chunk buffer allocation/GC spikes.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  } finally {
+    await handle.close();
+  }
+  return hash.digest('hex');
 }
 
 export function readExpectedArchiveHash(checksumsPath) {

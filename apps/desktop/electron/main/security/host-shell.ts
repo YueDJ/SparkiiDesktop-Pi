@@ -174,9 +174,10 @@ export function createHostShellAdapter(opts: {
   const revokedTasks = new Set<string>();
 
   const helperMissing = () => !existsSync(opts.helperPath) || !existsSync(opts.bashPath);
+  const canRun = (): boolean => platform === 'win32' && !helperMissing();
 
   const probe = async (): Promise<HostShellProbeReport> => {
-    const available = platform === 'win32' && !helperMissing();
+    const available = canRun();
     return {
       backend: HOST_SHELL_BACKEND,
       status: available ? 'available' : 'unavailable',
@@ -325,6 +326,7 @@ export function createHostShellAdapter(opts: {
 
   return {
     probe,
+    canRun,
     run,
     async terminate(taskId) {
       // A tombstone closes the small race between Main's final Task check and

@@ -16,6 +16,8 @@ const { service, readyState } = vi.hoisted(() => {
     skipUpdate: vi.fn(async () => ({ ok: true })),
     getSettings: vi.fn(async () => ({ baseUrl: '' })),
     saveSettings: vi.fn(async () => ({ ok: true })),
+    resetInstallId: vi.fn(async () => ({ ok: true })),
+    whenReady: vi.fn(async () => {}),
   };
   const readyState = { value: true };
   return { service, readyState };
@@ -143,6 +145,28 @@ describe('update IPC handlers', () => {
     expect(service.getSettings).toHaveBeenCalledTimes(1);
     await handlers.get('sparkii:saveUpdateSettings')!(e, { autoCheck: false });
     expect(service.saveSettings).toHaveBeenCalledWith({ autoCheck: false });
+  });
+
+  it('waits for service.whenReady before invoking update state/action handlers', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    service.whenReady.mockImplementationOnce(() => gate);
+    const pending = handlers.get('sparkii:checkForUpdate')!({}, true);
+    await Promise.resolve();
+    expect(service.checkForUpdate).not.toHaveBeenCalled();
+    release();
+    await pending;
+    expect(service.checkForUpdate).toHaveBeenCalledWith(true);
+
+    let releaseApp!: () => void;
+    const appGate = new Promise<void>((resolve) => { releaseApp = resolve; });
+    service.whenReady.mockImplementationOnce(() => appGate);
+    const versionPending = handlers.get('sparkii:getAppVersion')!({});
+    await Promise.resolve();
+    expect(service.getAppVersion).not.toHaveBeenCalled();
+    releaseApp();
+    await expect(versionPending).resolves.toBe('9.9.9');
+    expect(service.getAppVersion).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed version at the IPC boundary without calling the service', async () => {

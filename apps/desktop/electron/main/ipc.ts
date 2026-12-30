@@ -9,6 +9,11 @@ import { applyThinkingLevel, createBroker, modelTargetKey, resolveModelTarget, r
 import { documentReadAuditSummary, executeDocumentRead } from './document-read.js';
 import { executeOntologyTool, ontologyAuditSummary } from './ontology-tools.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
+import {
+  DOCUMENT_PARSE_NOT_READY,
+  ensureDocumentParse,
+  needsDocumentParse,
+} from './document-parse-layout.js';
 import { scrubKnowledgeSessionFile, scrubSessionFileBestEffort } from './knowledge-scrub.js';
 import { recordError, recordErrorSafe } from './error-store.js';
 import { platformKnowledgeFailure as mapPlatformKnowledgeFailure } from './platform-session.js';
@@ -96,7 +101,7 @@ import { buildAttachmentPrompt, stageAttachments } from './attachments.js';
 import { resizeImageForAttachment } from './image-resize.js';
 import { writePiModelsConfig } from './pi-model-config.js';
 import { probeProviderModels } from './provider-probe.js';
-import { verifyRuntime } from './runtime-provision.js';
+import { getCachedRuntimeVerification } from './runtime-provision.js';
 import { mutateQueues, type QueueMutation, type QueueSnapshot } from './queue-mutation.js';
 import type { Runtime } from './runtime.js';
 import type { Logger } from './logger.js';
@@ -902,7 +907,7 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     ? createRuntimeActionRouter({
       lifecycle: rt.security.taskLifecycle,
       normalizer: rt.security.actionNormalizer,
-      allowShellExecution: rt.security.hostShellReport.status === 'available',
+      allowShellExecution: () => rt.security?.hostShell.canRun() === true,
       approvalMemory: rt.security.approvalMemory,
       declaredToolsOf: declaredToolsForProfile,
       proposalOfApproval: (id) => rt.gate.get(id),
@@ -5724,7 +5729,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     getDocumentParseSupervisor().clearCircuit();
     return { ok: true };
   });
-  ipcMain.handle('sparkii:listDocumentParseModules', () => listDocumentParseModules());
+  ipcMain.handle('sparkii:listDocumentParseModules', () => listDocumentParseModules({ resourcesPath: process.resourcesPath }));
   ipcMain.handle('sparkii:importDocumentParseModule', async (_e, path?: string) => {
     let filePath = typeof path === 'string' && path.trim() ? path : '';
     if (!filePath) {
@@ -5736,7 +5741,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
       filePath = result.filePaths[0];
     }
     try {
-      await importDocumentParseModule(filePath);
+      await ensureDocumentParse(process.env, { resourcesPath: process.resourcesPath });
+      if (needsDocumentParse(process.env)) throw new Error(DOCUMENT_PARSE_NOT_READY);
+      await importDocumentParseModule(filePath, { resourcesPath: process.resourcesPath });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -5744,7 +5751,9 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   });
   ipcMain.handle('sparkii:downloadDocumentParseModule', async (_e, id: string) => {
     try {
-      await downloadDocumentParseModule(String(id ?? ''));
+      await ensureDocumentParse(process.env, { resourcesPath: process.resourcesPath });
+      if (needsDocumentParse(process.env)) throw new Error(DOCUMENT_PARSE_NOT_READY);
+      await downloadDocumentParseModule(String(id ?? ''), { resourcesPath: process.resourcesPath });
       return { ok: true };
     } catch {
       return { ok: false, error: DOWNLOAD_UNREACHABLE };
@@ -6690,7 +6699,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
   ipcMain.handle('sparkii:diagnostics', async () => ({
     logs: await logger.export(),
     audit: await rt.audit.exportJsonl(),
-    runtime: await verifyRuntime(process.env),
+    runtime: getCachedRuntimeVerification(process.env),
     platform: rt.platform.diagnostics(),
     knowledgeScrub: rt.knowledgeScrub?.diagnostics(),
   }));
@@ -7182,10 +7191,16 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     getSettings(): Promise<UpdateSettingsPublic>;
     saveSettings(partial: UpdateSettingsPatch): Promise<UpdateActionResult>;
     resetInstallId(): Promise<UpdateActionResult>;
+    whenReady(): Promise<void>;
   };
-  /** 服务未初始化时不抛错：返回结构化兜底，绝不触碰 updater。 */
-  const withUpdateService = <T>(fallback: T, fn: (s: UpdateServiceLike) => Promise<T> | T) =>
-    async (..._args: unknown[]): Promise<T> => hasUpdateService() ? await fn(getUpdateService()) : fallback;
+  /** 服务未初始化时不抛错：返回结构化兜底，绝不触碰 updater；已初始化则等待后台扫描 ready 门。 */
+  const withUpdateService = <T>(fallback: T, fn: (s: UpdateServiceLike, ...args: unknown[]) => Promise<T> | T) =>
+    async (...args: unknown[]): Promise<T> => {
+      if (!hasUpdateService()) return fallback;
+      const s = getUpdateService();
+      await s.whenReady();
+      return fn(s, ...args);
+    };
   /**
    * IPC 边界形态校验：与 `update/dirs.ts` 的 choke point 用**同一条**判据。
    * 这里原先是一条独立的宽正则 `^[0-9A-Za-z.+-]+$`，它允许 `..`，
@@ -7197,8 +7212,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     return validVersion(version) ? { version } : null;
   };
 
-  ipcMain.handle('sparkii:getAppVersion', async (..._args: unknown[]) =>
-    hasUpdateService() ? await getUpdateService().getAppVersion() : (app.getVersion?.() ?? ''));
+  ipcMain.handle('sparkii:getAppVersion', withUpdateService(app.getVersion?.() ?? '', (s) => s.getAppVersion()));
   ipcMain.handle('sparkii:getUpdateState', withUpdateService(UPDATE_DISABLED_STATE, (s) => s.getState()));
   ipcMain.handle('sparkii:checkForUpdate', (_e, force?: boolean) =>
     withUpdateService<UpdateActionResult>(UPDATE_DISABLED, (s) => s.checkForUpdate(force))());
