@@ -497,13 +497,81 @@ export async function assemble(opts: {
     secrets: keyring,
     clientVersion: opts.version ?? '0.0.0',
     onSecret: (secret: string) => {
+      const result: { ok: boolean; pending: string[]; failed: string[] } = { ok: true, pending: [], failed: [] };
+      const merge = (store: string, raw: unknown): void => {
+        if (raw && typeof raw === 'object') {
+          const value = raw as { ok?: unknown; pending?: unknown; failed?: unknown };
+          if (Array.isArray(value.pending)) result.pending.push(...value.pending.filter((item): item is string => typeof item === 'string' && item.length > 0));
+          if (Array.isArray(value.failed)) result.failed.push(...value.failed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+          if (value.ok === false && (!Array.isArray(value.failed) || value.failed.length === 0)) result.failed.push(store);
+        } else if (raw === false) {
+          result.failed.push(store);
+        }
+      };
       try {
-        const logger = opts.logger as unknown as { registerSecret?: (texts: string[]) => void } | undefined;
-        logger?.registerSecret?.([secret]);
-      } catch { /* 脱敏登记失败不阻断登录 */ }
-      try { audit.redactTexts([secret]); } catch { /* best effort */ }
-      try { errors.redactTexts([secret]); } catch { /* best effort */ }
-      try { chatSessions.registerRedactions([secret]); } catch { /* best effort */ }
+        const logger = opts.logger as unknown as {
+          registerSecretWithJournal?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] };
+          registerSecret?: (texts: string[]) => void;
+        } | undefined;
+        if (typeof logger?.registerSecretWithJournal === 'function') {
+          merge('logger', logger.registerSecretWithJournal([secret]));
+        } else if (typeof logger?.registerSecret === 'function') {
+          logger.registerSecret([secret]);
+        }
+      } catch { result.failed.push('logger'); }
+      try {
+        const auditAny = audit as unknown as { registerAndBackfill?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] } };
+        if (typeof auditAny.registerAndBackfill === 'function') merge('audit', auditAny.registerAndBackfill([secret]));
+        else audit.redactTexts([secret]);
+      } catch { result.failed.push('audit'); }
+      try {
+        const errorsAny = errors as unknown as { registerAndBackfill?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] } };
+        if (typeof errorsAny.registerAndBackfill === 'function') merge('errors', errorsAny.registerAndBackfill([secret]));
+        else errors.redactTexts([secret]);
+      } catch { result.failed.push('errors'); }
+      try { chatSessions.registerRedactions([secret]); } catch { result.failed.push('chatSessions'); }
+      result.ok = result.failed.length === 0;
+      return result;
+    },
+    hasPendingPrivacyWork: () => {
+      try {
+        const logger = opts.logger as unknown as { hasPendingScrub?: () => boolean; hasPendingPrivacyWork?: () => boolean } | undefined;
+        const auditAny = audit as unknown as { hasPendingBackfill?: () => boolean };
+        const errorsAny = errors as unknown as { hasPendingScrub?: () => boolean };
+        return Boolean(logger?.hasPendingScrub?.() || logger?.hasPendingPrivacyWork?.()
+          || auditAny.hasPendingBackfill?.() || errorsAny.hasPendingScrub?.());
+      } catch { return true; }
+    },
+    recoverPendingPrivacy: async () => {
+      const result: { ok: boolean; pending?: string[]; failed?: string[] } = { ok: true, pending: [], failed: [] };
+      const pending = result.pending as string[];
+      const failed = result.failed as string[];
+      const logger = opts.logger as unknown as {
+        hasPendingScrub?: () => boolean; flushPendingScrub?: () => Promise<void>; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
+      } | undefined;
+      try {
+        if (logger?.hasPendingScrub?.()) {
+          if (typeof logger.flushPendingScrub === 'function') await logger.flushPendingScrub();
+          else if (typeof logger.recoverPendingScrub === 'function') logger.recoverPendingScrub();
+          if (logger.hasPendingScrub?.()) pending.push('logger');
+        }
+      } catch { failed.push('logger'); }
+      try {
+        const auditAny = audit as unknown as { hasPendingBackfill?: () => boolean; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => Promise<void> };
+        if (auditAny.hasPendingBackfill?.()) {
+          if (typeof auditAny.recoverPendingScrub === 'function') await auditAny.recoverPendingScrub();
+          if (auditAny.hasPendingBackfill?.()) pending.push('audit');
+        }
+      } catch { failed.push('audit'); }
+      try {
+        const errorsAny = errors as unknown as { hasPendingScrub?: () => boolean; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void };
+        if (errorsAny.hasPendingScrub?.()) {
+          if (typeof errorsAny.recoverPendingScrub === 'function') errorsAny.recoverPendingScrub();
+          if (errorsAny.hasPendingScrub?.()) pending.push('errors');
+        }
+      } catch { failed.push('errors'); }
+      result.ok = failed.length === 0;
+      return result;
     },
     ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
     onChange: (view) => {
@@ -762,4 +830,84 @@ export async function assemble(opts: {
     );
   }
   return runtime;
+}
+
+/**
+ * P0-A 最小隐私恢复调度：首屏空闲后依次恢复各 store 的 pending journal 与旧 registry 一次性迁移；
+ * 失败可见并保留 pending 供下次有界周期重试（单飞防重入）。P1-4 后替换为统一 MaintenanceScheduler。
+ */
+export function schedulePrivacyRecovery(
+  deps: {
+    logger?: unknown;
+    audit?: unknown;
+    errors?: unknown;
+  },
+  opts: { delayMs?: number; retryIntervalMs?: number } = {},
+): () => void {
+  let cancelled = false;
+  let running = false;
+  const report = (store: string, error: unknown): void => {
+    try {
+      const logger = deps.logger as { onWriteError?: (op: 'scrub', err: unknown) => void } | undefined;
+      if (typeof logger?.onWriteError === 'function') {
+        logger.onWriteError('scrub', new Error(`privacy_recovery_failed:${store}`));
+      } else {
+        process.stderr.write(`[privacy-recovery] ${store} failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    } catch { /* best effort */ }
+  };
+  const run = async (): Promise<void> => {
+    if (cancelled || running) return;
+    running = true;
+    try {
+      const logger = deps.logger as {
+        hasPendingScrub?: () => boolean;
+        recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
+        flushPendingScrub?: () => Promise<void>;
+      } | undefined;
+      try {
+        if (typeof logger?.recoverPendingScrub === 'function') {
+          if (logger.hasPendingScrub?.() !== false || typeof logger.hasPendingScrub !== 'function') {
+            if (logger.hasPendingScrub?.()) logger.recoverPendingScrub();
+          }
+        }
+        if (logger?.hasPendingScrub?.() && typeof logger.flushPendingScrub === 'function') {
+          await logger.flushPendingScrub();
+        }
+      } catch (error) { report('logger', error); }
+      try {
+        const audit = deps.audit as {
+          recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => Promise<void> | void;
+          hasPendingBackfill?: () => boolean;
+        } | undefined;
+        if (typeof audit?.recoverPendingScrub === 'function') {
+          if (typeof audit.hasPendingBackfill !== 'function' || audit.hasPendingBackfill()) {
+            await audit.recoverPendingScrub();
+          }
+        }
+      } catch (error) { report('audit', error); }
+      try {
+        const errors = deps.errors as {
+          recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
+          hasPendingScrub?: () => boolean;
+        } | undefined;
+        if (typeof errors?.recoverPendingScrub === 'function') {
+          if (typeof errors.hasPendingScrub !== 'function' || errors.hasPendingScrub()) {
+            errors.recoverPendingScrub();
+          }
+        }
+      } catch (error) { report('errors', error); }
+    } finally {
+      running = false;
+    }
+  };
+  const boot = setTimeout(() => { void run(); }, opts.delayMs ?? 0);
+  boot.unref?.();
+  const interval = setInterval(() => { void run(); }, opts.retryIntervalMs ?? 60_000);
+  interval.unref?.();
+  return () => {
+    cancelled = true;
+    clearTimeout(boot);
+    clearInterval(interval);
+  };
 }

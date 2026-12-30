@@ -51,7 +51,7 @@ export class ChatSessionStore {
 
   constructor(dbPath: string) {
     this.piSessionKeyFile = `${dbPath}.pi-session-key`;
-    this.redactions = new PrivacyRedactions(join(dirname(dbPath), `${basename(dbPath)}.privacy-redactions.json`));
+    this.redactions = new PrivacyRedactions(join(dirname(dbPath), `${basename(dbPath)}.privacy-redactions.json`), { scrubBase: null });
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
     this.db.pragma('secure_delete = ON');
@@ -326,7 +326,9 @@ export class ChatSessionStore {
   }
 
   registerRedactions(texts: string[]): void {
-    if (texts.some((text) => text.length > 0)) this.redactions.register(texts);
+    const values = texts.filter((text) => typeof text === 'string' && text.length > 0);
+    if (!values.length) return;
+    this.redactions.registerWithResult(values);
   }
 
   privacyDelete(id: string, texts: string[] = []): void {

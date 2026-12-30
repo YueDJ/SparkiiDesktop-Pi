@@ -3,7 +3,7 @@ import { sparkiiDark, sparkiiLight } from '@sparkii/theme';
 import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assemble, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
+import { assemble, schedulePrivacyRecovery, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
 import { startRadarNetworkRecovery } from './radar-network-recovery.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { recordError } from './error-store.js';
@@ -263,6 +263,13 @@ app.whenReady().then(async () => {
   const dataDir = process.env.SPARKII_DATA_DIR ?? defaultDataDir();
   mkdirSync(dataDir, { recursive: true });
   const logger = new Logger(join(dataDir, 'logs'), !app.isPackaged);
+  logger.onWriteError = (op, error) => {
+    try {
+      const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+      const message = op === 'scrub' ? (code || 'privacy_scrub_failed') : (error instanceof Error ? error.message : String(error));
+      process.stderr.write(`[sparkii-logger:${op}] ${message}\n`);
+    } catch { /* stderr must not break startup */ }
+  };
   const settings = await loadSettings(dataDir);
   logger.level = settings.logLevel ?? 'info';
   await ensureRuntime({
@@ -291,6 +298,7 @@ app.whenReady().then(async () => {
     logger,
     version: app.getVersion(),
   });
+  schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
   scheduleAuditMaintenance(rt, logger);
   scheduleWorkspaceBackupPrune(rt, logger);
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。

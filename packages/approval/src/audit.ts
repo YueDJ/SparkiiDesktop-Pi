@@ -1,8 +1,37 @@
 import Database from 'better-sqlite3';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ResourceScope, SecurityRisk } from './security/types.js';
+import {
+  DEFAULT_MARKERS,
+  findMatches,
+  fingerprintText,
+  redactWithSnapshot,
+  registerTexts,
+  registryFingerprintParts,
+  snapshotFromParts,
+  solveMarker,
+  sortPatterns,
+  type RedactionPattern,
+  type RedactionSnapshot,
+  type RegisterResult,
+} from './redaction-core.js';
+import {
+  finalizeScrubGeneration,
+  inspectScrub,
+  mergePendingData,
+  privacyJournalCorruptError,
+  privacyPendingUnknownError,
+  quarantineResidualFiles,
+  scrubPaths,
+  withPendingGeneration,
+  writePendingSequence,
+  writeScrubState,
+  yieldToMain,
+  type PendingData,
+  type ScrubInspection,
+} from './scrub-state.js';
 
 export interface AuditEvent {
   id: string; ts: number; actor: string; action: string;
@@ -39,10 +68,6 @@ interface AuditRow {
   event_count: number | null; first_ts: number | null; coalesce_key: string | null;
 }
 
-interface RedactionPattern {
-  hash: string;
-  length: number;
-}
 
 /**
  * 一次算好、整条查询复用的脱敏上下文。
@@ -53,13 +78,7 @@ interface RedactionPattern {
  * 每行约 6.9 个非空文本字段 = 585,374 次调用，实测 10.66 秒——打开审计卡死的唯一主因。
  * 现在上下文按实例缓存，一次查询只算一次（同一份 mapping 从 11,642 ms 降到 24 ms）。
  */
-interface RedactionContext {
-  patterns: RedactionPattern[];
-  characters: Set<string>;
-  marker: string;
-}
-
-const DEFAULT_MARKERS = ['[已删除]', '[REDACTED]', '[removed]'] as const;
+type RedactionContext = RedactionSnapshot;
 
 /** 审计主表与配套登记表；主库和归档库共用同一份 schema，归档之后能直接当审计库打开。 */
 const AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS audit (
@@ -185,34 +204,7 @@ const TEXT_COLUMNS = [
 ] as const;
 
 function fingerprint(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-/** Keep Audit/Gate variants aligned with PrivacyRedactions, including each physical-line fragment. */
-function redactionVariants(value: string): string[] {
-  const variants = [value, JSON.stringify(value).slice(1, -1)];
-  if (/[\r\n]/.test(value)) {
-    for (const fragment of value.split(/\r\n|\r|\n/).filter(Boolean)) {
-      variants.push(fragment, JSON.stringify(fragment).slice(1, -1));
-    }
-  }
-  return variants;
-}
-
-function findMatches(text: string, patterns: RedactionPattern[]): Array<{ start: number; length: number }> {
-  const byLength = new Map<number, Set<string>>();
-  for (const pattern of patterns) {
-    const hashes = byLength.get(pattern.length) ?? new Set<string>();
-    hashes.add(pattern.hash);
-    byLength.set(pattern.length, hashes);
-  }
-  const matches: Array<{ start: number; length: number }> = [];
-  for (const [length, hashes] of byLength) {
-    for (let start = 0; start + length <= text.length; start += 1) {
-      if (hashes.has(fingerprint(text.slice(start, start + length)))) matches.push({ start, length });
-    }
-  }
-  return matches.sort((a, b) => b.length - a.length || a.start - b.start);
+  return fingerprintText(value);
 }
 
 /** 本地日桶（YYYY-MM-DD）：聚合窗口按天切，跨日不合并，否则「什么时候读的」就糊了。 */
@@ -255,8 +247,14 @@ export class AuditStore {
   private registryPatterns: RedactionPattern[] = [];
   private registryCharacters = new Set<string>();
   private blocked = false;
-  /** 脱敏上下文缓存；登记表 / 登记文件变化时由 invalidateRedactions() 置空。 */
-  private redactionCache: RedactionContext | null = null;
+  private readonly scrubBasePath: string;
+  private readonly inMemory: boolean;
+  private memoryCompletedGeneration = 0;
+  private memoryPending: PendingData | null = null;
+  private lastInspection: ScrubInspection | null = null;
+  private pendingScrubPromise: Promise<void> | null = null;
+  private pendingBackfillPromise: Promise<number> | null = null;
+  private reportedWarningKey = '';
   /**
    * 分面聚合缓存。facets 是**计数器**（下拉里的括号数字），不是行数据；
    * 真机上一次聚合扫描是 84.5k 行 / 118 ms，而翻页、切筛选都会再要一次。
@@ -268,6 +266,8 @@ export class AuditStore {
   constructor(file: string) {
     this.dbPath = file;
     this.registryFile = `${file}.privacy-redactions.json`;
+    this.scrubBasePath = `${file}.scrub`;
+    this.inMemory = file === ':memory:';
     this.loadRegistry();
     this.db = new Database(file);
     this.db.pragma('secure_delete = ON');
@@ -357,63 +357,170 @@ export class AuditStore {
     if (this.blocked) throw new Error('审计隐私写入阻断标记仍生效');
   }
 
+  private reportWarningOnce(error: Error & { code?: string }): void {
+    const key = `${error.code ?? ''}:${error.message}`;
+    if (key === this.reportedWarningKey) return;
+    this.reportedWarningKey = key;
+    try { console.error(`[audit-private] ${error.message}`); } catch { /* best effort */ }
+  }
+
   private persistRegistry(patterns: RedactionPattern[], characters: Set<string>): void {
+    const sortedPatterns = sortPatterns(patterns);
+    const sortedCharacters = [...characters].sort();
     if (this.registryFile === ':memory:.privacy-redactions.json') {
-      this.registryPatterns = patterns;
-      this.registryCharacters = characters;
-      this.invalidateRedactions();
+      this.registryPatterns = sortedPatterns;
+      this.registryCharacters = new Set(sortedCharacters);
+      this.blocked = false;
       return;
     }
     try {
       mkdirSync(dirname(this.registryFile), { recursive: true });
       const temp = join(dirname(this.registryFile), `.audit-${randomUUID()}.tmp`);
       try {
-        writeFileSync(temp, JSON.stringify({ patterns, characters: [...characters] }), { flag: 'wx', mode: 0o600 });
+        writeFileSync(temp, JSON.stringify({ patterns: sortedPatterns, characters: sortedCharacters }), { flag: 'wx', mode: 0o600 });
         renameSync(temp, this.registryFile);
         const info = lstatSync(this.registryFile, { bigint: true });
         if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) throw new Error('审计隐私登记文件不安全');
       } finally {
         rmSync(temp, { force: true });
       }
-      this.registryPatterns = patterns;
-      this.registryCharacters = characters;
-      this.invalidateRedactions();
+      this.registryPatterns = sortedPatterns;
+      this.registryCharacters = new Set(sortedCharacters);
+      this.blocked = false;
     } catch (error) {
       this.blocked = true;
       throw error;
     }
   }
 
-  /**
-   * 
-   * 脱敏上下文的唯一构造点。patterns / characters / marker 三者同源（两张登记表 + 登记文件），
-   * 以前每次调用都重查一遍；现在一次查询只算一次。
-   */
-  private redactions(): RedactionContext {
-    if (this.redactionCache) return this.redactionCache;
-    const patterns = this.loadPatterns();
-    const characters = this.loadCharacters();
-    this.redactionCache = { patterns, characters, marker: this.solveMarker(patterns, characters, DEFAULT_MARKERS) };
-    return this.redactionCache;
+  private loadPersistentPatterns(): RedactionPattern[] {
+    return sortPatterns([
+      ...this.registryPatterns,
+      ...(this.db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all() as RedactionPattern[]),
+    ]);
   }
 
-  private invalidateRedactions(): void {
-    this.redactionCache = null;
-  }
-
-  private loadPatterns(): RedactionPattern[] {
-    this.assertUnblocked();
-    return [...new Map([...this.registryPatterns, ...this.db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all() as RedactionPattern[]]
-      .map((pattern) => [`${pattern.hash}:${pattern.length}`, pattern])).values()]
-      .sort((a, b) => b.length - a.length);
-  }
-
-  private loadCharacters(): Set<string> {
-    this.assertUnblocked();
+  private loadPersistentCharacters(): Set<string> {
     return new Set([
       ...this.registryCharacters,
       ...(this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash),
     ]);
+  }
+
+  private persistentFingerprint(): string {
+    return registryFingerprintParts(this.loadPersistentPatterns(), this.loadPersistentCharacters(), false);
+  }
+
+  private inspectPrivacyState(): {
+    inspection: ScrubInspection;
+    pendingUnknown: boolean;
+    journalCorrupt: boolean;
+    pending: PendingData | null;
+    persistentPatterns: RedactionPattern[];
+    persistentCharacters: Set<string>;
+    persistentFingerprint: string;
+    registryHasPatterns: boolean;
+    completionMarkerMatches: boolean;
+    needsMigration: boolean;
+    liveSnapshot: RedactionSnapshot;
+  } {
+    const persistentPatterns = this.loadPersistentPatterns();
+    const persistentCharacters = this.loadPersistentCharacters();
+    const persistentFingerprint = registryFingerprintParts(persistentPatterns, persistentCharacters, false);
+    const inspection: ScrubInspection = this.inMemory
+      ? {
+        case: 'none',
+        pendingFilesExist: false,
+        completionResidual: false,
+        completionCleanupFailed: false,
+        pendingUnknown: false,
+        journalCorrupt: false,
+        pendingCopyCorrupt: false,
+        markerPresent: false,
+        validCopies: [],
+        stateExists: false,
+        residuals: [],
+        residualFiles: [],
+        maxGeneration: this.memoryCompletedGeneration,
+        nextGeneration: this.memoryCompletedGeneration + 1,
+      }
+      : inspectScrub(this.scrubBasePath, persistentFingerprint, {
+        cleanupCompletionResidual: true,
+        onCleanupError: () => {
+          const error = new Error('隐私脱敏完成残留清理失败') as Error & { code?: string };
+          error.code = 'PRIVACY_SCRUB_CLEANUP_FAILED';
+          this.reportWarningOnce(error);
+        },
+      });
+    this.lastInspection = inspection;
+    let pending = inspection.case === 'B' ? inspection.pending ?? null : null;
+    if (this.memoryPending) {
+      const hasParts = this.memoryPending.pendingPatterns.length > 0 || this.memoryPending.pendingCharacters.length > 0
+        || this.memoryPending.pendingPhysicalNewline || this.memoryPending.operations.length > 0
+        || this.memoryPending.sessionIdHashes.length > 0;
+      if (hasParts) pending = mergePendingData(pending, this.memoryPending);
+    }
+    if (!pending && this.memoryPending) {
+      const patternKeys = new Set(persistentPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+      const covered = this.memoryPending.pendingPatterns.every((pattern) => patternKeys.has(`${pattern.length}:${pattern.hash}`))
+        && this.memoryPending.pendingCharacters.every((character) => persistentCharacters.has(character))
+        && (!this.memoryPending.pendingPhysicalNewline || false)
+        && this.memoryPending.operations.length === 0;
+      if (covered) this.memoryPending = null;
+    }
+    const pendingUnknown = inspection.pendingUnknown;
+    const journalCorrupt = inspection.journalCorrupt;
+    if (pendingUnknown) this.reportWarningOnce(privacyPendingUnknownError());
+    else if (journalCorrupt) this.reportWarningOnce(privacyJournalCorruptError());
+    const patterns = [...persistentPatterns, ...(pending?.pendingPatterns ?? [])];
+    const characters = new Set<string>([...persistentCharacters, ...(pending?.pendingCharacters ?? [])]);
+    const physicalNewline = pending?.pendingPhysicalNewline ?? false;
+    const liveSnapshot = snapshotFromParts(patterns, characters, physicalNewline, { markerError: '无法生成安全的审计脱敏标记' });
+    const registryHasPatterns = persistentPatterns.length > 0 || persistentCharacters.size > 0;
+    const completionMarkerMatches = !registryHasPatterns || Boolean(
+      inspection.state
+      && inspection.state.registryFingerprint === persistentFingerprint
+      && inspection.state.completedGeneration >= inspection.maxGeneration,
+    );
+    const needsMigration = registryHasPatterns && (inspection.pendingFilesExist || !completionMarkerMatches);
+    return {
+      inspection,
+      pendingUnknown,
+      journalCorrupt,
+      pending,
+      persistentPatterns,
+      persistentCharacters,
+      persistentFingerprint,
+      registryHasPatterns,
+      completionMarkerMatches,
+      needsMigration,
+      liveSnapshot,
+    };
+  }
+
+  /**
+   * 脱敏上下文的唯一构造点：持久化 registry/DB ∪ 有效 pending 副本 ∪ 进程内 pending。
+   */
+  private redactions(): RedactionContext {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    return state.liveSnapshot;
+  }
+
+  private invalidateRedactions(): void {
+    /* 每次读取按需重建 live snapshot，无需显式缓存失效 */
+  }
+
+  private loadPatterns(): RedactionPattern[] {
+    return this.redactions().patterns;
+  }
+
+  private loadCharacters(): Set<string> {
+    return this.redactions().characters;
+  }
+
+  private solveMarker(patterns: RedactionPattern[], characters: Set<string>, candidates: readonly string[]): string {
+    return solveMarker(patterns, characters, candidates);
   }
 
   private patterns(): RedactionPattern[] {
@@ -421,26 +528,14 @@ export class AuditStore {
   }
 
   marker(candidates: readonly string[] = DEFAULT_MARKERS): string {
-    if (candidates === DEFAULT_MARKERS) return this.redactions().marker;
-    return this.solveMarker(this.loadPatterns(), this.loadCharacters(), candidates);
-  }
-
-  private solveMarker(patterns: RedactionPattern[], characters: Set<string>, candidates: readonly string[]): string {
-    const safe = (candidate: string): boolean => candidate.length > 0
-      && Array.from(candidate).every((character) => !characters.has(fingerprint(character)))
-      && findMatches(candidate, patterns).length === 0;
-    const named = candidates.find(safe);
-    if (named) return named;
-    for (let codePoint = 0x25a0; codePoint <= 0x10ffff; codePoint += 1) {
-      if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
-      const candidate = String.fromCodePoint(codePoint).repeat(3);
-      if (safe(candidate)) return candidate;
-    }
-    throw new Error('无法生成安全的审计脱敏标记');
+    const ctx = this.redactions();
+    if (candidates === DEFAULT_MARKERS) return ctx.marker;
+    return solveMarker(ctx.patterns, ctx.characters, candidates);
   }
 
   contains(text: string): boolean {
-    return findMatches(text, this.redactions().patterns).length > 0;
+    const ctx = this.redactions();
+    return findMatches(text, ctx.patterns).length > 0;
   }
 
   private containsValueWithPatterns(value: unknown, patterns: RedactionPattern[]): boolean {
@@ -481,24 +576,7 @@ export class AuditStore {
   }
 
   private redact(text: string, ctx: RedactionContext = this.redactions()): string {
-    const { patterns, marker } = ctx;
-    if (!patterns.length || !text) return text;
-    const matches = findMatches(text, patterns);
-    const selected: Array<{ start: number; length: number }> = [];
-    for (const match of matches) {
-      if (selected.some((other) => match.start < other.start + other.length && other.start < match.start + match.length)) continue;
-      selected.push(match);
-    }
-    selected.sort((a, b) => a.start - b.start);
-    let output = '';
-    let cursor = 0;
-    for (const match of selected) {
-      output += text.slice(cursor, match.start) + marker;
-      cursor = match.start + match.length;
-    }
-    output += text.slice(cursor);
-    if (findMatches(output, patterns).length) throw new Error('审计脱敏输出仍包含登记模式');
-    return output;
+    return redactWithSnapshot(ctx, text, ctx.marker, '审计脱敏输出仍包含登记模式');
   }
 
   private mapRow(row: AuditRow, ctx: RedactionContext = this.redactions()): AuditEvent {
@@ -755,41 +833,341 @@ export class AuditStore {
     this.facetCache = { at: Date.now(), counts };
     return counts;
   }
-  redactTexts(texts: string[]): number {
-    const values = [...new Set(texts.filter((text) => text.length > 0))];
-    if (!values.length) return 0;
-    const variants = values.flatMap(redactionVariants);
-    const patterns = [...new Map(variants.filter((value) => value.length > 0)
-      .map((value) => [`${fingerprint(value)}:${value.length}`, { hash: fingerprint(value), length: value.length }])).values()]
-      .sort((a, b) => b.length - a.length);
-    const characters = new Set([...this.registryCharacters, ...values.flatMap((value) => Array.from(value)).map(fingerprint)]);
-    this.persistRegistry([...new Map([...this.registryPatterns, ...patterns]
-      .map((pattern) => [`${pattern.hash}:${pattern.length}`, pattern])).values()].sort((a, b) => b.length - a.length), characters);
-    let changed = 0;
+  private buildRegistrationPlan(texts: string[], options: { operation?: string } = {}): {
+    skip: boolean;
+    pending: PendingData | null;
+    generation?: number;
+    snapshot: RedactionSnapshot;
+    expectedFingerprint: string;
+    registration: RegisterResult;
+    hadPendingBefore: boolean;
+  } {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    if (state.journalCorrupt) throw privacyJournalCorruptError();
+    const values = [...new Set(texts.filter((text) => typeof text === 'string' && text.length > 0))];
+    const registration = registerTexts(state.liveSnapshot, values);
+    const effectiveChanged = registration.patternsChanged || registration.charactersChanged;
+    const existingPending = state.pending;
+    const migrationNeeded = state.needsMigration || (state.registryHasPatterns && !state.completionMarkerMatches);
+    if (!effectiveChanged && !existingPending && !migrationNeeded && !this.memoryPending) {
+      return {
+        skip: true,
+        pending: null,
+        snapshot: state.liveSnapshot,
+        expectedFingerprint: state.persistentFingerprint,
+        registration,
+        hadPendingBefore: false,
+      };
+    }
+    const needNewGeneration = effectiveChanged || !existingPending;
+    let pending: PendingData | null;
+    let generation: number | undefined;
+    const proposedSnapshot = registration.snapshot;
+    if (needNewGeneration) {
+      generation = Math.max(
+        state.inspection.nextGeneration,
+        (existingPending?.generation ?? 0) + 1,
+        (state.inspection.state?.completedGeneration ?? 0) + 1,
+        this.memoryCompletedGeneration + 1,
+      );
+      const operation = effectiveChanged ? (options.operation ?? 'secrets') : 'migration';
+      const diskPatternKeys = new Set(state.persistentPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+      const deltaPatterns = proposedSnapshot.patterns.filter((pattern) => !diskPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+      const deltaCharacters = [...proposedSnapshot.characters].filter((character) => !state.persistentCharacters.has(character));
+      pending = withPendingGeneration(existingPending, generation, {
+        operation,
+        patterns: deltaPatterns,
+        characters: deltaCharacters,
+        physicalNewline: proposedSnapshot.physicalNewline,
+        freezeCount: existingPending?.freezeCount ?? 0,
+      });
+      if (!this.inMemory) writePendingSequence(scrubPaths(this.scrubBasePath), pending, existingPending);
+      this.memoryPending = pending;
+    } else {
+      pending = existingPending;
+      generation = pending?.generation;
+    }
+    const allPatterns = sortPatterns([
+      ...state.persistentPatterns,
+      ...(pending?.pendingPatterns ?? []),
+      ...proposedSnapshot.patterns,
+    ]);
+    const allCharacters = new Set<string>([
+      ...state.persistentCharacters,
+      ...(pending?.pendingCharacters ?? []),
+      ...proposedSnapshot.characters,
+    ]);
+    const physicalNewline = pending?.pendingPhysicalNewline ?? proposedSnapshot.physicalNewline;
+    const registryDiffers = registryFingerprintParts(
+      this.registryPatterns, this.registryCharacters, false,
+    ) !== registryFingerprintParts(allPatterns, allCharacters, false);
+    if (registryDiffers) this.persistRegistry(allPatterns, allCharacters);
+    const dbPatterns = this.db.prepare('SELECT hash, length FROM audit_redactions').all() as RedactionPattern[];
+    const dbChars = new Set((this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash));
+    const dbPatternKeys = new Set(dbPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+    const missingPatterns = allPatterns.filter((pattern) => !dbPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+    const missingCharacters = [...allCharacters].filter((character) => !dbChars.has(character));
+    if (missingPatterns.length || missingCharacters.length) {
+      this.db.transaction(() => {
+        const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
+        const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
+        for (const pattern of missingPatterns) insert.run(pattern.hash, pattern.length);
+        for (const character of missingCharacters) insertCharacter.run(character);
+      })();
+    }
+    const expectedFingerprint = registryFingerprintParts(allPatterns, allCharacters, false);
+    const snapshot = snapshotFromParts(allPatterns, allCharacters, physicalNewline, { markerError: '无法生成安全的审计脱敏标记' });
+    return {
+      skip: false,
+      pending: pending ?? null,
+      ...(generation !== undefined ? { generation } : {}),
+      snapshot,
+      expectedFingerprint,
+      registration,
+      hadPendingBefore: Boolean(existingPending),
+    };
+  }
+
+  private updateAuditColumnChunk(column: typeof TEXT_COLUMNS[number], rows: Array<{ __rid: number; id: string; value: string }>, snapshot: RedactionSnapshot, stats: { changed: number }): void {
+    const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
     this.db.transaction(() => {
-      const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
-      const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
-      for (const pattern of patterns) insert.run(pattern.hash, pattern.length);
-      for (const character of values.flatMap((value) => Array.from(value))) insertCharacter.run(fingerprint(character));
-      // 登记表刚变过，上下文必须重算（否则回填和后续读取还是用旧的模式集）。
-      this.invalidateRedactions();
-      const ctx = this.redactions();
-      const columns = TEXT_COLUMNS;
-      for (const column of columns) {
-        const rows = this.db.prepare(`SELECT id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL`).all() as Array<{ id: string; value: string }>;
-        const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
-        for (const row of rows) {
-          const value = this.redact(row.value, ctx);
-          if (value !== row.value) {
-            update.run(value, row.id);
-            changed += 1;
-          }
+      for (const row of rows) {
+        const value = redactWithSnapshot(snapshot, row.value, snapshot.marker, '审计脱敏输出仍包含登记模式');
+        if (value !== row.value) {
+          update.run(value, row.id);
+          stats.changed += 1;
         }
       }
     })();
-    this.invalidateRedactions();
-    this.compact();
+    const ids = rows.map((row) => row.__rid);
+    const placeholders = ids.map(() => '?').join(',');
+    const verify = this.db.prepare(`SELECT rowid AS __rid, ${column} AS value FROM audit WHERE rowid IN (${placeholders})`).all(...ids) as Array<{ __rid: number; value: string | null }>;
+    for (const row of verify) {
+      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns).length > 0) {
+        throw new Error('审计脱敏输出校验失败');
+      }
+    }
+  }
+
+  private backfillAuditSync(snapshot: RedactionSnapshot): number {
+    const stats = { changed: 0 };
+    for (const column of TEXT_COLUMNS) {
+      let lastRowId: number | null = null;
+      for (;;) {
+        const rows = (lastRowId === null
+          ? this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL ORDER BY rowid LIMIT 500`).all()
+          : this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 500`).all(lastRowId)) as Array<{ __rid: number; id: string; value: string }>;
+        if (!rows.length) break;
+        this.updateAuditColumnChunk(column, rows, snapshot, stats);
+        lastRowId = rows[rows.length - 1]!.__rid;
+      }
+    }
+    return stats.changed;
+  }
+
+  private async backfillAuditCooperative(snapshot: RedactionSnapshot): Promise<number> {
+    const stats = { changed: 0 };
+    for (const column of TEXT_COLUMNS) {
+      let lastRowId: number | null = null;
+      for (;;) {
+        const rows = (lastRowId === null
+          ? this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL ORDER BY rowid LIMIT 100`).all()
+          : this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 100`).all(lastRowId)) as Array<{ __rid: number; id: string; value: string }>;
+        if (!rows.length) break;
+        this.updateAuditColumnChunk(column, rows, snapshot, stats);
+        lastRowId = rows[rows.length - 1]!.__rid;
+        await yieldToMain();
+      }
+    }
+    return stats.changed;
+  }
+
+  private compactAfterBackfill(changed: number, forceVacuum = false): void {
+    const freelist = Number(this.db.pragma('freelist_count', { simple: true }) ?? 0);
+    if (changed > 0 || freelist > 0 || forceVacuum) {
+      this.compact();
+      return;
+    }
+    const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
+    if (checkpoint.some((result) => result.busy !== 0)) throw new Error('审计数据库 WAL 清理被占用');
+  }
+
+  private completePlanFinalize(plan: { generation?: number; expectedFingerprint: string; hadPendingBefore?: boolean }): boolean {
+    if (plan.generation === undefined) return true;
+    if (this.inMemory) {
+      this.memoryCompletedGeneration = Math.max(this.memoryCompletedGeneration, plan.generation);
+      if (this.memoryPending && this.memoryPending.generation <= plan.generation) this.memoryPending = null;
+      this.lastInspection = null;
+      return true;
+    }
+    const finalized = finalizeScrubGeneration(
+      this.scrubBasePath,
+      plan.generation,
+      plan.expectedFingerprint,
+      () => this.persistentFingerprint() === plan.expectedFingerprint,
+    );
+    if (finalized) {
+      if (this.memoryPending && this.memoryPending.generation <= plan.generation) this.memoryPending = null;
+      this.lastInspection = null;
+    }
+    return finalized;
+  }
+
+  redactTexts(texts: string[], opts?: { sync?: boolean }): number {
+    void opts;
+    const plan = this.buildRegistrationPlan(texts);
+    if (plan.skip) return 0;
+    const changed = this.backfillAuditSync(plan.snapshot);
+    this.compactAfterBackfill(changed, Boolean(plan.hadPendingBefore));
+    const finalized = this.completePlanFinalize(plan);
+    if (!finalized) {
+      if (!this.hasPendingBackfill()) return changed;
+      throw new Error('审计隐私回填期间出现新登记，请重试');
+    }
     return changed;
+  }
+
+  async redactTextsCooperative(texts: string[]): Promise<number> {
+    const plan = this.buildRegistrationPlan(texts);
+    if (plan.skip) return 0;
+    const total = await this.runCooperativePlan(plan);
+    return total;
+  }
+
+  private async runCooperativePlan(plan: { skip: boolean; generation?: number; snapshot: RedactionSnapshot; expectedFingerprint: string; hadPendingBefore?: boolean }): Promise<number> {
+    if (plan.skip) return 0;
+    const changed = await this.backfillAuditCooperative(plan.snapshot);
+    this.compactAfterBackfill(changed, Boolean(plan.hadPendingBefore));
+    this.completePlanFinalize(plan);
+    let total = changed;
+    let guard = 0;
+    while (this.hasPendingBackfill() && guard < 8) {
+      guard += 1;
+      const next = this.buildRegistrationPlan([]);
+      if (next.skip) break;
+      total += await this.backfillAuditCooperative(next.snapshot);
+      this.compactAfterBackfill(0, Boolean(next.hadPendingBefore));
+      this.completePlanFinalize(next);
+    }
+    return total;
+  }
+
+  registerAndBackfill(texts: string[]): { ok: boolean; pending?: string[]; failed?: string[] } {
+    try {
+      const plan = this.buildRegistrationPlan(texts);
+      if (plan.skip) return { ok: true, pending: [], failed: [] };
+      void this.startCooperativeBackfill(plan).catch((error) => {
+        const wrapped = error instanceof Error ? error : new Error(String(error));
+        this.reportWarningOnce(wrapped as Error & { code?: string });
+      });
+      return { ok: true, pending: ['audit'], failed: [] };
+    } catch (error) {
+      const wrapped = error instanceof Error ? error : new Error(String(error));
+      this.reportWarningOnce(wrapped as Error & { code?: string });
+      return { ok: false, failed: ['audit'] };
+    }
+  }
+
+  private startCooperativeBackfill(plan: { skip: boolean; generation?: number; snapshot: RedactionSnapshot; expectedFingerprint: string; hadPendingBefore?: boolean }): Promise<number> {
+    const task = async (): Promise<number> => this.runCooperativePlan(plan);
+    if (this.pendingBackfillPromise) {
+      const previous = this.pendingBackfillPromise.catch(() => 0);
+      const chained = previous.then(() => task()).finally(() => {
+        if (this.pendingBackfillPromise === chained) this.pendingBackfillPromise = null;
+      });
+      this.pendingBackfillPromise = chained;
+      return chained;
+    }
+    const chained = task().finally(() => {
+      if (this.pendingBackfillPromise === chained) this.pendingBackfillPromise = null;
+    });
+    this.pendingBackfillPromise = chained;
+    return chained;
+  }
+
+  async flushPendingBackfill(): Promise<void> {
+    let guard = 0;
+    while ((this.pendingBackfillPromise || this.hasPendingBackfill()) && guard < 8) {
+      guard += 1;
+      if (this.pendingBackfillPromise) {
+        await this.pendingBackfillPromise.catch(() => undefined);
+        continue;
+      }
+      const plan = this.buildRegistrationPlan([]);
+      if (plan.skip) break;
+      await this.startCooperativeBackfill(plan).catch(() => undefined);
+    }
+  }
+
+  hasPendingBackfill(): boolean {
+    try {
+      const state = this.inspectPrivacyState();
+      return state.pendingUnknown
+        || state.journalCorrupt
+        || state.inspection.case === 'B'
+        || state.inspection.pendingFilesExist
+        || state.needsMigration
+        || Boolean(this.memoryPending)
+        || Boolean(this.pendingBackfillPromise);
+    } catch {
+      return true;
+    }
+  }
+
+  recoverPendingScrub(opts: { confirmCorrupt?: boolean } = {}): Promise<void> {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown || state.journalCorrupt) {
+      if (opts.confirmCorrupt !== true) {
+        throw state.pendingUnknown ? privacyPendingUnknownError() : privacyJournalCorruptError();
+      }
+      this.recoverCorruptSync(state.inspection, state.liveSnapshot);
+      return Promise.resolve();
+    }
+    if (!state.pending && !state.inspection.pendingFilesExist && !state.needsMigration) return Promise.resolve();
+    const plan = this.buildRegistrationPlan([]);
+    if (plan.skip) return Promise.resolve();
+    return this.startCooperativeBackfill(plan).then(() => undefined);
+  }
+
+  private recoverCorruptSync(inspection: ScrubInspection, cleanSnapshot?: RedactionSnapshot): void {
+    const persistentPatterns = this.loadPersistentPatterns();
+    const persistentCharacters = this.loadPersistentCharacters();
+    const snapshot = cleanSnapshot ?? snapshotFromParts(persistentPatterns, persistentCharacters, false, { markerError: '无法生成安全的审计脱敏标记' });
+    const changed = this.backfillAuditSync(snapshot);
+    this.compactAfterBackfill(changed, true);
+    const completedGeneration = Math.max(
+      inspection.state?.completedGeneration ?? 0,
+      inspection.marker?.generation ?? 0,
+      ...inspection.residuals
+        .filter((residual) => residual.parseableWithGeneration && residual.generation !== undefined)
+        .map((residual) => residual.generation!),
+      0,
+    );
+    const warnings = [
+      '丢失 pending patterns（挂起脱敏模式登记）',
+      '丢失 pending session 删除（待删除会话登记）',
+    ];
+    console.error(`[audit-private] ${warnings.join('；')}`);
+    if (!this.inMemory) {
+      writeScrubState(scrubPaths(this.scrubBasePath), {
+        v: 2,
+        completedGeneration,
+        registryFingerprint: this.persistentFingerprint(),
+        completedAt: Date.now(),
+        corruptRecovery: true,
+      });
+      quarantineResidualFiles(scrubPaths(this.scrubBasePath), inspection.residualFiles, {
+        warnings: [
+          { type: 'lost_pending_patterns', message: warnings[0]! },
+          { type: 'lost_pending_sessions', message: warnings[1]! },
+        ],
+      });
+    } else {
+      this.memoryCompletedGeneration = Math.max(this.memoryCompletedGeneration, completedGeneration);
+    }
+    this.memoryPending = null;
+    this.lastInspection = null;
   }
 
   /**
@@ -806,7 +1184,10 @@ export class AuditStore {
   }
 
   async exportJsonl(): Promise<string> {
-    const ctx = this.redactions();
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    if (state.journalCorrupt) throw privacyJournalCorruptError();
+    const ctx = state.liveSnapshot;
     const rows = this.db.prepare('SELECT * FROM audit ORDER BY ts ASC').all() as AuditRow[];
     return rows.map((row) => JSON.stringify(this.mapRow(row, ctx))).join('\n');
   }
@@ -823,6 +1204,14 @@ export class AuditStore {
   async archive(options: {
     retentionDays?: number; maxRows?: number; archiveDir?: string; now?: number;
   } = {}): Promise<AuditArchiveResult> {
+    const privacyState = this.inspectPrivacyState();
+    if (privacyState.pendingUnknown) throw privacyPendingUnknownError();
+    if (privacyState.journalCorrupt) throw privacyJournalCorruptError();
+    if (privacyState.inspection.case === 'B' || privacyState.needsMigration) {
+      const error = new Error('审计隐私迁移或回填未完成，归档已阻断') as Error & { code?: string };
+      error.code = 'PRIVACY_MIGRATION_PENDING';
+      throw error;
+    }
     const retentionDays = options.retentionDays ?? AUDIT_RETENTION_DAYS;
     const maxRows = options.maxRows ?? AUDIT_MAX_ROWS;
     const now = options.now ?? Date.now();
