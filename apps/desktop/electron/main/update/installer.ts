@@ -192,6 +192,8 @@ export interface StartupVerdict {
   message: string;
   /** 机器可判定的分支标识（可选新增字段，不影响契约 §6 的调用形状）。 */
   reason?: string;
+  /** True when aborted mid-scan; no cleanup/audit/state should be applied. */
+  aborted?: boolean;
 }
 
 // ───────────────────────────── 哨兵 / 结果 / 链 记录 ─────────────────────────────
@@ -306,6 +308,8 @@ export interface PruneOptions {
    * 用于失败 / 过期现场：既要防止无限累积，又不能把人工回滚介质当成「超量」清掉。
    */
   byteCapOnly?: boolean;
+  /** Abort signal: stop before further deletions/audit/chain writes. */
+  signal?: AbortSignal;
 }
 
 export interface RecoverOptions {
@@ -320,6 +324,7 @@ export interface StartupVerifyOptions {
   audit?: AuditLike;
   logger?: LoggerLike;
   keep?: number;
+  signal?: AbortSignal;
 }
 
 type FileRead<T> =
@@ -1160,10 +1165,25 @@ export async function verifyStartupWith(
 ): Promise<StartupVerdict> {
   const nowMs = opts.now?.() ?? Date.now();
   const keep = opts.keep ?? DEFAULT_SNAPSHOT_KEEP;
+  const signal = opts.signal;
+  const isAborted = (): boolean => signal?.aborted === true;
+  const abortedVerdict = (s?: SentinelRecord): StartupVerdict => ({
+    ok: false,
+    pending: true,
+    txnId: s?.txnId ?? null,
+    targetVersion: s?.targetVersion ?? null,
+    reason: 'ABORTED',
+    aborted: true,
+    message: '启动自检已中止：未执行后续清理/审计，下次启动将完整重扫。',
+  });
 
+  if (isAborted()) return abortedVerdict();
   const sRead = await readSentinel(dataDir);
-  const chain = (event: Record<string, unknown>): Promise<void> =>
-    appendClientAuditChain(dataDir, event).then(() => undefined, () => undefined);
+  if (isAborted()) return abortedVerdict(sRead.status === 'ok' ? sRead.value : undefined);
+  const chain = (event: Record<string, unknown>): Promise<void> => {
+    if (isAborted()) return Promise.resolve();
+    return appendClientAuditChain(dataDir, event).then(() => undefined, () => undefined);
+  };
 
   if (sRead.status === 'absent') {
     return {
@@ -1181,7 +1201,9 @@ export async function verifyStartupWith(
     };
   }
   const s = sRead.value;
+  if (isAborted()) return abortedVerdict(s);
   const rRead = await readInstallResult(dataDir);
+  if (isAborted()) return abortedVerdict(s);
   const matched = rRead.status === 'ok' && resultMatchesSentinel(rRead.value, s) ? rRead.value : null;
   const expired = nowMs > s.expiresAt;
   const versionMatched = currentVersion === s.targetVersion;
@@ -1190,11 +1212,23 @@ export async function verifyStartupWith(
 
   // ① 明确成功
   if (matched && matched.ok === true && versionMatched) {
+    if (isAborted()) return abortedVerdict(s);
+    // R18 · 域1②的相邻格（刻意不 gated by 下限可信性，理由写在这里）：这一格只在"安装器真退出 0 且
+    // 运行版本已等于目标版本"时到达，删的是**已被更新的自己取代**的旧版本目录，判据是版本字符串相等 +
+    // 事务在场，从不消费 `lastSeenSequence`。因此"状态锚点不可信"（update-state.json 被改字节 / 读不动）
+    // 不会改变这里的取舍：把它一起关掉只会让 `pending/` 无限增长（§7.6 的保留策略反过来被破坏），
+    // 而与 I-70 那一类"以破坏的方式处置合法包"不是同一件事——那一条删的是**仍可能被安装**的那一份。
+    // 先执行保留清理并检查 abort：abort 后保留哨兵/结果，不写入完成审计。
+    const prune = await pruneRetainedDetailed(dataDir, keep, {
+      currentVersion, sentinel: null, audit: opts.audit, logger: opts.logger, now: () => nowMs, signal,
+    });
+    if (isAborted()) return abortedVerdict(s);
     // R13 · Minor：这两条 rm 原先 `.catch(() => undefined)` 之后照旧在结论里写"已清理"，
     // 等于把"没清掉"谎报成"清掉了"。哨兵没删掉会让下次启动再走一遍同一格（幂等，无害），
     // 但报告必须说实话——运维据此判断"这台机器的事务记录是否已收口"。
     let txnRecordsCleared = true;
     for (const p of [sentinelPath(dataDir), installResultPath(dataDir)]) {
+      if (isAborted()) return abortedVerdict(s);
       try {
         await rm(p, { force: true });
       } catch (err) {
@@ -1202,17 +1236,13 @@ export async function verifyStartupWith(
         try { opts.logger?.warn(`[startup-verify] 事务记录清理失败（安装判定不变，下次启动幂等重走本格）：${p}：${String(err)}`); } catch { /* ignore */ }
       }
     }
-    // R18 · 域1②的相邻格（刻意不 gated by 下限可信性，理由写在这里）：这一格只在"安装器真退出 0 且
-    // 运行版本已等于目标版本"时到达，删的是**已被更新的自己取代**的旧版本目录，判据是版本字符串相等 +
-    // 事务在场，从不消费 `lastSeenSequence`。因此"状态锚点不可信"（update-state.json 被改字节 / 读不动）
-    // 不会改变这里的取舍：把它一起关掉只会让 `pending/` 无限增长（§7.6 的保留策略反过来被破坏），
-    // 而与 I-70 那一类"以破坏的方式处置合法包"不是同一件事——那一条删的是**仍可能被安装**的那一份。
-    const prune = await pruneRetainedDetailed(dataDir, keep, {
-      currentVersion, sentinel: null, audit: opts.audit, logger: opts.logger, now: () => nowMs,
-    });
+    if (isAborted()) return abortedVerdict(s);
     await chain({ action: 'update.completed', txnId: s.txnId, from: s.fromVersion, to: s.targetVersion });
+    if (isAborted()) return abortedVerdict(s);
     await chain({ action: 'update.cleanup', txnId: s.txnId, scope: 'post-install', prune });
+    if (isAborted()) return abortedVerdict(s);
     await logUpdateEvent(opts.audit, 'update.completed', { txnId: s.txnId, version: s.targetVersion }, opts.logger);
+    if (isAborted()) return abortedVerdict(s);
     return {
       ok: true, pending: false, txnId: s.txnId, targetVersion: s.targetVersion, reason: 'INSTALL_OK',
       message: `升级完成：${s.fromVersion} → ${s.targetVersion}（安装器退出码 ${matched.exitCode ?? 0}）。`
@@ -1227,10 +1257,12 @@ export async function verifyStartupWith(
 
   // ② 安装器明确失败
   if (matched && matched.ok === false) {
+    if (isAborted()) return abortedVerdict(s);
     await chain({
       action: 'update.failed', txnId: s.txnId, stage: 'installer',
       exitCode: matched.exitCode ?? null, watchdogReason: matched.reason ?? null,
     });
+    if (isAborted()) return abortedVerdict(s);
     // 契约 §6 的两种「失败形态」要分开说：exitCode 为数字 ⇒ 安装器真的跑了并返回非 0；
     // exitCode 为 null ⇒ watchdog 在拉起/校验阶段就退出（安装可能根本没执行）。
     const message = matched.exitCode === null
@@ -1260,8 +1292,11 @@ export async function verifyStartupWith(
   //    只把 pending 置 false（= 不再提示），并保留全部恢复介质：
   //    只清哨兵（结果文件归 watchdog 单写，我们不越权删），包与快照一律不动（§7.9）。
   if (versionMatched && !matched) {
+    if (isAborted()) return abortedVerdict(s);
     await rm(sentinelPath(dataDir), { force: true }).catch(() => undefined);
+    if (isAborted()) return abortedVerdict(s);
     await chain({ action: 'update.cleanup', txnId: s.txnId, scope: 'result-unavailable-version-ok' });
+    if (isAborted()) return abortedVerdict(s);
     return {
       ok: false, pending: false, txnId: s.txnId, targetVersion: s.targetVersion,
       reason: 'RESULT_MISSING_BUT_VERSION_OK',
@@ -1273,15 +1308,19 @@ export async function verifyStartupWith(
 
   // ④ 无可用结果且已过期 ⇒ 幂等清理残留（只清哨兵本身，绝不碰包与快照）
   if (expired) {
-    await rm(sentinelPath(dataDir), { force: true }).catch(() => undefined);
-    await chain({ action: 'update.cleanup', txnId: s.txnId, scope: 'expired-sentinel' });
+    if (isAborted()) return abortedVerdict(s);
     // m11：反复失败 / 过期的安装会把 pending/ 与快照无限累积。这里只启用**字节上限**
     // （byteCapOnly），不动「按数量清旧包」：常规场景下人工回滚介质一个都不会少，
     // 只有在非保护累积超过 1.5× 包体时才驱逐最旧的失败残留与旧快照。
     const cap = await pruneRetainedDetailed(dataDir, keep, {
       currentVersion, sentinel: null, byteCapOnly: true,
-      audit: opts.audit, logger: opts.logger, now: () => nowMs,
+      audit: opts.audit, logger: opts.logger, now: () => nowMs, signal,
     });
+    if (isAborted()) return abortedVerdict(s);
+    await rm(sentinelPath(dataDir), { force: true }).catch(() => undefined);
+    if (isAborted()) return abortedVerdict(s);
+    await chain({ action: 'update.cleanup', txnId: s.txnId, scope: 'expired-sentinel' });
+    if (isAborted()) return abortedVerdict(s);
     const detail = rRead.status === 'invalid' ? `（结果文件亦不可解析：${rRead.detail}）` : '';
     const capNote = cap.byteCapApplied
       ? `另按 §7.9 字节上限（${cap.byteCapBytes}）释放了 ${cap.evictedForCap.length} 项旧残留：${cap.evictedForCap.join('、')}。`
@@ -1325,6 +1364,11 @@ export async function pruneRetainedDetailed(
     pendingSkipped: false, pendingRemoved: [], pendingKept: [],
     snapshotsRemoved: [], snapshotsKept: [], orphansRemoved: [], evictedForCap: [],
   };
+  const signal = opts.signal;
+  if (signal?.aborted) {
+    report.reason = 'ABORTED';
+    return report;
+  }
   const nowMs = opts.now?.() ?? Date.now();
   const byteCapOnly = opts.byteCapOnly === true;
 
@@ -1366,6 +1410,7 @@ export async function pruneRetainedDetailed(
       // 不再拿字符串相等另判。这样运行 `0.3.0` 时 `0.3.0+build.2` 这种「同版本不同构建元数据」的
       // 包会被判等、作为「恢复 / 人工重装的介质」保留（service.ts 注释的意图），而不是被当成旧包删掉；
       // 预发布（如 `0.3.0-beta.1`）也不会被误判成与正式版相等。
+      if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
       if (compareVersions(version, currentVersion) === 0) {
         report.pendingKept.push(version);
       } else {
@@ -1385,9 +1430,11 @@ export async function pruneRetainedDetailed(
   // 3) 快照：先清 `.tmp-*` 孤儿（abort 掉的半份快照，snapshot.ts 的原子发布保证它们永不可用），
   //    再按 manifest.createdAt 由新到旧保留 keep 份；哨兵引用的那一份无条件额外保留。
   for (const name of await listDir(snapshotsRoot(dataDir))) {
+    if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
     if (!name.startsWith(SNAPSHOT_TMP_PREFIX)) continue;
     const target = join(snapshotsRoot(dataDir), name);
     if (await olderThan(target, nowMs, ORPHAN_MIN_AGE_MS)) {
+      if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
       try {
         await rm(target, { recursive: true, force: true });
         report.orphansRemoved.push(target);
@@ -1399,10 +1446,12 @@ export async function pruneRetainedDetailed(
   // 3b) updates/ 根本身的 `.tmp-*` 原子写残骸（哨兵 / 结果写入中途崩溃留下的）。
   //     只碰 `.tmp-*` 前缀：pending-update.json / install-result.json / 审计链等一概不动。
   for (const name of await listDir(updatesDir(dataDir))) {
+    if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
     if (!name.startsWith(SNAPSHOT_TMP_PREFIX)) continue;
     if (join(updatesDir(dataDir), name) === snapshotsRoot(dataDir)) continue;
     const target = join(updatesDir(dataDir), name);
     if (await olderThan(target, nowMs, ORPHAN_MIN_AGE_MS)) {
+      if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
       try {
         await rm(target, { recursive: true, force: true });
         report.orphansRemoved.push(target);
@@ -1433,6 +1482,7 @@ export async function pruneRetainedDetailed(
         report.snapshotsKept.push(snap.txnId);
         continue;
       }
+      if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
       try {
         await rm(snap.path, { recursive: true, force: true });
         report.snapshotsRemoved.push(snap.txnId);
@@ -1446,7 +1496,9 @@ export async function pruneRetainedDetailed(
   // 4) m11 字节上限（§7.9「data/updates/ 总容量上限（如 1.5× 包体）」）。
   //    只作用于**非保护累积**：当前版本包、哨兵引用的快照、最新一份快照绝不驱逐；
   //    哨兵在场时 pending/ 整体跳过（与「回滚未完成前不得删旧包」同一保护）。
+  if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
   await applyByteCap(dataDir, snapshots, protectedTxnId, currentVersion, opts, report);
+  if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
 
   const summary = {
     pendingSkipped: report.pendingSkipped,
@@ -1458,10 +1510,12 @@ export async function pruneRetainedDetailed(
     bytesAfter: report.bytesAfter ?? null,
     evictedForCap: report.evictedForCap.length,
   };
-  await chainQuiet(dataDir, { action: 'update.cleanup', scope: 'pruneRetained', ...summary });
+  if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
   await logUpdateEvent(
     opts.audit, 'update.cleanup', { scope: 'pruneRetained', ...summary }, opts.logger,
   );
+  if (signal?.aborted) { report.reason = 'ABORTED'; return report; }
+  await chainQuiet(dataDir, { action: 'update.cleanup', scope: 'pruneRetained', ...summary });
   return report;
 }
 
@@ -1536,9 +1590,11 @@ async function removeStaleParts(
 ): Promise<void> {
   for (const version of await listDir(pendingRoot(dataDir))) {
     for (const name of await listDir(join(pendingRoot(dataDir), version))) {
+      if (opts.signal?.aborted) return;
       if (!name.endsWith('.part')) continue;
       const target = join(pendingRoot(dataDir), version, name);
       if (!(await olderThan(target, nowMs, ORPHAN_MIN_AGE_MS))) continue;
+      if (opts.signal?.aborted) return;
       // 与 pending/ 那一段同一条纪律：**删成功才记进 orphansRemoved**（R13 · Minor）。
       try {
         await rm(target, { force: true });
@@ -1563,6 +1619,7 @@ async function applyByteCap(
   opts: PruneOptions,
   report: PruneReport,
 ): Promise<void> {
+  if (opts.signal?.aborted) return;
   const explicit = Number.isFinite(opts.limitBytes) && (opts.limitBytes ?? 0) > 0
     ? Math.floor(opts.limitBytes!)
     : null;
@@ -1604,6 +1661,7 @@ async function applyByteCap(
   const candidates = [...pendingCandidates, ...snapshotCandidates];
 
   for (const candidate of candidates) {
+    if (opts.signal?.aborted) return;
     if (total <= cap) break;
     try {
       await rm(candidate.path, { recursive: true, force: true });

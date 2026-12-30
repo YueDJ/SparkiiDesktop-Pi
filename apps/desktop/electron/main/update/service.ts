@@ -1315,9 +1315,20 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           ? []
           : await scanPending(deps.dataDir, scanOpts(st, scanAbort.signal));
         if (isAborted()) return;
-        // 只有"被人动过"那两类现场抬 tamper 闩锁；读不动（EISDIR/EPERM…）是磁盘 / 权限现场，
-        // 抬闩锁会把它误报成"状态不可信"并让整次运行停用（R18 · Major-1 / R19 · Major-1 明令区分）。
-        if (destroyed || st.isTampered()) tamperLatched = true;
+        const nextTamperedLatch = tamperLatched || destroyed || st.isTampered();
+        const s = await settings();
+        if (isAborted()) return;
+        // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
+        // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger / signal 传进去。
+        // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒
+        // §7.7 / §7.9 要求的 `update.completed`、保留策略的 `update.cleanup` 在生产里**一条都不进 AuditStore**，
+        // 而既有那条"写 update.completed 与 update.cleanup 审计"的用例走的是 `verifyStartupWith(..., {audit})` 这条缝
+        // ⇒ 测试断的是缝、生产走的是包装器，全仓看不出差别。
+        if (isAborted()) return;
+        const verdict = await verifyStartupWith(deps.dataDir, deps.currentVersion, {
+          audit: auditLike, logger: loggerLike, signal: scanAbort.signal,
+        });
+        if (isAborted() || verdict.reason === 'ABORTED' || verdict.aborted === true) return;
         // 启动扫描是本进程里 MAC 破坏的第一个现场；不在这里落痕，运维就只能等第一次检查出网才看到。
         if (st.isTampered()) {
           if (isAborted()) return;
@@ -1326,8 +1337,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
             : 'state file fails MAC / shape check at startup scan');
           if (isAborted()) return;
         }
-        const s = await settings();
-        if (isAborted()) return;
+        // Commit shared state atomically only after verifyStartupWith completed without abort.
+        tamperLatched = nextTamperedLatch;
         state.stateTampered = tamperLatched;
         state.lastCheckedAt = p.lastCheckedAt;
         state.lastSuccessAt = p.lastSuccessAt;
@@ -1338,17 +1349,6 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         state.baseUrl = s.baseUrl || null;
         state.autoCheck = s.autoCheck;
         state.httpWarning = s.isHttp;
-        // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
-        // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger 传进去。
-        // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒
-        // §7.7 / §7.9 要求的 `update.completed`、保留策略的 `update.cleanup` 在生产里**一条都不进 AuditStore**，
-        // 而既有那条"写 update.completed 与 update.cleanup 审计"的用例走的是 `verifyStartupWith(..., {audit})` 这条缝
-        // ⇒ 测试断的是缝、生产走的是包装器，全仓看不出差别。
-        if (isAborted()) return;
-        const verdict = await verifyStartupWith(deps.dataDir, deps.currentVersion, {
-          audit: auditLike, logger: loggerLike,
-        });
-        if (isAborted()) return;
         if (state.stateTampered) {
           setPhase('error', 'STATE_TAMPERED');
           return;
@@ -1374,6 +1374,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
             reason: 'INSTALL_FAILED', subreason: verdict.reason ? String(verdict.reason).replace(/[^A-Z0-9_]/g, '').slice(0, 24) || 'INSTALL_FAILED' : 'INSTALL_FAILED',
             txnId: verdict.txnId, targetVersion: verdict.targetVersion, detail: verdict.message ?? '',
           }, loggerLike);
+          if (isAborted()) return;
           await chainQuiet({
             action: 'update.failed', reason: 'INSTALL_FAILED', txnId: verdict.txnId,
             targetVersion: verdict.targetVersion,

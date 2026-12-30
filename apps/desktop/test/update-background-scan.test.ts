@@ -9,6 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAuditThrottle } from '../electron/main/update/audit.js';
 import { pendingVersionDir, stateFilePath } from '../electron/main/update/dirs.js';
 import { verifyArtifactBytes } from '../electron/main/update/downloader.js';
+import {
+  auditChainPath, installResultPath, sentinelPath, verifyStartupWith,
+  type InstallResultRecord, type SentinelRecord,
+} from '../electron/main/update/installer.js';
 import { scanPending, verifyCompanion, type ScanOptions } from '../electron/main/update/local-artifacts.js';
 import { initUpdateService, type UpdateDeps } from '../electron/main/update/service.js';
 import type { ChannelJson, ReleaseJson } from '../electron/main/update/types.js';
@@ -84,7 +88,7 @@ function scanOpts(signal?: AbortSignal): ScanOptions & { audit: { append: Return
   };
 }
 
-function serviceDeps(dataDir: string, audit: { append: ReturnType<typeof vi.fn> }): UpdateDeps {
+function serviceDeps(dataDir: string, audit: { append: ReturnType<typeof vi.fn> }, over: Partial<UpdateDeps> = {}): UpdateDeps {
   return {
     dataDir,
     currentVersion: '0.1.0',
@@ -94,6 +98,7 @@ function serviceDeps(dataDir: string, audit: { append: ReturnType<typeof vi.fn> 
     audit: audit as unknown as UpdateDeps['audit'],
     sendEvent: vi.fn(),
     loadSettings: async () => ({ update: { baseUrl: '', autoCheck: false } }) as never,
+    ...over,
     saveSettings: async () => {},
     keyringSecret: async () => Buffer.alloc(32, 7),
     now: () => NOW,
@@ -101,6 +106,55 @@ function serviceDeps(dataDir: string, audit: { append: ReturnType<typeof vi.fn> 
     updater: null as never,
     freeDiskBytes: 10 ** 12,
   };
+}
+
+const HOUR = 3_600_000;
+const TTL = 30 * 60_000;
+const OLD_VERSION = '0.1.0';
+const TARGET_VERSION = '0.3.0';
+const PKG_SHA = createHash('sha512').update('pkg').digest('base64');
+
+function plantInstalledTxn(dir: string, opts: { expired?: boolean; withResult?: boolean; txnId?: string } = {}) {
+  const txnId = opts.txnId ?? 'txn-success';
+  const now = Date.now();
+  const snapshotPath = join(dir, 'updates', 'snapshots', txnId);
+  mkdirSync(snapshotPath, { recursive: true });
+  writeFileSync(join(snapshotPath, 'manifest.json'), JSON.stringify({
+    schemaVersion: 1, txnId, createdAt: now, files: [], excluded: ['updates'],
+  }));
+  const record: SentinelRecord = {
+    schemaVersion: 1,
+    txnId,
+    phase: 'watchdog-started',
+    fromVersion: OLD_VERSION,
+    targetVersion: TARGET_VERSION,
+    packageSha512: PKG_SHA,
+    artifactPath: join(pendingVersionDir(dir, TARGET_VERSION), NAME),
+    installDir: 'D:\\software\\SparkiiPi',
+    snapshotPath,
+    snapshotManifestPath: join(snapshotPath, 'manifest.json'),
+    resultPath: installResultPath(dir),
+    watchdogPath: join(dir, 'updates', 'update-watchdog.mjs'),
+    createdAt: now - HOUR,
+    expiresAt: opts.expired ? now - 1_000 : now + TTL,
+    writer: 'main',
+  };
+  mkdirSync(join(dir, 'updates'), { recursive: true });
+  writeFileSync(sentinelPath(dir), JSON.stringify(record, null, 2), 'utf8');
+  if (opts.withResult !== false) {
+    const result: InstallResultRecord = {
+      ok: true,
+      exitCode: 0,
+      targetVersion: TARGET_VERSION,
+      packageSha512: PKG_SHA,
+      parentGoneAt: new Date(now).toISOString(),
+      spawnedAt: new Date(now).toISOString(),
+      writtenAt: new Date(now).toISOString(),
+      writer: 'watchdog',
+    };
+    writeFileSync(installResultPath(dir), JSON.stringify(result, null, 2), 'utf8');
+  }
+  return { txnId, snapshotPath };
 }
 
 let dirs: string[] = [];
@@ -273,5 +327,168 @@ describe('P0-4 background scan / abort / B5', () => {
     expect(ipc).toContain('await s.whenReady()');
     expect(ipc).toContain("ipcMain.handle('sparkii:getAppVersion', withUpdateService(");
     expect(ipc).toContain('whenReady(): Promise<void>');
+  });
+});
+
+describe('P0-4 B2 verifyStartupWith abort + state commit atomicity', () => {
+  it('pre-aborted verifyStartupWith returns ABORTED without deleting or auditing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-pre-'));
+    dirs.push(dir);
+    const { snapshotPath } = plantInstalledTxn(dir);
+    const controller = new AbortController();
+    controller.abort();
+    const audit = { append: vi.fn(async () => ({})) };
+    const verdict = await verifyStartupWith(dir, TARGET_VERSION, { audit, signal: controller.signal });
+    expect(verdict).toMatchObject({ ok: false, pending: true, reason: 'ABORTED', aborted: true });
+    expect(existsSync(sentinelPath(dir))).toBe(true);
+    expect(existsSync(installResultPath(dir))).toBe(true);
+    expect(existsSync(snapshotPath)).toBe(true);
+    expect(existsSync(auditChainPath(dir))).toBe(false);
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it('abort during sentinel/result read (JSON parse) returns ABORTED with no side effects', async () => {
+    for (const abortAt of [1, 2]) {
+      const dir = mkdtempSync(join(tmpdir(), `sparkii-b2-read-${abortAt}-`));
+      dirs.push(dir);
+      const { snapshotPath } = plantInstalledTxn(dir);
+      const controller = new AbortController();
+      const originalParse = JSON.parse;
+      let parseCalls = 0;
+      const spy = vi.spyOn(JSON, 'parse').mockImplementation((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+        const parsed = originalParse(text, reviver);
+        parseCalls += 1;
+        if (parseCalls === abortAt) controller.abort();
+        return parsed;
+      });
+      const audit = { append: vi.fn(async () => ({})) };
+      const verdict = await verifyStartupWith(dir, TARGET_VERSION, { audit, signal: controller.signal });
+      spy.mockRestore();
+      expect(verdict).toMatchObject({ reason: 'ABORTED', aborted: true, pending: true });
+      expect(existsSync(sentinelPath(dir))).toBe(true);
+      expect(existsSync(installResultPath(dir))).toBe(true);
+      expect(existsSync(snapshotPath)).toBe(true);
+      expect(existsSync(auditChainPath(dir))).toBe(false);
+      expect(audit.append).not.toHaveBeenCalled();
+    }
+  });
+
+  it('abort during success-prune audit preserves sentinel/result and skips completed audit/chain', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-prune-audit-'));
+    dirs.push(dir);
+    const { snapshotPath } = plantInstalledTxn(dir);
+    const controller = new AbortController();
+    const audit = {
+      append: vi.fn(async () => {
+        if (audit.append.mock.calls.length === 1) controller.abort();
+        return {};
+      }),
+    };
+    const verdict = await verifyStartupWith(dir, TARGET_VERSION, { audit, signal: controller.signal });
+    expect(verdict).toMatchObject({ reason: 'ABORTED', aborted: true });
+    expect(existsSync(sentinelPath(dir))).toBe(true);
+    expect(existsSync(installResultPath(dir))).toBe(true);
+    expect(existsSync(snapshotPath)).toBe(true);
+    expect(existsSync(auditChainPath(dir))).toBe(false);
+    const actions = (audit.append.mock.calls as Array<[Record<string, unknown>]>).map((c) => c[0].action);
+    expect(actions).not.toContain('update.completed');
+    expect(audit.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('abort at prune entry leaves snapshots/sentinel/result intact with zero audit/chain', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-prune-entry-'));
+    dirs.push(dir);
+    const { snapshotPath } = plantInstalledTxn(dir);
+    let reads = 0;
+    const signal = {
+      get aborted() { reads += 1; return reads >= 5; },
+    } as unknown as AbortSignal;
+    const audit = { append: vi.fn(async () => ({})) };
+    const verdict = await verifyStartupWith(dir, TARGET_VERSION, { audit, signal, keep: 0 });
+    expect(verdict).toMatchObject({ reason: 'ABORTED', aborted: true });
+    expect(existsSync(sentinelPath(dir))).toBe(true);
+    expect(existsSync(installResultPath(dir))).toBe(true);
+    expect(existsSync(snapshotPath)).toBe(true);
+    expect(existsSync(auditChainPath(dir))).toBe(false);
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it('expired branch abort during prune preserves sentinel and writes no chain', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-expired-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir, { expired: true, withResult: false });
+    const controller = new AbortController();
+    const audit = {
+      append: vi.fn(async () => {
+        if (audit.append.mock.calls.length === 1) controller.abort();
+        return {};
+      }),
+    };
+    const verdict = await verifyStartupWith(dir, OLD_VERSION, { audit, signal: controller.signal });
+    expect(verdict).toMatchObject({ reason: 'ABORTED', aborted: true });
+    expect(existsSync(sentinelPath(dir))).toBe(true);
+    expect(existsSync(auditChainPath(dir))).toBe(false);
+    expect(audit.append).toHaveBeenCalledTimes(1);
+  });
+
+  it('startupScan abort injected during verifyStartupWith leaves txn records/chain/state untouched; next instance rescans', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-service-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir);
+    const sendEvent = vi.fn();
+    const holder: { svc?: ReturnType<typeof initUpdateService> } = {};
+    const audit = {
+      append: vi.fn(async () => {
+        if (audit.append.mock.calls.length === 1) void holder.svc?.shutdown();
+        return {};
+      }),
+    };
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      sendEvent,
+      loadSettings: async () => ({ update: { baseUrl: '', autoCheck: true } }) as never,
+    }));
+    holder.svc = svc;
+    await svc.startupScan();
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    expect(existsSync(sentinelPath(dir))).toBe(true);
+    expect(existsSync(installResultPath(dir))).toBe(true);
+    expect(existsSync(auditChainPath(dir))).toBe(false);
+    const actions = (audit.append.mock.calls as Array<[Record<string, unknown>]>).map((c) => c[0].action);
+    expect(actions).not.toContain('update.completed');
+    expect(sendEvent).not.toHaveBeenCalled();
+    const state = await svc.getState();
+    expect(state.local).toBeNull();
+    expect(state.phase).toBe('idle');
+
+    // A fresh instance rescans completely and cleans the completed txn.
+    const audit2 = { append: vi.fn(async () => ({})) };
+    const svc2 = initUpdateService(serviceDeps(dir, audit2, { currentVersion: TARGET_VERSION }));
+    await svc2.startupScan();
+    expect(existsSync(sentinelPath(dir))).toBe(false);
+    expect(existsSync(installResultPath(dir))).toBe(false);
+    const completed = (audit2.append.mock.calls as Array<[Record<string, unknown>]>).some((c) => c[0].action === 'update.completed');
+    expect(completed).toBe(true);
+  });
+
+  it('mirror abort before enforceFloorFromMirror write prevents state rebuild/audit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-mirror-'));
+    dirs.push(dir);
+    const holder: { svc?: ReturnType<typeof initUpdateService> } = {};
+    const audit = { append: vi.fn(async () => ({})) };
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      seqMirror: {
+        read: async () => {
+          void holder.svc?.shutdown();
+          return { sequence: 5, nonce: 'mirror-nonce' };
+        },
+        write: async () => {},
+      },
+    }));
+    holder.svc = svc;
+    await svc.startupScan();
+    expect(existsSync(stateFilePath(dir))).toBe(false);
+    expect(audit.append).not.toHaveBeenCalled();
   });
 });

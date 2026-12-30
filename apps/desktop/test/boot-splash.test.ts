@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createAppWindowOptions,
+  createSplashWindowOptions,
+  lockSplashNavigation,
+} from '../electron/main/boot-window.js';
 
 const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = join(desktopRoot, '..', '..');
@@ -25,7 +30,7 @@ describe('boot splash (P0-3)', () => {
 
   it('loads the splash before provisioning/assembly and keeps an inline dev fallback', () => {
     const src = read('apps/desktop/electron/main/index.ts');
-    const splashIndex = src.indexOf('await loadBootSplash(win, devServerUrl)');
+    const splashIndex = src.indexOf('await loadBootSplash(splashWin, devServerUrl)');
     const ensureIndex = src.indexOf('ensureSearchTools(process.env');
     const assembleIndex = src.indexOf('rt = await assemble(');
     expect(splashIndex).toBeGreaterThan(0);
@@ -35,6 +40,59 @@ describe('boot splash (P0-3)', () => {
     expect(src).toContain('data:text/html;charset=utf-8');
     expect(src).toContain('VITE_DEV_SERVER_URL');
     expect(src).toContain('showBootError');
+  });
+
+  it('builds a splash window without preload and locks its navigation before loading', () => {
+    const splash = createSplashWindowOptions({ backgroundColor: '#fff' });
+    expect(splash.webPreferences).toMatchObject({
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    });
+    expect(splash.webPreferences).not.toHaveProperty('preload');
+    const appWin = createAppWindowOptions({ backgroundColor: '#fff', preloadPath: 'C:/preload/index.cjs' });
+    expect(appWin.webPreferences).toMatchObject({
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: 'C:/preload/index.cjs',
+    });
+
+    let openHandler: ((details: { url: string }) => { action: string }) | undefined;
+    let navigateListener: ((event: { preventDefault(): void }, url: string) => void) | undefined;
+    const fakeContents = {
+      setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => { action: 'deny' }) => {
+        openHandler = handler;
+      }),
+      on: vi.fn((event: string, listener: (event: { preventDefault(): void }, url: string) => void) => {
+        if (event === 'will-navigate') navigateListener = listener;
+        return fakeContents;
+      }),
+    };
+    lockSplashNavigation(fakeContents);
+    expect(fakeContents.setWindowOpenHandler).toHaveBeenCalledTimes(1);
+    expect(openHandler!({ url: 'https://evil.example/' })).toEqual({ action: 'deny' });
+    const preventDefault = vi.fn();
+    navigateListener!({ preventDefault }, 'https://evil.example/');
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  it('index uses a dedicated no-preload splash window and only creates the preload app window after assemble', () => {
+    const src = read('apps/desktop/electron/main/index.ts');
+    const splashCreate = src.indexOf('new BrowserWindow(createSplashWindowOptions(');
+    const lockIndex = src.indexOf('lockSplashNavigation(splashWin.webContents');
+    const loadSplashIndex = src.indexOf('await loadBootSplash(splashWin, devServerUrl)');
+    const assembleIndex = src.indexOf('rt = await assemble(');
+    const appCreate = src.indexOf('new BrowserWindow(createAppWindowOptions(');
+    const splashClose = src.indexOf('splashWin.destroy()');
+    expect(splashCreate).toBeGreaterThan(0);
+    expect(lockIndex).toBeGreaterThan(splashCreate);
+    expect(loadSplashIndex).toBeGreaterThan(lockIndex);
+    expect(assembleIndex).toBeGreaterThan(loadSplashIndex);
+    expect(appCreate).toBeGreaterThan(assembleIndex);
+    expect(splashClose).toBeGreaterThan(appCreate);
+    expect(src).not.toContain('loadBootSplash(win,');
+    expect(src).not.toContain('webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, \'../preload/index.cjs\') }');
   });
 
   it('logs provisioning start/complete, starts tools independently, and aborts on quit', () => {

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assemble, schedulePrivacyRecovery, type Runtime } from './runtime.js';import { registerIpc } from './ipc.js';
 import { startRadarNetworkRecovery } from './radar-network-recovery.js';
+import { createAppWindowOptions, createSplashWindowOptions, lockSplashNavigation } from './boot-window.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { recordError } from './error-store.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
@@ -35,6 +36,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let rt: Runtime;
 let win: BrowserWindow | null = null;
+let splashWin: BrowserWindow | null = null;
 /** §7.7 步骤 1：更新退出专用标志。before-quit 钩子据此放行，不再 preventDefault。 */
 const isUpdating: { value: boolean } = { value: false };
 let updateService: UpdateService | null = null;
@@ -349,6 +351,7 @@ app.whenReady().then(async () => {
   const dataDir = process.env.SPARKII_DATA_DIR ?? defaultDataDir();
   mkdirSync(dataDir, { recursive: true });
   let logger: Logger | null = null;
+  let appPageReady = false;
   try {
     logger = new Logger(join(dataDir, 'logs'), !app.isPackaged);
     logger.onWriteError = (op, error) => {
@@ -361,22 +364,14 @@ app.whenReady().then(async () => {
     const settings = await loadSettings(dataDir);
     logger.level = settings.logLevel ?? 'info';
 
-    // Show the splash window before any runtime provisioning or heavy assembly.
+    // Show a dedicated splash window (no preload/API) before provisioning or heavy assembly.
     const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-    win = new BrowserWindow({
-      width: 1280,
-      height: 820,
-      minWidth: 960,
-      minHeight: 640,
-      frame: false,
-      title: 'Sparkii',
-      autoHideMenuBar: true,
-      show: false,
-      backgroundColor: sparkiiLight.color.bg,
+    splashWin = new BrowserWindow(createSplashWindowOptions({
       icon: resolveWindowIcon(),
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: join(__dirname, '../preload/index.cjs') },
-    });
-    await loadBootSplash(win, devServerUrl);
+      backgroundColor: sparkiiLight.color.bg,
+    }));
+    lockSplashNavigation(splashWin.webContents as unknown as Parameters<typeof lockSplashNavigation>[0]);
+    await loadBootSplash(splashWin, devServerUrl);
 
     // Abort in-flight provisioning child processes on quit (keep partial dirs for retry).
     const provisionAbort = new AbortController();
@@ -470,6 +465,12 @@ app.whenReady().then(async () => {
     });
     attachRecovery(rt, logger);
 
+    // Application window (preload only attached here, after assemble, right before the app page loads).
+    win = new BrowserWindow(createAppWindowOptions({
+      icon: resolveWindowIcon(),
+      backgroundColor: sparkiiLight.color.bg,
+      preloadPath: join(__dirname, '../preload/index.cjs'),
+    }));
     registerIpc(rt, () => (win && !win.isDestroyed() ? win : null), logger);
     if (rt.radarSyncCoordinator) {
       const sync = rt.radarSyncCoordinator;
@@ -565,15 +566,15 @@ app.whenReady().then(async () => {
       openExternalIfWeb(url);
     });
 
-    try {
-      if (devServerUrl) await win.loadURL(devServerUrl);
-      else await win.loadFile(join(__dirname, '../../dist/index.html'));
-      await applyWindowBackground(win);
-    } finally {
-      if (!win.isDestroyed()) win.show();
-      markFirstPaint();
-      schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
-    }
+    if (devServerUrl) await win.loadURL(devServerUrl);
+    else await win.loadFile(join(__dirname, '../../dist/index.html'));
+    await applyWindowBackground(win);
+    if (!win.isDestroyed()) win.show();
+    appPageReady = true;
+    if (splashWin && !splashWin.isDestroyed()) splashWin.destroy();
+    splashWin = null;
+    markFirstPaint();
+    schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
     const scrubTimer = setTimeout(() => {
       void knowledgeScrub.sweep().catch((e) => {
         void logger!.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
@@ -585,6 +586,10 @@ app.whenReady().then(async () => {
     try {
       await logger?.log({ level: 'error', msg: 'startup failed', ctx: { error: message } });
     } catch { /* logging must not mask startup failure */ }
-    await showBootError(win, message);
+    if (!appPageReady && win && !win.isDestroyed()) {
+      try { win.destroy(); } catch { /* ignore cleanup failure */ }
+    }
+    const bootTarget = splashWin && !splashWin.isDestroyed() ? splashWin : win;
+    await showBootError(bootTarget, message);
   }
 });
