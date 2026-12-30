@@ -674,8 +674,16 @@ export class ErrorStore {
 
   private recoverCorruptSync(refresh: PrivacyRefreshResult): void {
     const disk = refresh.diskSnapshot;
-    const cleanSnapshot = refresh.snapshot;
-    this.applyErrorRowsBackfill(cleanSnapshot, true);
+    const mergedSnapshot = snapshotFromParts(
+      [...disk.patterns, ...refresh.snapshot.patterns],
+      [...disk.characters, ...refresh.snapshot.characters],
+      disk.physicalNewline || refresh.snapshot.physicalNewline,
+      { markerError: '隐私脱敏输出仍包含登记模式' },
+    );
+    const diskFingerprint = registryFingerprintParts(disk.patterns, disk.characters, disk.physicalNewline);
+    const mergedFingerprint = registryFingerprintParts(mergedSnapshot.patterns, mergedSnapshot.characters, mergedSnapshot.physicalNewline);
+    if (diskFingerprint !== mergedFingerprint) this.redactions.persistRegistry(mergedSnapshot);
+    this.applyErrorRowsBackfill(mergedSnapshot, true);
     const inspection = refresh.inspection;
     const completedGeneration = Math.max(
       inspection.state?.completedGeneration ?? 0,
@@ -693,7 +701,7 @@ export class ErrorStore {
     writeScrubState(scrubPaths(this.scrubBasePath), {
       v: 2,
       completedGeneration,
-      registryFingerprint: registryFingerprintParts(disk.patterns, disk.characters, disk.physicalNewline),
+      registryFingerprint: mergedFingerprint,
       completedAt: Date.now(),
       corruptRecovery: true,
     });

@@ -188,6 +188,9 @@ export class PrivacyRedactions {
 
   private mergeInspectionPending(inspection: ScrubInspection): PendingData | null {
     let pending = inspection.case === 'B' ? inspection.pending ?? null : null;
+    if (!pending && inspection.case === 'C' && inspection.validCopies.length > 0) {
+      for (const copy of inspection.validCopies) pending = mergePendingData(pending, copy);
+    }
     if (this.memoryPending) {
       const memoryHasParts = this.memoryPending.pendingPatterns.length > 0
         || this.memoryPending.pendingCharacters.length > 0
@@ -622,10 +625,16 @@ export class PrivacyRedactions {
         '丢失 pending session 删除（待删除会话登记）',
       ];
       opts.warnings?.(new Error(warnings.join('；')));
+      const mergedSnapshot = snapshotFromParts(
+        [...result.diskSnapshot.patterns, ...result.snapshot.patterns],
+        [...result.diskSnapshot.characters, ...result.snapshot.characters],
+        result.diskSnapshot.physicalNewline || result.snapshot.physicalNewline,
+      );
+      if (registryFingerprint(mergedSnapshot) !== result.diskFingerprint) this.persistRegistry(mergedSnapshot);
       writeScrubState(paths, {
         v: 2,
         completedGeneration,
-        registryFingerprint: this.registryFingerprint(),
+        registryFingerprint: registryFingerprint(mergedSnapshot),
         completedAt: Date.now(),
         corruptRecovery: true,
       });

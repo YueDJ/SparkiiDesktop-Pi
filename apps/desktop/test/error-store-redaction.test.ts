@@ -167,9 +167,9 @@ describe('ErrorStore read-path redaction and pending journal', () => {
   });
   it('unknown residual + valid pending copy blocks Error reads instead of leaking unknown plaintext', () => {
     const { dir, path } = tempDb();
-    const secret1 = 'P0A_ERROR_B1_KNOWN';
-    const secret2 = 'P0A_ERROR_B1_PENDING_ONLY';
-    const secret3 = 'P0A_ERROR_B1_UNKNOWN_ONLY';
+    const secret1 = 'REVIEW_ALPHA_KNOWN';
+    const secret2 = 'REVIEW_BETA_PENDINGONLY';
+    const secret3 = 'REVIEW_GAMMA_UNKNOWNONLY';
     const store = new ErrorStore(path);
     store.append({ id: 'r1', message: `known ${secret1}`, source: 'x', createdAt: Date.now() });
     store.redactTexts([secret1]);
@@ -189,6 +189,8 @@ describe('ErrorStore read-path redaction and pending journal', () => {
     reopened.recoverPendingScrub({ confirmCorrupt: true });
     expect(existsSync(`${path}.scrub-unknown-new.json`)).toBe(false);
     expect(readdirSync(dir).some((name) => name.startsWith('.corrupt-'))).toBe(true);
+    expect(JSON.stringify(reopened.listReadOnly())).not.toContain(secret2);
+    reopened.append({ id: 'future', message: `future ${secret2}`, source: 'x', createdAt: Date.now() });
     expect(JSON.stringify(reopened.listReadOnly())).not.toContain(secret2);
     reopened.close();
   });

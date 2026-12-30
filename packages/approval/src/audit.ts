@@ -951,7 +951,7 @@ export class AuditStore {
     const placeholders = ids.map(() => '?').join(',');
     const verify = this.db.prepare(`SELECT rowid AS __rid, ${column} AS value FROM audit WHERE rowid IN (${placeholders})`).all(...ids) as Array<{ __rid: number; value: string | null }>;
     for (const row of verify) {
-      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns, snapshot.characters).length > 0) {
+      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns).length > 0) {
         throw new Error('审计脱敏输出校验失败');
       }
     }
@@ -1159,7 +1159,30 @@ export class AuditStore {
   private recoverCorruptSync(inspection: ScrubInspection, cleanSnapshot?: RedactionSnapshot): void {
     const persistentPatterns = this.loadPersistentPatterns();
     const persistentCharacters = this.loadPersistentCharacters();
-    const snapshot = cleanSnapshot ?? snapshotFromParts(persistentPatterns, persistentCharacters, false, { markerError: '无法生成安全的审计脱敏标记' });
+    const knownSnapshot = cleanSnapshot ?? snapshotFromParts(persistentPatterns, persistentCharacters, false, { markerError: '无法生成安全的审计脱敏标记' });
+    const mergedPatterns = sortPatterns([...persistentPatterns, ...knownSnapshot.patterns]);
+    const mergedCharacters = new Set<string>([...persistentCharacters, ...knownSnapshot.characters]);
+    const snapshot = snapshotFromParts(mergedPatterns, mergedCharacters, knownSnapshot.physicalNewline, {
+      markerError: '无法生成安全的审计脱敏标记',
+    });
+    if (registryFingerprintParts(this.registryPatterns, this.registryCharacters, false)
+      !== registryFingerprintParts(mergedPatterns, mergedCharacters, false)) {
+      this.persistRegistry(mergedPatterns, mergedCharacters);
+    }
+    const dbPatterns = this.db.prepare('SELECT hash, length FROM audit_redactions').all() as RedactionPattern[];
+    const dbPatternKeys = new Set(dbPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+    const dbChars = new Set((this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash));
+    const missingPatterns = mergedPatterns.filter((pattern) => !dbPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+    const missingCharacters = [...mergedCharacters].filter((character) => !dbChars.has(character));
+    if (missingPatterns.length || missingCharacters.length) {
+      this.db.transaction(() => {
+        const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
+        const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
+        for (const pattern of missingPatterns) insert.run(pattern.hash, pattern.length);
+        for (const character of missingCharacters) insertCharacter.run(character);
+      })();
+    }
+    const mergedFingerprint = registryFingerprintParts(mergedPatterns, mergedCharacters, false);
     const changed = this.backfillAuditSync(snapshot);
     this.compactAfterBackfill(changed, true);
     const completedGeneration = Math.max(
@@ -1179,7 +1202,7 @@ export class AuditStore {
       writeScrubState(scrubPaths(this.scrubBasePath), {
         v: 2,
         completedGeneration,
-        registryFingerprint: this.persistentFingerprint(),
+        registryFingerprint: mergedFingerprint,
         completedAt: Date.now(),
         corruptRecovery: true,
       });

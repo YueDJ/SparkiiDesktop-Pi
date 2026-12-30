@@ -624,7 +624,14 @@ export class Logger {
 
   private confirmCorruptSync(inspection: ScrubInspection, diskSnapshot: RedactionSnapshot, cleanSnapshot: RedactionSnapshot = diskSnapshot): void {
     const sessionHashes = new Set<string>();
-    this.applyBackfillSync(cleanSnapshot, { sessionIdHashes: sessionHashes, removePrompt: true });
+    const mergedSnapshot = snapshotFromParts(
+      [...diskSnapshot.patterns, ...cleanSnapshot.patterns],
+      [...diskSnapshot.characters, ...cleanSnapshot.characters],
+      diskSnapshot.physicalNewline || cleanSnapshot.physicalNewline,
+    );
+    const mergedFingerprint = registryFingerprintParts(mergedSnapshot.patterns, mergedSnapshot.characters, mergedSnapshot.physicalNewline);
+    if (!snapshotPartsEqual(mergedSnapshot, diskSnapshot)) this.redactions.persistRegistry(mergedSnapshot);
+    this.applyBackfillSync(mergedSnapshot, { sessionIdHashes: sessionHashes, removePrompt: true });
     const completedGeneration = Math.max(
       inspection.state?.completedGeneration ?? 0,
       inspection.marker?.generation ?? 0,
@@ -642,9 +649,10 @@ export class Logger {
     writeScrubState(this.paths, {
       v: 2,
       completedGeneration,
-      registryFingerprint: registryFingerprintParts(diskSnapshot.patterns, diskSnapshot.characters, diskSnapshot.physicalNewline),
+      registryFingerprint: mergedFingerprint,
       completedAt: Date.now(),
       corruptRecovery: true,
+      logCheckpoints: this.captureLogCheckpoints(),
     });
     quarantineResidualFiles(this.paths, inspection.residualFiles, {
       warnings: [
@@ -1051,7 +1059,7 @@ export class Logger {
       this.rewrite(lines, segment.path, snapshot);
       rewritten = true;
     }
-    if (rewritten || (checkpointsNeedUpdate && refresh.stateExists)) {
+    if (rewritten || checkpointsNeedUpdate) {
       writeScrubState(this.paths, {
         v: 2,
         completedGeneration: refresh.state?.completedGeneration ?? 0,
@@ -1171,6 +1179,7 @@ export class Logger {
         for (const part of parts) pendingLines.push(part);
         while (pendingLines.length >= 200) await flushBatch();
       }
+      carry += decoder.end();
       if (carry.length > 0) {
         pendingLines.push(carry);
         changed = true;
@@ -1259,9 +1268,11 @@ export class Logger {
         }
         if (mutated) {
           const after = this.getRefresh();
-          if (after.pendingUnknown || after.journalCorrupt || after.pending
-            || after.inspection.pendingFilesExist) return;
+          if (after.pendingUnknown || after.journalCorrupt) return;
+          if (after.pending || after.inspection.pendingFilesExist) continue;
           if (after.state && after.state.registryFingerprint !== after.diskFingerprint) return;
+          // prompt-only 冻结产生了新历史段，清理成功后按正常 5 段硬上限裁剪，再写 checkpoint state。
+          this.pruneToCap();
           writeScrubState(this.paths, {
             v: 2,
             completedGeneration: Math.max(after.state?.completedGeneration ?? 0, refresh.state?.completedGeneration ?? 0),

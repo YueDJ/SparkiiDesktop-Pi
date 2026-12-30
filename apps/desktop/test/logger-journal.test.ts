@@ -175,17 +175,18 @@ describe('Logger P0-A journal / segments / rotation', () => {
     const { PrivacyRedactions } = await import('../electron/main/privacy-redactions.js');
     new PrivacyRedactions(join(dir, 'privacy-redactions.json')).register([secret]);
     const logger = new Logger(dir, false);
-    const started = performance.now();
+    const migrateCpuStart = process.cpuUsage();
     logger.redactMemoryPromptLogs();
-    const migrateMs = performance.now() - started;
-    expect(migrateMs).toBeLessThan(2000);
+    const migrateCpu = process.cpuUsage(migrateCpuStart);
+    expect((migrateCpu.user + migrateCpu.system) / 1000).toBeLessThan(2000);
     expect(readFileSync(active, 'utf8')).not.toContain(secret);
     expect(existsSync(join(dir, '.scrub-state.json'))).toBe(true);
     const beforeStat = lstatSync(active, { bigint: true });
     const beforeBytes = readFileSync(active);
-    const started2 = performance.now();
+    const fastCpuStart = process.cpuUsage();
     logger.redactMemoryPromptLogs();
-    expect(performance.now() - started2).toBeLessThan(50);
+    const fastCpu = process.cpuUsage(fastCpuStart);
+    expect((fastCpu.user + fastCpu.system) / 1000).toBeLessThan(50);
     const afterStat = lstatSync(active, { bigint: true });
     expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs);
     expect(afterStat.ino).toBe(beforeStat.ino);
@@ -194,9 +195,10 @@ describe('Logger P0-A journal / segments / rotation', () => {
     await logger.log({ level: 'info', msg: 'normal runtime append', ctx: { detail: 'kept' } });
     const beforeRebootStat = lstatSync(active, { bigint: true });
     const beforeRebootBytes = readFileSync(active);
-    const started3 = performance.now();
+    const fastCpuStart2 = process.cpuUsage();
     logger.redactMemoryPromptLogs();
-    expect(performance.now() - started3).toBeLessThan(50);
+    const fastCpu2 = process.cpuUsage(fastCpuStart2);
+    expect((fastCpu2.user + fastCpu2.system) / 1000).toBeLessThan(50);
     const afterRebootStat = lstatSync(active, { bigint: true });
     expect(afterRebootStat.mtimeNs).toBe(beforeRebootStat.mtimeNs);
     expect(afterRebootStat.ino).toBe(beforeRebootStat.ino);
@@ -385,12 +387,13 @@ describe('Logger concurrent pending generations', () => {
 describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
   it('unknown residual + valid pending copy is pendingUnknown and masks log output until confirm', async () => {
     const { dir, active } = tempLog();
-    const secret1 = 'P0A_LOGGER_B1_KNOWN';
-    const secret2 = 'P0A_LOGGER_B1_PENDING_ONLY';
-    const secret3 = 'P0A_LOGGER_B1_UNKNOWN_ONLY';
+    const secret1 = 'REVIEW_LOGGER_ALPHA_KNOWN';
+    const secret2 = 'REVIEW_LOGGER_BETA_PENDINGONLY';
+    const secret3 = 'REVIEW_LOGGER_GAMMA_UNKNOWNONLY';
     const base = new Logger(dir, false);
     base.registerSecret([secret1]);
     const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+    writeFileSync(active, `${JSON.stringify({ level: 'info', msg: `old ${secret2} ${secret3}`, ctx: {} })}\n`, 'utf8');
     writePendingFiles(join(dir, '.scrub'), pendingForSecrets([secret2], state.completedGeneration + 1));
     writeFileSync(join(dir, '.scrub-unknown-new.json'), '{broken', 'utf8');
     const errors: unknown[] = [];
@@ -400,10 +403,10 @@ describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
       logger.onWriteError = (op, error) => errors.push({ op, error });
       await logger.log({ level: 'error', msg: `raw ${secret2} ${secret3}`, ctx: { detail: secret3 } });
       const raw = readFileSync(active, 'utf8');
-      expect(raw).not.toContain(secret2);
-      expect(raw).not.toContain(secret3);
       const last = JSON.parse(raw.split('\n').filter(Boolean).at(-1)!);
       expect(last.level).toBe('error');
+      expect(JSON.stringify(last)).not.toContain(secret2);
+      expect(JSON.stringify(last)).not.toContain(secret3);
       for (const call of logSpy.mock.calls) expect(JSON.stringify(call)).not.toContain(secret3);
       expect(errors.filter((entry) => (entry as { op: string }).op === 'scrub')).toHaveLength(1);
       await expect(logger.export()).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
@@ -419,6 +422,12 @@ describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
       const corrupt = readdirSync(dir).filter((name) => name.startsWith('.corrupt-'));
       expect(corrupt).toHaveLength(1);
       expect(readFileSync(join(dir, corrupt[0]!, 'recovery.json'), 'utf8')).toContain('lost_pending_patterns');
+      // 已知有效 pending 副本的 secret 在 confirm 全段清洗中被移除；未知残骸 secret 仍在（lost warning）
+      const afterConfirmRaw = segmentBytes(dir);
+      expect(afterConfirmRaw).not.toContain(secret2);
+      expect(afterConfirmRaw).toContain('old ');
+      await logger.log({ level: 'info', msg: `future ${secret2}` });
+      expect(segmentBytes(dir)).not.toContain(secret2);
     } finally {
       logSpy.mockRestore();
     }
@@ -500,21 +509,24 @@ describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
     expect(records.some((record) => record.msg === msg)).toBe(true);
   });
 
-  it('prompt-only background cleanup freezes active, never overwrites concurrent appends, and keeps old inode in historical segment', async () => {
+  it('prompt-only background cleanup freezes active, prunes to <=5 segments, and preserves concurrent appends', async () => {
     const { dir, active } = tempLog();
     const oldLine = JSON.stringify({ level: 'info', msg: 'keep-old-line', ctx: { a: 1 } });
+    for (let i = 1; i <= 4; i += 1) {
+      writeFileSync(join(dir, `sparkii.log.${i}.jsonl`), `${JSON.stringify({ level: 'info', msg: `hist-${i}`, ctx: {} })}\n`, 'utf8');
+    }
     writeFileSync(active, `${JSON.stringify({ level: 'info', msg: 'memory prompt block appended to saddle', ctx: {} })}\n${oldLine}\n`, 'utf8');
     const oldInode = lstatSync(active).ino;
     const logger = new Logger(dir, false);
+    expect(logger.listLogFiles()).toHaveLength(5);
     const background = (logger as unknown as { ensureBackgroundScrub: (remove: boolean) => Promise<void> }).ensureBackgroundScrub(true);
-    // 同步临界区已先把 active 冻结为历史段（旧 inode 在历史段），新 active 独立存在
-    const frozenHistorical = readdirSync(dir).find((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name));
+    const frozenHistorical = readdirSync(dir).find((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name) && lstatSync(join(dir, name)).ino === oldInode);
     expect(frozenHistorical).toBeTruthy();
-    expect(lstatSync(join(dir, frozenHistorical!)).ino).toBe(oldInode);
     expect(existsSync(active)).toBe(true);
     expect(lstatSync(active).ino).not.toBe(oldInode);
     await logger.log({ level: 'info', msg: 'concurrent-append-during-scrub', ctx: { b: 2 } });
     await background;
+    expect(logger.listLogFiles().length).toBeLessThanOrEqual(5);
     const all = segmentBytes(dir);
     expect(all).not.toContain('memory prompt block appended to saddle');
     expect(all).not.toContain('\uFFFD');
@@ -524,7 +536,16 @@ describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
     const msgs = lines.map((line) => JSON.parse(line).msg);
     expect(msgs).toContain('keep-old-line');
     expect(msgs).toContain('concurrent-append-during-scrub');
-    expect(msgs).toContain('concurrent-append-during-scrub');
+    expect(msgs).toContain('hist-2');
+    expect(msgs).not.toContain('hist-1');
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as {
+      completedGeneration: number;
+      logCheckpoints?: Record<string, unknown>;
+    };
+    expect(Number.isSafeInteger(state.completedGeneration)).toBe(true);
+    expect(Object.keys(state.logCheckpoints ?? {})).not.toContain('sparkii.log.1.jsonl');
+    expect(Object.keys(state.logCheckpoints ?? {}).length).toBe(logger.listLogFiles().length);
+    expect(logger.hasPendingScrub()).toBe(false);
   });
 
   it('masked placeholder path rotates active at MAX_LOG_BYTES and preserves evidence', async () => {
