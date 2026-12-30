@@ -92,7 +92,7 @@ function dirSizeAndCount(dir) {
   for (const file of files) {
     try { bytes += statSync(file).size; } catch { /* best effort */ }
   }
-  return { bytes, files };
+  return { bytes, files: files.length };
 }
 
 function toPosix(value) { return value.replace(/\\/g, '/'); }

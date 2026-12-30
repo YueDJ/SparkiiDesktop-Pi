@@ -182,6 +182,8 @@ describe('P1-1 prune packaged artifacts (asar + unpacked)', () => {
 
     const result = await prunePackagedArtifacts({ appOutDir, platform: 'win32', arch: 'x64' });
     expect(result.removedFromAsar).toBeGreaterThan(0);
+    expect(typeof result.unpackedFileCount).toBe('number');
+    expect(result.unpackedFileCount).toBe(1);
     const leftAsar = asar.listPackage(asarPath, { isPack: false }).map((p: string) => p.replace(/\\/g, '/').replace(/^\/+/, ''));
     expect(leftAsar.some((p: string) => p.endsWith('.map'))).toBe(false);
     expect(leftAsar.some((p: string) => p.includes('dist-electron/meta.json'))).toBe(false);
@@ -197,6 +199,8 @@ describe('P1-1 prune packaged artifacts (asar + unpacked)', () => {
     const checked = await assertPackagedArtifacts({ appOutDir, platform: 'win32', arch: 'x64' });
     expect(checked.ok).toBe(true);
     expect(checked.asarFileCount).toBeGreaterThan(0);
+    expect(typeof checked.unpackedFileCount).toBe('number');
+    expect(checked.unpackedFileCount).toBe(checked.unpackedFiles.length);
     expect(checked.unpackedFiles).toContain('node_modules/better-sqlite3/prebuilds/win32-x64.node');
     // Removing a required retained resource must fail the assertion (negative).
     rmSync(join(docDir, 'README.md'));
