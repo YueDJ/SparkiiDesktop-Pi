@@ -585,7 +585,16 @@ export class Logger {
     if (completed) {
       this.redactions.clearMemoryPending(generation);
       this.frozenGenerations.delete(generation);
-      this.pruneToCap();
+      const removed = this.pruneToCap();
+      if (removed > 0) {
+        writeScrubState(this.paths, {
+          v: 2,
+          completedGeneration: generation,
+          registryFingerprint: expectedFingerprint,
+          completedAt: Date.now(),
+          logCheckpoints: this.captureLogCheckpoints(),
+        });
+      }
     }
     return completed;
   }
@@ -682,26 +691,29 @@ export class Logger {
 
   // ── 轮转与裁剪 ──────────────────────────────────────────────────────────
 
-  pruneToCap(): void {
+  pruneToCap(): number {
     const refresh = this.getRefresh();
     if (refresh.pendingUnknown || refresh.journalCorrupt || refresh.pending
       || refresh.inspection.pendingFilesExist
       || (refresh.registryHasPatterns && !refresh.completionMarkerMatches)) {
-      return;
+      return 0;
     }
     const segments = this.listLogFiles();
     const historical = segments.filter((segment) => segment.kind === 'historical');
     let total = segments.length;
+    let removed = 0;
     while (total > MAX_LOG_SEGMENTS && historical.length > 0) {
       const oldest = historical.shift()!;
       try {
         rmSync(oldest.path, { force: true });
         total -= 1;
+        removed += 1;
       } catch (error) {
         this.reportWriteError('rotate', safeWriteError(error));
         break;
       }
     }
+    return removed;
   }
 
   private rotateActiveSync(refresh: PrivacyRefreshResult, reason: 'size' | 'freeze'): boolean {
@@ -1008,16 +1020,31 @@ export class Logger {
   }
 
   redactMemoryPromptLogs(): void {
-    const refresh = this.getRefresh();
+    let refresh = this.getRefresh();
     if (refresh.pendingUnknown) throw privacyPendingUnknownError();
     if (refresh.journalCorrupt) throw privacyJournalCorruptError();
-    const segments = this.listLogFiles();
-    if (!segments.length) return;
     const migrationNeeded = refresh.registryHasPatterns && !refresh.completionMarkerMatches;
     if (refresh.pending || refresh.inspection.pendingFilesExist || migrationNeeded) {
       this.recoverPendingSync(refresh, { removePrompt: true });
       return;
     }
+    if (this.listLogFiles().length > MAX_LOG_SEGMENTS) {
+      const removed = this.pruneToCap();
+      if (removed > 0) {
+        const afterPrune = this.getRefresh();
+        writeScrubState(this.paths, {
+          v: 2,
+          completedGeneration: afterPrune.state?.completedGeneration ?? 0,
+          registryFingerprint: afterPrune.diskFingerprint,
+          completedAt: Date.now(),
+          ...(afterPrune.state?.corruptRecovery !== undefined ? { corruptRecovery: afterPrune.state.corruptRecovery } : {}),
+          logCheckpoints: this.captureLogCheckpoints(),
+        });
+        refresh = this.getRefresh();
+      }
+    }
+    const segments = this.listLogFiles();
+    if (!segments.length) return;
     let rewritten = false;
     let checkpointsNeedUpdate = false;
     const snapshot = refresh.snapshot;
@@ -1147,9 +1174,11 @@ export class Logger {
         return output;
       };
       const pendingLines: string[] = [];
+      const verifyTailLength = Math.max(1, snapshot.patterns.reduce((max, pattern) => Math.max(max, pattern.length), 0));
+      let verifyTail = '';
       const flushBatch = async (): Promise<void> => {
         if (!pendingLines.length) return;
-        const lines = pendingLines.splice(0, 200);
+        const lines = pendingLines.splice(0, 100);
         const batch: string[] = [];
         for (const line of lines) {
           const output = transformLine(line);
@@ -1158,7 +1187,15 @@ export class Logger {
             wroteAny = true;
           }
         }
-        if (batch.length) await tempHandle!.appendFile(`${batch.join('\n')}\n`, 'utf8');
+        if (batch.length) {
+          const batchStream = batch.map((line) => `${line}\n`).join('');
+          const verifyText = verifyTail + batchStream;
+          if (this.outputPreservesSecret(verifyText, snapshot)) {
+            throw new Error('log background redaction verification failed');
+          }
+          verifyTail = verifyText.slice(-verifyTailLength);
+          await tempHandle!.appendFile(batchStream, 'utf8');
+        }
         await yieldToMain();
       };
       let position = 0;
@@ -1177,7 +1214,7 @@ export class Logger {
         const parts = carry.split(/\r\n|\r|\n/);
         carry = parts.pop() ?? '';
         for (const part of parts) pendingLines.push(part);
-        while (pendingLines.length >= 200) await flushBatch();
+        while (pendingLines.length >= 100) await flushBatch();
       }
       carry += decoder.end();
       if (carry.length > 0) {
@@ -1197,11 +1234,6 @@ export class Logger {
         || after.size !== before.size || after.mtimeNs !== before.mtimeNs) {
         await rmAsync(temp, { force: true });
         return;
-      }
-      const output = await readFileAsync(temp, 'utf8');
-      if (this.outputPreservesSecret(output, snapshot)) {
-        await rmAsync(temp, { force: true });
-        throw new Error('log background redaction verification failed');
       }
       const finalIdentity = lstatOptional(path);
       if (!finalIdentity || finalIdentity.dev !== before.dev || finalIdentity.ino !== before.ino
@@ -1266,21 +1298,23 @@ export class Logger {
           }
           await yieldToMain();
         }
-        if (mutated) {
+        {
           const after = this.getRefresh();
           if (after.pendingUnknown || after.journalCorrupt) return;
           if (after.pending || after.inspection.pendingFilesExist) continue;
           if (after.state && after.state.registryFingerprint !== after.diskFingerprint) return;
-          // prompt-only 冻结产生了新历史段，清理成功后按正常 5 段硬上限裁剪，再写 checkpoint state。
-          this.pruneToCap();
-          writeScrubState(this.paths, {
-            v: 2,
-            completedGeneration: Math.max(after.state?.completedGeneration ?? 0, refresh.state?.completedGeneration ?? 0),
-            registryFingerprint: after.diskFingerprint,
-            completedAt: Date.now(),
-            ...(after.state?.corruptRecovery !== undefined ? { corruptRecovery: after.state.corruptRecovery } : {}),
-            logCheckpoints: this.captureLogCheckpoints(),
-          });
+          // prompt-only 冻结/遗留段在清理成功后按正常 5 段硬上限裁剪，再写 checkpoint state。
+          const removed = this.listLogFiles().length > MAX_LOG_SEGMENTS ? this.pruneToCap() : 0;
+          if (mutated || removed > 0) {
+            writeScrubState(this.paths, {
+              v: 2,
+              completedGeneration: Math.max(after.state?.completedGeneration ?? 0, refresh.state?.completedGeneration ?? 0),
+              registryFingerprint: after.diskFingerprint,
+              completedAt: Date.now(),
+              ...(after.state?.corruptRecovery !== undefined ? { corruptRecovery: after.state.corruptRecovery } : {}),
+              logCheckpoints: this.captureLogCheckpoints(),
+            });
+          }
         }
         return;
       }
@@ -1353,6 +1387,12 @@ export class Logger {
   }
 
   async flushPendingScrub(): Promise<void> {
+    if (this.memoryCleanupScheduled) {
+      this.memoryCleanupScheduled = false;
+      await this.runMemoryPromptCleanupAsync().catch((error) => {
+        this.reportWriteError('scrub', safeWriteError(error));
+      });
+    }
     let guard = 0;
     while (guard < 8) {
       guard += 1;

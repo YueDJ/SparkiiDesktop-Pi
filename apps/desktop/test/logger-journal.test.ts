@@ -137,6 +137,11 @@ describe('Logger P0-A journal / segments / rotation', () => {
     await logger.flushPendingScrub();
     expect(logger.listLogFiles().length).toBeLessThanOrEqual(5);
     expect(segmentBytes(dir)).not.toContain(secret);
+    const stateAfter = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as {
+      logCheckpoints?: Record<string, unknown>;
+    };
+    const remainingNames = logger.listLogFiles().map((segment) => segment.path.split(/[\\/]/).pop()).sort();
+    expect(Object.keys(stateAfter.logCheckpoints ?? {}).sort()).toEqual(remainingNames);
   });
 
   it('redactSession deletes across all retained segments and matches already-redacted sessionId hashes', () => {
@@ -695,5 +700,67 @@ describe('Logger prompt cleanup concurrent pending generation', () => {
     const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
     expect(state.completedGeneration).toBeGreaterThanOrEqual(1);
     expect(logger.hasPendingScrub()).toBe(false);
+  });
+});
+
+
+describe('Logger independent test report regressions', () => {
+  it('background scrub verifies output in bounded chunks (<100KB / <100ms CPU per call) on 743KB log', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'AlphaBravoCharlieDeltaEchoFoxtrotGolfKey';
+    const lines = Array.from({ length: 3517 }, (_, i) => JSON.stringify({
+      ts: 1700000000000 + i,
+      level: 'info',
+      msg: `platform log line ${i}`,
+      ctx: { detail: `payload-${i}-${'x'.repeat(90)}` },
+    }));
+    lines.splice(30, 0, JSON.stringify({ level: 'warn', msg: `old ${secret}`, ctx: { detail: secret } }));
+    writeFileSync(active, `${lines.join('\n')}\n`, 'utf8');
+    const logger = new Logger(dir, false);
+    const originalVerify = logger['outputPreservesSecret'].bind(logger);
+    let maxCpuMs = 0;
+    let maxTextBytes = 0;
+    let calls = 0;
+    logger['outputPreservesSecret'] = (text: string, snapshot: Parameters<typeof originalVerify>[1]) => {
+      calls += 1;
+      const cpuStart = process.cpuUsage();
+      const result = originalVerify(text, snapshot);
+      const cpu = process.cpuUsage(cpuStart);
+      maxCpuMs = Math.max(maxCpuMs, (cpu.user + cpu.system) / 1000);
+      maxTextBytes = Math.max(maxTextBytes, Buffer.byteLength(text, 'utf8'));
+      return result;
+    };
+    expect(logger.registerSecretWithJournal([secret]).ok).toBe(true);
+    await logger.flushPendingScrub();
+    expect(calls).toBeGreaterThan(1);
+    expect(maxTextBytes).toBeLessThan(100_000);
+    expect(maxCpuMs).toBeLessThan(100);
+    expect(segmentBytes(dir)).not.toContain(secret);
+    expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+  });
+
+  it('prunes legacy 6 segments on startup cleanup and rewrites matching logCheckpoints', () => {
+    const { dir, active } = tempLog();
+    for (let i = 1; i <= 5; i += 1) {
+      writeFileSync(join(dir, `sparkii.log.${i}.jsonl`), `${JSON.stringify({ level: 'info', msg: `hist-${i}` })}\n`, 'utf8');
+    }
+    writeFileSync(active, `${JSON.stringify({ level: 'info', msg: 'active' })}\n`, 'utf8');
+    const activeBefore = readFileSync(active);
+    const logger = new Logger(dir, false);
+    expect(logger.listLogFiles()).toHaveLength(6);
+    logger.redactMemoryPromptLogs();
+    expect(logger.listLogFiles().length).toBeLessThanOrEqual(5);
+    expect(readFileSync(active).equals(activeBefore)).toBe(true);
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as {
+      completedGeneration: number;
+      logCheckpoints?: Record<string, unknown>;
+    };
+    expect(state.completedGeneration).toBe(0);
+    const names = logger.listLogFiles().map((segment) => segment.path.split(/[\\/]/).pop()).sort();
+    expect(Object.keys(state.logCheckpoints ?? {}).sort()).toEqual(names);
+    const msgs = segmentBytes(dir).split('\n').filter(Boolean).map((line) => JSON.parse(line).msg);
+    expect(msgs).not.toContain('hist-1');
+    expect(msgs).toContain('hist-2');
+    expect(msgs).toContain('active');
   });
 });

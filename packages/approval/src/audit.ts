@@ -1236,6 +1236,12 @@ export class AuditStore {
     const state = this.inspectPrivacyState();
     if (state.pendingUnknown) throw privacyPendingUnknownError();
     if (state.journalCorrupt) throw privacyJournalCorruptError();
+    if ((state.needsMigration || (state.registryHasPatterns && !state.completionMarkerMatches))
+      && !state.pending) {
+      const error = new Error('PRIVACY_MIGRATION_PENDING: 审计隐私迁移尚未完成，导出已阻断') as Error & { code?: string };
+      error.code = 'PRIVACY_MIGRATION_PENDING';
+      throw error;
+    }
     const ctx = state.liveSnapshot;
     const rows = this.db.prepare('SELECT * FROM audit ORDER BY ts ASC').all() as AuditRow[];
     return rows.map((row) => JSON.stringify(this.mapRow(row, ctx))).join('\n');

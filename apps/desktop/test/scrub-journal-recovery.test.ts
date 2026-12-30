@@ -176,8 +176,10 @@ describe('AuditStore scrub journal/state lifecycle', () => {
     const store = new AuditStore(path);
     expect(registryFingerprintParts(snapshot.patterns, snapshot.characters, false)).toMatch(/^[0-9a-f]{64}$/);
     await expect(store.archive({ maxRows: 1 })).rejects.toThrow(/隐私迁移|阻断/);
+    await expect(store.exportJsonl()).rejects.toThrow(/PRIVACY_MIGRATION_PENDING/);
     await store.recoverPendingScrub();
     expect(existsSync(`${path}.scrub-state.json`)).toBe(true);
+    await expect(store.exportJsonl()).resolves.toBeDefined();
     await expect(store.archive({ maxRows: 1 })).resolves.toBeDefined();
     store.close();
   });
