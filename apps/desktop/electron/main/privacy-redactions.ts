@@ -262,7 +262,10 @@ export class PrivacyRedactions {
       };
     }
     this.lastInspection = inspection;
-    const diskPending = inspection.case === 'B' ? inspection.pending ?? null : null;
+    let diskPending: PendingData | null = inspection.case === 'B' ? inspection.pending ?? null : null;
+    if (!diskPending && inspection.case === 'C' && inspection.validCopies.length > 0) {
+      for (const copy of inspection.validCopies) diskPending = mergePendingData(diskPending, copy);
+    }
     this.clearCoveredMemoryPending(diskSnapshot, diskPending);
     const pending = this.mergeInspectionPending(inspection);
     const pendingUnknown = inspection.pendingUnknown;

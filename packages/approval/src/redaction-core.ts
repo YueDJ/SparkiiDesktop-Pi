@@ -44,7 +44,32 @@ export function redactionVariants(value: string): string[] {
   return variants;
 }
 
-export function findMatches(text: string, patterns: readonly RedactionPattern[]): Array<{ start: number; length: number }> {
+const characterMembershipCache = new WeakMap<ReadonlySet<string>, Map<string, boolean>>();
+// 所有 JSON 转义变体（\" \\ \/ \b \f \n \r \t \uXXXX）可能引入的字符；不得因字符集预筛漏掉转义形态。
+const JSON_ESCAPE_ALPHABET = new Set<string>([
+  ...Array.from('"\\/bfnrtu'),
+  ...Array.from('0123456789abcdefABCDEF'),
+]);
+
+function isRegisteredCharacter(characters: ReadonlySet<string>, value: string): boolean {
+  if (JSON_ESCAPE_ALPHABET.has(value)) return true;
+  let cache = characterMembershipCache.get(characters);
+  if (!cache) {
+    cache = new Map<string, boolean>();
+    characterMembershipCache.set(characters, cache);
+  }
+  const cached = cache.get(value);
+  if (cached !== undefined) return cached;
+  const allowed = characters.has(fingerprintText(value));
+  cache.set(value, allowed);
+  return allowed;
+}
+
+export function findMatches(
+  text: string,
+  patterns: readonly RedactionPattern[],
+  characters?: ReadonlySet<string>,
+): Array<{ start: number; length: number }> {
   if (!text || patterns.length === 0) return [];
   const byLength = new Map<number, Set<string>>();
   for (const pattern of patterns) {
@@ -54,10 +79,42 @@ export function findMatches(text: string, patterns: readonly RedactionPattern[])
   }
   const lengths = [...byLength.keys()].filter((length) => length <= text.length).sort((a, b) => b - a);
   const matches: Array<{ start: number; length: number }> = [];
+  let runs: Array<{ start: number; end: number }> | null = null;
+  if (characters && characters.size > 0) {
+    const allowed = new Uint8Array(text.length);
+    for (let index = 0; index < text.length;) {
+      const codePoint = text.codePointAt(index)!;
+      const width = codePoint > 0xffff ? 2 : 1;
+      const unit = text.slice(index, index + width);
+      if (isRegisteredCharacter(characters, unit)) {
+        for (let offset = 0; offset < width; offset += 1) allowed[index + offset] = 1;
+      }
+      index += width;
+    }
+    runs = [];
+    let runStart = -1;
+    for (let index = 0; index <= text.length; index += 1) {
+      const isAllowed = index < text.length && allowed[index] === 1;
+      if (isAllowed && runStart < 0) runStart = index;
+      if (!isAllowed && runStart >= 0) {
+        runs.push({ start: runStart, end: index });
+        runStart = -1;
+      }
+    }
+  }
   for (const length of lengths) {
     const hashes = byLength.get(length)!;
-    for (let start = 0; start + length <= text.length; start += 1) {
-      if (hashes.has(fingerprintText(text.slice(start, start + length)))) matches.push({ start, length });
+    if (runs) {
+      for (const run of runs) {
+        if (run.end - run.start < length) continue;
+        for (let start = run.start; start + length <= run.end; start += 1) {
+          if (hashes.has(fingerprintText(text.slice(start, start + length)))) matches.push({ start, length });
+        }
+      }
+    } else {
+      for (let start = 0; start + length <= text.length; start += 1) {
+        if (hashes.has(fingerprintText(text.slice(start, start + length)))) matches.push({ start, length });
+      }
     }
   }
   return matches.sort((a, b) => b.length - a.length || a.start - b.start);
@@ -182,11 +239,11 @@ export function registerTexts(snapshot: RedactionSnapshot, texts: readonly strin
 }
 
 export function containsWithSnapshot(snapshot: RedactionSnapshot, text: string): boolean {
-  return findMatches(text, snapshot.patterns).length > 0;
+  return findMatches(text, snapshot.patterns, snapshot.characters).length > 0;
 }
 
 export function containsAcrossRecordsWithSnapshot(snapshot: RedactionSnapshot, text: string): boolean {
-  return findMatches(text, snapshot.patterns).some(({ start, length }) => {
+  return findMatches(text, snapshot.patterns, snapshot.characters).some(({ start, length }) => {
     const value = text.slice(start, start + length);
     return /[\r\n]/.test(value) && /[^\r\n]/.test(value);
   });
@@ -200,7 +257,7 @@ export function redactWithSnapshot(
 ): string {
   if (!text || !snapshot.patterns.length) return text;
   const selected: Array<{ start: number; length: number }> = [];
-  for (const match of findMatches(text, snapshot.patterns)) {
+  for (const match of findMatches(text, snapshot.patterns, snapshot.characters)) {
     if (selected.some((other) => match.start < other.start + other.length && other.start < match.start + match.length)) continue;
     selected.push(match);
   }
@@ -212,7 +269,7 @@ export function redactWithSnapshot(
     cursor = match.start + match.length;
   }
   output += text.slice(cursor);
-  if (findMatches(output, snapshot.patterns).length > 0) throw new Error(errorMessage);
+  if (findMatches(output, snapshot.patterns, snapshot.characters).length > 0) throw new Error(errorMessage);
   return output;
 }
 

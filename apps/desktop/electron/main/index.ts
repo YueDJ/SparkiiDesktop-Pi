@@ -9,7 +9,7 @@ import { KnowledgeScrubber } from './knowledge-scrub.js';
 import { recordError } from './error-store.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
-import { Logger } from './logger.js';
+import { Logger, markFirstPaint } from './logger.js';
 import { attachRecovery } from './recovery.js';
 import { sweepAttachmentTemp } from './open-attachment.js';
 import { defaultDataDir } from './paths.js';
@@ -298,7 +298,6 @@ app.whenReady().then(async () => {
     logger,
     version: app.getVersion(),
   });
-  schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
   scheduleAuditMaintenance(rt, logger);
   scheduleWorkspaceBackupPrune(rt, logger);
   // 读取本机登录状态是同步的（只读 settings + keyring），网络探测走后台，不阻塞首屏。
@@ -443,5 +442,7 @@ app.whenReady().then(async () => {
     await applyWindowBackground(win);
   } finally {
     if (!win.isDestroyed()) win.show();
+    markFirstPaint();
+    schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
   }
 });

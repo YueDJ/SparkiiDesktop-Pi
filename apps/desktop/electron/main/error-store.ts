@@ -635,6 +635,15 @@ export class ErrorStore {
     }
   }
 
+  hasBlockingPrivacyCorruption(): boolean {
+    try {
+      const state = this.privacyState();
+      return state.pendingUnknown || state.journalCorrupt;
+    } catch {
+      return true;
+    }
+  }
+
   hasPendingScrub(): boolean {
     try {
       const state = this.privacyState();
@@ -665,9 +674,7 @@ export class ErrorStore {
 
   private recoverCorruptSync(refresh: PrivacyRefreshResult): void {
     const disk = refresh.diskSnapshot;
-    const cleanSnapshot = refresh.pendingUnknown
-      ? snapshotFromParts(disk.patterns, disk.characters, disk.physicalNewline, { markerError: '隐私脱敏输出仍包含登记模式' })
-      : refresh.snapshot;
+    const cleanSnapshot = refresh.snapshot;
     this.applyErrorRowsBackfill(cleanSnapshot, true);
     const inspection = refresh.inspection;
     const completedGeneration = Math.max(
@@ -791,19 +798,23 @@ export function recordError(a: ErrorStore | RecordErrorInput, b: RecordErrorInpu
 export function recordErrorSafe(store: ErrorStore, input: RecordErrorInput): RecordedError {
   try {
     return recordError(store, input);
-  } catch {
+  } catch (error) {
+    const blocked = Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'PRIVACY_PENDING_UNKNOWN');
     const traceId = input.traceId ?? randomUUID();
     const id = input.id ?? `err-${randomUUID()}`;
     const createdAt = input.createdAt ?? Date.now();
-    const mapped = resolveSourceIdentity(String(input.source ?? ''));
+    const safeId = blocked ? `err-${randomUUID()}` : id;
+    const safeSource = blocked ? '隐私保护' : String(input.source ?? '');
+    const mapped = resolveSourceIdentity(safeSource);
     const component = input.component ?? mapped.component;
     const errorCode = normalizeErrorCode(input.errorCode ?? mapped.errorCode);
-    const messageTemplate = normalizeMessageTemplate(String(input.message ?? ''));
+    const rawMessage = blocked ? '隐私脱敏挂起状态未知，已阻断原始内容' : String(input.message ?? '');
+    const messageTemplate = normalizeMessageTemplate(rawMessage);
     const identity = problemIdentity({ component, errorCode, message: messageTemplate });
     const record: ErrorEvent = {
-      id,
+      id: safeId,
       message: messageTemplate,
-      source: String(input.source ?? ''),
+      source: safeSource,
       createdAt,
       read: false,
       fingerprint: identity.fingerprint,
@@ -820,7 +831,7 @@ export function recordErrorSafe(store: ErrorStore, input: RecordErrorInput): Rec
     return {
       ...record,
       record,
-      errorId: id,
+      errorId: record.id,
       problemCode: identity.problemCode,
       traceId,
       lastTraceId: traceId,

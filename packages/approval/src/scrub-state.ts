@@ -27,12 +27,18 @@ export interface ScrubMarker {
   freezeCount: number;
 }
 
+export interface LogSegmentCheckpoint {
+  size: number;
+  prefixHash: string;
+}
+
 export interface ScrubState {
   v: 2;
   completedGeneration: number;
   registryFingerprint: string;
   completedAt: number;
   corruptRecovery?: boolean;
+  logCheckpoints?: Record<string, LogSegmentCheckpoint>;
 }
 
 export interface ScrubPaths {
@@ -183,12 +189,23 @@ export function parseScrubState(raw: unknown): ScrubState | undefined {
   if (typeof raw.registryFingerprint !== 'string') return undefined;
   if (typeof raw.completedAt !== 'number' || !Number.isFinite(raw.completedAt)) return undefined;
   if (raw.corruptRecovery !== undefined && typeof raw.corruptRecovery !== 'boolean') return undefined;
+  let logCheckpoints: Record<string, LogSegmentCheckpoint> | undefined;
+  if (raw.logCheckpoints !== undefined) {
+    if (!isRecord(raw.logCheckpoints)) return undefined;
+    logCheckpoints = {};
+    for (const [name, value] of Object.entries(raw.logCheckpoints)) {
+      if (!isRecord(value) || typeof value.size !== 'number' || !Number.isFinite(value.size) || value.size < 0
+        || typeof value.prefixHash !== 'string') return undefined;
+      logCheckpoints[name] = { size: value.size, prefixHash: value.prefixHash };
+    }
+  }
   return {
     v: 2,
     completedGeneration: raw.completedGeneration as number,
     registryFingerprint: raw.registryFingerprint,
     completedAt: raw.completedAt,
     ...(raw.corruptRecovery !== undefined ? { corruptRecovery: raw.corruptRecovery as boolean } : {}),
+    ...(logCheckpoints ? { logCheckpoints } : {}),
   };
 }
 
@@ -608,46 +625,34 @@ export function inspectScrub(
 
   const maxValidGeneration = validCopies.reduce((max, pending) => Math.max(max, pending.generation), 0);
   const markerParseable = markerRecord ? Boolean(markerRecord.marker) : true;
+  const markerInvalid = markerPresent && !markerParseable;
+  const hasUnknownResidual = residuals.some((residual) => residual.exists && !residual.named);
+  const anyInvalidNamedCopy = residuals.some((residual) =>
+    residual.exists && residual.kind !== 'marker' && residual.named && !residual.pending);
   const anyUnparseableResidual = existingResiduals.some((residual) => !residual.parseableWithGeneration)
-    || residuals.some((residual) => residual.exists && residual.kind !== 'marker' && residual.named && !residual.pending)
-    || (markerPresent && !markerParseable)
-    || residuals.some((residual) => residual.exists && !residual.named);
-  if (state && state.registryFingerprint === registryFingerprintValue && state.corruptRecovery !== true
-    && anyUnparseableResidual && maxValidGeneration <= state.completedGeneration) {
-    return {
-      case: 'C',
-      pendingFilesExist: true,
-      completionResidual: false,
-      completionCleanupFailed: false,
-      pendingUnknown: true,
-      journalCorrupt: true,
-      pendingCopyCorrupt: true,
-      markerPresent,
-      ...(marker ? { marker } : {}),
-      validCopies,
-      ...(state ? { state } : {}),
-      stateExists: stateRead.exists,
-      ...(stateRead.mtimeNs !== undefined ? { stateMtimeNs: stateRead.mtimeNs } : {}),
-      residuals: existingResiduals,
-      residualFiles: existingResiduals.map((residual) => residual.file),
-      maxGeneration,
-      nextGeneration,
-    };
-  }
-  const reachesMarker = validCopies.length > 0 && (
-    !markerPresent ? true : markerParseable ? maxValidGeneration >= marker!.generation : false
+    || anyInvalidNamedCopy || markerInvalid || hasUnknownResidual;
+  const maxParseableResidual = existingResiduals.reduce((max, residual) =>
+    residual.parseableWithGeneration && residual.generation !== undefined ? Math.max(max, residual.generation) : max, 0);
+  const stateProvenOldWithCorrupt = Boolean(
+    state && state.registryFingerprint === registryFingerprintValue && state.corruptRecovery !== true
+    && anyUnparseableResidual && maxValidGeneration <= state.completedGeneration,
   );
+  const reachesMarker = validCopies.length > 0
+    && (!markerPresent ? true : markerParseable ? maxValidGeneration >= marker!.generation : false);
+  const caseBAllowed = reachesMarker
+    && !hasUnknownResidual
+    && !markerInvalid
+    && !stateProvenOldWithCorrupt
+    && maxParseableResidual <= maxValidGeneration;
 
-  if (reachesMarker) {
+  if (caseBAllowed) {
     let merged: PendingData | null = null;
     for (const copy of validCopies) merged = mergePendingData(merged, copy);
     const pending = merged!;
     const anyInvalidCopy = residuals.some((residual) =>
       residual.exists && residual.kind !== 'marker' && residual.named && !residual.pending);
-    const markerInvalid = markerPresent && !markerParseable;
-    const unknownResidual = residuals.some((residual) => residual.exists && !residual.named);
     const pendingCopyCorrupt = anyInvalidCopy;
-    const journalCorrupt = anyInvalidCopy || markerInvalid || unknownResidual;
+    const journalCorrupt = anyInvalidCopy;
     return {
       case: 'B',
       pendingFilesExist: true,
@@ -734,6 +739,7 @@ export function finalizeScrubGeneration(
   generation: number,
   registryFingerprintValue: string,
   checkFingerprint?: () => boolean,
+  extraState?: { logCheckpoints?: Record<string, LogSegmentCheckpoint> },
 ): boolean {
   const paths = scrubPaths(basePath);
   const marker = readCurrentMarker(paths);
@@ -744,6 +750,7 @@ export function finalizeScrubGeneration(
     completedGeneration: generation,
     registryFingerprint: registryFingerprintValue,
     completedAt: Date.now(),
+    ...(extraState?.logCheckpoints ? { logCheckpoints: extraState.logCheckpoints } : {}),
   });
   const stillCurrent = (): boolean => {
     const current = readCurrentMarker(paths);

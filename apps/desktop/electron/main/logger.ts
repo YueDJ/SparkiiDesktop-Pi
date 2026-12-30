@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import {
-  appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, rmSync, writeFileSync, writeSync, type BigIntStats,
 } from 'node:fs';
 import { open, readFile as readFileAsync, rm as rmAsync, type FileHandle } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PrivacyRedactions, type PrivacyRefreshResult } from './privacy-redactions.js';
 import {
   containsAcrossRecordsWithSnapshot,
   containsWithSnapshot,
+  fingerprintText,
   redactWithSnapshot,
   registerTexts,
   registryFingerprintParts,
@@ -45,6 +47,42 @@ const PROMPT_MARKER = 'memory prompt block appended to saddle';
 const ACTIVE_FILE = 'sparkii.log.jsonl';
 const HISTORICAL_RE = /^sparkii\.log\.(\d+)\.jsonl$/;
 const LEGACY_RE = /^sparkii\.log\.([1-4])$/;
+
+const afterPaintQueue: Array<() => void> = [];
+let firstPaintReached = false;
+let firstPaintFallback: ReturnType<typeof setTimeout> | null = null;
+
+export function markFirstPaint(): void {
+  if (firstPaintReached) return;
+  firstPaintReached = true;
+  if (firstPaintFallback) {
+    clearTimeout(firstPaintFallback);
+    firstPaintFallback = null;
+  }
+  const tasks = afterPaintQueue.splice(0);
+  if (!tasks.length) return;
+  setImmediate(() => {
+    for (const task of tasks) {
+      try { task(); } catch { /* scheduled cleanup failures are reported by the task itself */ }
+    }
+  });
+}
+
+function enqueueAfterFirstPaint(task: () => void): void {
+  if (firstPaintReached) {
+    setImmediate(() => { try { task(); } catch { /* reported by task */ } });
+    return;
+  }
+  afterPaintQueue.push(task);
+  if (!firstPaintFallback) {
+    const electronMain = Boolean((process as unknown as { versions?: { electron?: string } }).versions?.electron);
+    firstPaintFallback = setTimeout(() => {
+      firstPaintFallback = null;
+      markFirstPaint();
+    }, electronMain ? 60_000 : 0);
+    firstPaintFallback.unref?.();
+  }
+}
 
 export const MAX_LOG_BYTES = 16 * 1024 * 1024;
 export const MAX_LOG_SEGMENTS = 5;
@@ -483,7 +521,6 @@ export class Logger {
       registration?: RedactionSnapshot;
       sessionIdHashes?: string[];
       forceNew: boolean;
-      extraFreezeCount?: number;
     },
   ): { pending: PendingData | null; generation?: number; created: boolean } {
     const existing = this.pendingFromRefresh(refresh);
@@ -505,11 +542,36 @@ export class Logger {
       characters: deltaCharacters,
       physicalNewline: baseSnapshot.physicalNewline,
       sessionIdHashes: options.sessionIdHashes ?? [],
-      freezeCount: this.initialFreezeCount(existing) + (options.extraFreezeCount ?? 0),
+      freezeCount: this.initialFreezeCount(existing),
     });
     writePendingSequence(this.paths, pending, existing);
     this.redactions.setMemoryPending(pending);
     return { pending, generation, created: true };
+  }
+
+  private captureLogCheckpoints(): Record<string, { size: number; prefixHash: string }> {
+    const result: Record<string, { size: number; prefixHash: string }> = {};
+    for (const segment of this.listLogFiles()) {
+      let info: BigIntStats;
+      try { info = lstatSync(segment.path, { bigint: true }); } catch { continue; }
+      if (!info.isFile()) continue;
+      const size = Number(info.size);
+      const length = Math.min(256, size);
+      let prefix = '';
+      if (length > 0) {
+        let fd: number | null = null;
+        try {
+          fd = openSync(segment.path, 'r');
+          const buffer = Buffer.allocUnsafe(length);
+          const bytes = readSync(fd, buffer, 0, length, 0);
+          prefix = buffer.subarray(0, bytes).toString('latin1');
+        } catch { prefix = ''; } finally {
+          if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+        }
+      }
+      result[basename(segment.path)] = { size, prefixHash: fingerprintText(prefix) };
+    }
+    return result;
   }
 
   private finalizeGeneration(generation: number, expectedFingerprint: string): boolean {
@@ -518,6 +580,7 @@ export class Logger {
       generation,
       expectedFingerprint,
       () => this.redactions.registryFingerprint() === expectedFingerprint,
+      { logCheckpoints: this.captureLogCheckpoints() },
     );
     if (completed) {
       this.redactions.clearMemoryPending(generation);
@@ -687,6 +750,17 @@ export class Logger {
     }
   }
 
+  private rotateActiveUnmanaged(): boolean {
+    const active = this.file();
+    const info = lstatOptional(active);
+    if (!info || !info.isFile() || info.size === 0n) return false;
+    const seq = this.nextHistoricalSeq();
+    this.resetActiveFd();
+    renameSync(active, this.historicalPath(seq));
+    try { writeFileSync(active, '', { flag: 'a', mode: 0o600 }); } catch { /* next append creates active */ }
+    return true;
+  }
+
   private writeMaskedPlaceholder(entry: { level: LogLevel; msg: string; ctx?: Record<string, unknown> }, errorKey: string): void {
     const key = errorKey;
     if (this.reportedMaskedKey !== key) {
@@ -699,7 +773,23 @@ export class Logger {
     }
     try {
       this.ensureDir();
-      appendFileSync(this.file(), `${placeholder}\n`, 'utf8');
+      const incomingBytes = Buffer.byteLength(`${placeholder}\n`, 'utf8');
+      let activeInfo: BigIntStats | undefined = lstatOptional(this.file());
+      if (activeInfo && activeInfo.isFile() && activeInfo.size > 0n
+        && Number(activeInfo.size) + incomingBytes > MAX_LOG_BYTES) {
+        try {
+          this.rotateActiveUnmanaged();
+          activeInfo = undefined;
+        } catch (error) {
+          this.reportWriteError('rotate', safeWriteError(error));
+        }
+      }
+      this.appendLineSync(placeholder, activeInfo);
+      if (incomingBytes > MAX_LOG_BYTES) {
+        try { this.rotateActiveUnmanaged(); } catch (error) {
+          this.reportWriteError('rotate', safeWriteError(error));
+        }
+      }
     } catch (error) {
       this.reportWriteError('append', safeWriteError(error));
     }
@@ -844,13 +934,13 @@ export class Logger {
       }
       const activeInfo = lstatOptional(this.file());
       const activeHasBytes = Boolean(activeInfo && activeInfo.isFile() && activeInfo.size > 0n);
+      const correctedBeforeFreeze = this.initialFreezeCount(existingPending);
       const created = this.buildPending(refresh, {
         operation: changed ? 'secrets' : 'migration',
         registration: registration.snapshot,
         forceNew: true,
-        extraFreezeCount: activeHasBytes ? 1 : 0,
       });
-      const pending = created.pending!;
+      let pending = created.pending!;
       const target = this.ensureRegistryCoversPending(refresh, pending);
       void target;
       const activePending = !this.frozenGenerations.has(pending.generation);
@@ -861,16 +951,15 @@ export class Logger {
             this.resetActiveFd();
             renameSync(this.file(), this.historicalPath(seq));
             try { writeFileSync(this.file(), '', { flag: 'a', mode: 0o600 }); } catch { /* next append */ }
-            this.frozenGenerations.add(pending.generation);
           } catch (error) {
             this.reportWriteError('rotate', safeWriteError(error));
-            try {
-              const reverted = updatePendingFreezeCount(this.paths, pending, Math.max(0, pending.freezeCount - 1));
-              this.redactions.setMemoryPending(reverted);
-            } catch { /* keep pending count; next startup corrects from segments */ }
             this.ensureBackgroundScrub(false);
             return { ok: true, pending: ['logger'], failed: [] };
           }
+          const freezeCount = Math.max(correctedBeforeFreeze, pending.freezeCount) + 1;
+          pending = updatePendingFreezeCount(this.paths, pending, freezeCount);
+          this.redactions.setMemoryPending(pending);
+          this.frozenGenerations.add(pending.generation);
         } else {
           this.frozenGenerations.add(pending.generation);
         }
@@ -922,8 +1011,9 @@ export class Logger {
       return;
     }
     let rewritten = false;
+    let checkpointsNeedUpdate = false;
     const snapshot = refresh.snapshot;
-    const stateMtimeNs = refresh.stateMtimeNs;
+    const checkpoints = refresh.state?.logCheckpoints ?? {};
     for (const segment of segments) {
       let text: string;
       let info: BigIntStats;
@@ -934,10 +1024,26 @@ export class Logger {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
-      const externallyChanged = stateMtimeNs === undefined || info.mtimeNs > stateMtimeNs;
       const hasPrompt = text.includes(PROMPT_MARKER);
       const missingNewline = text.length > 0 && !text.endsWith('\n');
-      if (!hasPrompt && !externallyChanged && !missingNewline) continue;
+      if (!hasPrompt && !missingNewline) {
+        const checkpoint = checkpoints[basename(segment.path)];
+        let normalContinuation = false;
+        if (checkpoint && Number(info.size) >= checkpoint.size) {
+          const prefixLength = Math.min(256, checkpoint.size);
+          if (prefixLength === 0) {
+            normalContinuation = true;
+          } else {
+            const prefixBuffer = Buffer.from(text.slice(0, 256), 'utf8').subarray(0, prefixLength);
+            if (prefixBuffer.length === prefixLength
+              && fingerprintText(prefixBuffer.toString('latin1')) === checkpoint.prefixHash) {
+              normalContinuation = true;
+            }
+          }
+        }
+        if (normalContinuation) continue;
+        checkpointsNeedUpdate = true;
+      }
       const transformed = this.transformSegmentText(text, snapshot, { removePrompt: true });
       const needsRewrite = transformed !== text || missingNewline;
       if (!needsRewrite) continue;
@@ -945,12 +1051,14 @@ export class Logger {
       this.rewrite(lines, segment.path, snapshot);
       rewritten = true;
     }
-    if (rewritten) {
+    if (rewritten || (checkpointsNeedUpdate && refresh.stateExists)) {
       writeScrubState(this.paths, {
         v: 2,
         completedGeneration: refresh.state?.completedGeneration ?? 0,
         registryFingerprint: refresh.diskFingerprint,
         completedAt: Date.now(),
+        ...(refresh.state?.corruptRecovery !== undefined ? { corruptRecovery: refresh.state.corruptRecovery } : {}),
+        logCheckpoints: this.captureLogCheckpoints(),
       });
     }
   }
@@ -993,7 +1101,6 @@ export class Logger {
     const before = lstatOptional(path);
     if (!before || !before.isFile() || before.isSymbolicLink()) return;
     const temp = join(this.dir, `.${randomUUID()}.tmp`);
-    const handle = await open(path, 'r');
     let tempHandle: FileHandle | null = null;
     try {
       tempHandle = await open(temp, 'wx', 0o600);
@@ -1001,6 +1108,7 @@ export class Logger {
       let wroteAny = false;
       let changed = false;
       const buffer = Buffer.allocUnsafe(64 * 1024);
+      const decoder = new StringDecoder('utf8');
       const transformLine = (line: string): string | null => {
         if (!line.trim()) {
           changed = true;
@@ -1045,10 +1153,18 @@ export class Logger {
         if (batch.length) await tempHandle!.appendFile(`${batch.join('\n')}\n`, 'utf8');
         await yieldToMain();
       };
+      let position = 0;
       for (;;) {
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        const fd = openSync(path, 'r');
+        let bytesRead = 0;
+        try {
+          bytesRead = readSync(fd, buffer, 0, buffer.length, position);
+        } finally {
+          try { closeSync(fd); } catch { /* ignore */ }
+        }
         if (bytesRead <= 0) break;
-        const chunk = buffer.subarray(0, bytesRead).toString('utf8');
+        position += bytesRead;
+        const chunk = decoder.write(buffer.subarray(0, bytesRead));
         carry += chunk;
         const parts = carry.split(/\r\n|\r|\n/);
         carry = parts.pop() ?? '';
@@ -1063,7 +1179,6 @@ export class Logger {
       if (!wroteAny && before.size > 0n && !changed) changed = true;
       await tempHandle.close();
       tempHandle = null;
-      handle.close();
       if (!changed) {
         await rmAsync(temp, { force: true });
         return;
@@ -1079,10 +1194,15 @@ export class Logger {
         await rmAsync(temp, { force: true });
         throw new Error('log background redaction verification failed');
       }
+      const finalIdentity = lstatOptional(path);
+      if (!finalIdentity || finalIdentity.dev !== before.dev || finalIdentity.ino !== before.ino
+        || finalIdentity.size !== before.size || finalIdentity.mtimeNs !== before.mtimeNs) {
+        await rmAsync(temp, { force: true });
+        return;
+      }
       renameSync(temp, path);
     } catch (error) {
       try { await tempHandle?.close(); } catch { /* ignore */ }
-      try { handle.close(); } catch { /* ignore */ }
       try { await rmAsync(temp, { force: true }); } catch { /* ignore */ }
       throw error;
     }
@@ -1106,14 +1226,50 @@ export class Logger {
         pending = created.pending!;
       }
       if (!pending) {
-        // 仅做记忆提示行清理快速扫描
+        if (!removePrompt) return;
         const snapshot = refresh.snapshot;
-        for (const segment of this.listLogFiles()) {
+        let mutated = false;
+        const activePath = this.file();
+        const activeInfo = lstatOptional(activePath);
+        if (activeInfo && activeInfo.isFile() && activeInfo.size > 0n) {
+          let activeText = '';
+          try { activeText = readFileSync(activePath, 'utf8'); } catch { activeText = ''; }
+          if (activeText.includes(PROMPT_MARKER) || (activeText.length > 0 && !activeText.endsWith('\n'))) {
+            try {
+              this.rotateActiveUnmanaged();
+              mutated = true;
+            } catch (error) {
+              this.reportWriteError('rotate', safeWriteError(error));
+              return;
+            }
+          }
+        }
+        for (const segment of this.listLogFiles().filter((item) => item.kind === 'historical')) {
           let text: string;
           try { text = await readFileAsync(segment.path, 'utf8'); } catch { continue; }
           if (!text.includes(PROMPT_MARKER) && text.endsWith('\n')) continue;
-          await this.scrubSegmentAsync(segment.path, snapshot, { removePrompt: true });
+          try {
+            await this.scrubSegmentAsync(segment.path, snapshot, { removePrompt: true });
+            mutated = true;
+          } catch (error) {
+            this.reportWriteError('scrub', safeWriteError(error));
+            return;
+          }
           await yieldToMain();
+        }
+        if (mutated) {
+          const after = this.getRefresh();
+          if (after.pendingUnknown || after.journalCorrupt || after.pending
+            || after.inspection.pendingFilesExist) return;
+          if (after.state && after.state.registryFingerprint !== after.diskFingerprint) return;
+          writeScrubState(this.paths, {
+            v: 2,
+            completedGeneration: Math.max(after.state?.completedGeneration ?? 0, refresh.state?.completedGeneration ?? 0),
+            registryFingerprint: after.diskFingerprint,
+            completedAt: Date.now(),
+            ...(after.state?.corruptRecovery !== undefined ? { corruptRecovery: after.state.corruptRecovery } : {}),
+            logCheckpoints: this.captureLogCheckpoints(),
+          });
         }
         return;
       }
@@ -1198,6 +1354,15 @@ export class Logger {
     }
   }
 
+  hasBlockingPrivacyCorruption(): boolean {
+    try {
+      const refresh = this.getRefresh();
+      return refresh.pendingUnknown || refresh.journalCorrupt;
+    } catch {
+      return true;
+    }
+  }
+
   hasPendingScrub(): boolean {
     try {
       const refresh = this.getRefresh();
@@ -1230,7 +1395,7 @@ export class Logger {
     }
     if (this.memoryCleanupScheduled) return;
     this.memoryCleanupScheduled = true;
-    setImmediate(() => {
+    enqueueAfterFirstPaint(() => {
       this.memoryCleanupScheduled = false;
       void this.runMemoryPromptCleanupAsync().catch((error) => {
         this.reportWriteError('scrub', safeWriteError(error));
@@ -1241,29 +1406,7 @@ export class Logger {
   private async runMemoryPromptCleanupAsync(): Promise<void> {
     const refresh = this.getRefresh();
     if (refresh.pendingUnknown || refresh.journalCorrupt) return;
-    const migrationNeeded = refresh.registryHasPatterns && !refresh.completionMarkerMatches;
-    if (refresh.pending || refresh.inspection.pendingFilesExist || migrationNeeded) {
-      await this.ensureBackgroundScrub(true);
-      return;
-    }
-    const snapshot = refresh.snapshot;
-    let rewritten = false;
-    for (const segment of this.listLogFiles()) {
-      let text: string;
-      try { text = await readFileAsync(segment.path, 'utf8'); } catch { continue; }
-      if (!text.includes(PROMPT_MARKER) && text.endsWith('\n')) continue;
-      await this.scrubSegmentAsync(segment.path, snapshot, { removePrompt: true });
-      await yieldToMain();
-      rewritten = true;
-    }
-    if (rewritten) {
-      writeScrubState(this.paths, {
-        v: 2,
-        completedGeneration: refresh.state?.completedGeneration ?? 0,
-        registryFingerprint: refresh.diskFingerprint,
-        completedAt: Date.now(),
-      });
-    }
+    await this.ensureBackgroundScrub(true);
   }
 
   // ── 导出 ────────────────────────────────────────────────────────────────
@@ -1317,9 +1460,13 @@ export class Logger {
       if (Buffer.byteLength(candidateOutput, 'utf8') <= maxBytes) selected.unshift(line);
       else break;
     }
-    const truncated = selected.length > 0
+    let truncated = selected.length > 0
       ? `${truncLine}\n${selected.join('\n')}${trailingNewline ? '\n' : ''}`
       : truncLine;
+    if (Buffer.byteLength(truncLine, 'utf8') > maxBytes) {
+      truncated = '';
+      return truncated;
+    }
     if (this.outputPreservesSecret(truncated, snapshot)) return this.malformedPlaceholder(snapshot);
     return truncated;
   }

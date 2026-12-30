@@ -3,14 +3,38 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ErrorStore, recordError } from '../electron/main/error-store.js';
+import { ErrorStore, recordError, recordErrorSafe } from '../electron/main/error-store.js';
 import { PrivacyRedactions } from '../electron/main/privacy-redactions.js';
 import { normalizeMessageTemplate } from '../electron/main/problem-identity.js';
+import { registerTexts, scrubPaths, snapshotFromParts, type PendingData } from '@sparkii/approval';
 
 function tempDb() {
   const dir = mkdtempSync(join(tmpdir(), 'errors-privacy-p0a-'));
   const path = join(dir, 'errors.db');
   return { dir, path };
+}
+
+function pendingFor(secrets: string[], generation: number): PendingData {
+  const reg = registerTexts(snapshotFromParts([], [], false), secrets);
+  return {
+    v: 1,
+    generation,
+    freezeCount: 0,
+    operations: ['secrets'],
+    pendingPatterns: reg.snapshot.patterns,
+    pendingCharacters: [...reg.snapshot.characters],
+    pendingPhysicalNewline: reg.snapshot.physicalNewline,
+    sessionIdHashes: [],
+    startedAt: Date.now(),
+  };
+}
+
+function writePending(base: string, pending: PendingData, kinds: Array<'pending' | 'marker' | 'journal' | 'prev'> = ['pending', 'marker', 'journal', 'prev']): void {
+  const paths = scrubPaths(base);
+  for (const kind of kinds) {
+    if (kind === 'marker') writeFileSync(paths.marker, JSON.stringify({ v: 1, generation: pending.generation, freezeCount: pending.freezeCount }), 'utf8');
+    else writeFileSync(paths[kind], JSON.stringify(pending), 'utf8');
+  }
 }
 
 describe('ErrorStore read-path redaction and pending journal', () => {
@@ -141,4 +165,87 @@ describe('ErrorStore read-path redaction and pending journal', () => {
     again.close();
     expect(readFileSync(path).equals(before)).toBe(true);
   });
+  it('unknown residual + valid pending copy blocks Error reads instead of leaking unknown plaintext', () => {
+    const { dir, path } = tempDb();
+    const secret1 = 'P0A_ERROR_B1_KNOWN';
+    const secret2 = 'P0A_ERROR_B1_PENDING_ONLY';
+    const secret3 = 'P0A_ERROR_B1_UNKNOWN_ONLY';
+    const store = new ErrorStore(path);
+    store.append({ id: 'r1', message: `known ${secret1}`, source: 'x', createdAt: Date.now() });
+    store.redactTexts([secret1]);
+    store.append({ id: 'r2', message: `${secret2} ${secret3}`, source: 'x', createdAt: Date.now() });
+    store.close();
+    const state = JSON.parse(readFileSync(`${path}.scrub-state.json`, 'utf8')) as { completedGeneration: number };
+    writePending(`${path}.scrub`, pendingFor([secret2], state.completedGeneration + 1));
+    writeFileSync(`${path}.scrub-unknown-new.json`, '{broken', 'utf8');
+    const reopened = new ErrorStore(path);
+    expect(() => reopened.listReadOnly()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(() => reopened.list()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(() => reopened.listPage()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(() => reopened.upsert({ id: 'r3', message: secret3, source: 'x' })).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(existsSync(`${path}.scrub-unknown-new.json`)).toBe(true);
+    expect(existsSync(`${path}.scrub-pending.json`)).toBe(true);
+    expect(() => reopened.recoverPendingScrub()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    reopened.recoverPendingScrub({ confirmCorrupt: true });
+    expect(existsSync(`${path}.scrub-unknown-new.json`)).toBe(false);
+    expect(readdirSync(dir).some((name) => name.startsWith('.corrupt-'))).toBe(true);
+    expect(JSON.stringify(reopened.listReadOnly())).not.toContain(secret2);
+    reopened.close();
+  });
+
+  it('cleans completion residual subsets without pendingUnknown and masks recordErrorSafe pendingUnknown output', () => {
+    const secret = 'P0A_ERROR_COMPLETION_SUBSET';
+    for (const kinds of [
+      ['pending', 'marker', 'journal'] as const,
+      ['pending', 'marker'] as const,
+      ['journal', 'marker'] as const,
+      ['marker'] as const,
+    ]) {
+      const { path } = tempDb();
+      const store = new ErrorStore(path);
+      store.append({ id: 'r', message: `v ${secret}`, source: 'x', createdAt: Date.now() });
+      store.redactTexts([secret]);
+      const state = JSON.parse(readFileSync(`${path}.scrub-state.json`, 'utf8')) as { completedGeneration: number };
+      store.close();
+      writePending(`${path}.scrub`, pendingFor([secret], state.completedGeneration), [...kinds]);
+      const reopened = new ErrorStore(path);
+      expect(existsSync(`${path}.scrub-pending.json`)).toBe(false);
+      expect(existsSync(`${path}.scrub-journal.json`)).toBe(false);
+      expect(existsSync(`${path}.scrub-pending.marker`)).toBe(false);
+      expect(JSON.stringify(reopened.listReadOnly())).not.toContain(secret);
+      reopened.close();
+    }
+    const { path } = tempDb();
+    const store = new ErrorStore(path);
+    store.append({ id: 'r', message: 'known', source: 'x', createdAt: Date.now() });
+    store.close();
+    writeFileSync(`${path}.scrub-journal.json`, '{broken', 'utf8');
+    writeFileSync(`${path}.scrub-pending.marker`, JSON.stringify({ v: 1, generation: 1, freezeCount: 0 }), 'utf8');
+    const reopened = new ErrorStore(path);
+    const fallback = recordErrorSafe(reopened, {
+      id: 'sensitive-id', message: `sensitive ${secret}`, source: 'sensitive-source', component: 'ui', errorCode: 'X',
+    });
+    expect(JSON.stringify(fallback)).not.toContain(secret);
+    expect(JSON.stringify(fallback)).not.toContain('sensitive');
+    reopened.close();
+  });
+
+  it('treats parseable old pending copy + corrupt named residual + matching old state as pendingUnknown', () => {
+    const { path } = tempDb();
+    const secret1 = 'P0A_ERROR_OLD_STATE_KNOWN';
+    const secret2 = 'P0A_ERROR_OLD_STATE_HIDDEN';
+    const store = new ErrorStore(path);
+    store.append({ id: 'r1', message: secret1, source: 'x', createdAt: Date.now() });
+    store.redactTexts([secret1]);
+    const state = JSON.parse(readFileSync(`${path}.scrub-state.json`, 'utf8')) as { completedGeneration: number };
+    store.append({ id: 'r2', message: secret2, source: 'x', createdAt: Date.now() });
+    store.close();
+    writePending(`${path}.scrub`, pendingFor([secret1], state.completedGeneration), ['pending', 'marker']);
+    writeFileSync(`${path}.scrub-journal.json`, '{broken', 'utf8');
+    const reopened = new ErrorStore(path);
+    expect(() => reopened.listReadOnly()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(existsSync(`${path}.scrub-journal.json`)).toBe(true);
+    reopened.close();
+  });
+
 });

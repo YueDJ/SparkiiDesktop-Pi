@@ -2,7 +2,9 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AuditStore, registryFingerprintParts } from '@sparkii/approval';
+import {
+  AuditStore, registerTexts, registryFingerprintParts, scrubPaths, snapshotFromParts, type PendingData,
+} from '@sparkii/approval';
 
 function tempAudit() {
   const dir = mkdtempSync(join(tmpdir(), 'audit-scrub-'));
@@ -15,6 +17,29 @@ function stateOf(path: string) {
   return JSON.parse(readFileSync(`${path}.scrub-state.json`, 'utf8')) as {
     v: number; completedGeneration: number; registryFingerprint: string; completedAt: number; corruptRecovery?: boolean;
   };
+}
+
+function pendingForSecrets(secrets: string[], generation: number): PendingData {
+  const reg = registerTexts(snapshotFromParts([], [], false), secrets);
+  return {
+    v: 1,
+    generation,
+    freezeCount: 0,
+    operations: ['secrets'],
+    pendingPatterns: reg.snapshot.patterns,
+    pendingCharacters: [...reg.snapshot.characters],
+    pendingPhysicalNewline: reg.snapshot.physicalNewline,
+    sessionIdHashes: [],
+    startedAt: Date.now(),
+  };
+}
+
+function writePendingFiles(prefixBase: string, pending: PendingData, kinds: Array<'pending' | 'marker' | 'journal' | 'prev'> = ['pending', 'marker', 'journal', 'prev']) {
+  const paths = scrubPaths(prefixBase);
+  for (const kind of kinds) {
+    if (kind === 'marker') writeFileSync(paths.marker, JSON.stringify({ v: 1, generation: pending.generation, freezeCount: pending.freezeCount }), 'utf8');
+    else writeFileSync(paths[kind], JSON.stringify(pending), 'utf8');
+  }
 }
 
 describe('AuditStore scrub journal/state lifecycle', () => {
@@ -156,4 +181,168 @@ describe('AuditStore scrub journal/state lifecycle', () => {
     await expect(store.archive({ maxRows: 1 })).resolves.toBeDefined();
     store.close();
   });
+  it('treats unknown residual + valid pending copy as pendingUnknown and quarantines only on confirm', async () => {
+    const { dir, path, store } = tempAudit();
+    const secret1 = 'P0A_AUDIT_B1_KNOWN';
+    const secret2 = 'P0A_AUDIT_B1_PENDING_ONLY';
+    const secret3 = 'P0A_AUDIT_B1_UNKNOWN_ONLY';
+    await store.append({ actor: 'u', action: 'old', payloadSummary: secret1 });
+    store.redactTexts([secret1]);
+    const state = stateOf(path);
+    await store.append({ actor: 'u', action: 'leak', payloadSummary: `${secret2} ${secret3}` });
+    store.close();
+    const pending = pendingForSecrets([secret2], state.completedGeneration + 1);
+    writePendingFiles(`${path}.scrub`, pending);
+    writeFileSync(`${path}.scrub-unknown-new.json`, '{broken', 'utf8');
+    const reopened = new AuditStore(path);
+    await expect(reopened.query({})).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    await expect(reopened.exportJsonl()).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    await expect(reopened.append({ actor: 'u', action: 'future', payloadSummary: secret3 })).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    await expect(reopened.archive({ maxRows: 1 })).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    expect(existsSync(`${path}.scrub-unknown-new.json`)).toBe(true);
+    expect(existsSync(`${path}.scrub-pending.json`)).toBe(true);
+    expect(() => reopened.recoverPendingScrub()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+    await reopened.recoverPendingScrub({ confirmCorrupt: true });
+    expect(existsSync(`${path}.scrub-unknown-new.json`)).toBe(false);
+    const corruptDirs = readdirSync(dir).filter((name) => name.startsWith('.corrupt-'));
+    expect(corruptDirs).toHaveLength(1);
+    expect(readFileSync(join(dir, corruptDirs[0]!, 'recovery.json'), 'utf8')).toContain('lost_pending_patterns');
+    expect(stateOf(path).corruptRecovery).toBe(true);
+    expect(JSON.stringify(await reopened.query({}))).not.toContain(secret2);
+    reopened.close();
+  });
+
+  it('cleans completion residual across crash subsets without pendingUnknown or lost warnings', async () => {
+    const secret = 'P0A_AUDIT_CRASH_MATRIX';
+    for (const kinds of [
+      ['pending', 'marker', 'journal'] as const,
+      ['pending', 'marker'] as const,
+      ['journal', 'marker'] as const,
+      ['marker'] as const,
+      ['pending', 'journal'] as const,
+    ]) {
+      const { dir: caseDir, path, store } = tempAudit();
+      await store.append({ actor: 'u', action: 'old', payloadSummary: secret });
+      store.redactTexts([secret]);
+      const state = stateOf(path);
+      store.close();
+      const pending = pendingForSecrets([secret], state.completedGeneration);
+      writePendingFiles(`${path}.scrub`, pending, [...kinds]);
+      const errors: unknown[] = [];
+      const spy = console.error;
+      console.error = (...args: unknown[]) => errors.push(args);
+      try {
+        const reopened = new AuditStore(path);
+        expect(JSON.stringify(await reopened.query({}))).not.toContain(secret);
+        expect(existsSync(`${path}.scrub-pending.json`)).toBe(false);
+        expect(existsSync(`${path}.scrub-journal.json`)).toBe(false);
+        expect(existsSync(`${path}.scrub-pending.marker`)).toBe(false);
+        expect(readdirSync(caseDir).filter((name) => name.includes('scrub-cleanup'))).toEqual([]);
+        expect(errors).toEqual([]);
+        reopened.close();
+      } finally {
+        console.error = spy;
+      }
+    }
+  });
+
+  it('recovers state-less valid pending and retries same secret without losing redaction', async () => {
+    const { path, store } = tempAudit();
+    const secret = 'P0A_AUDIT_STATE_MISSING_SECRET';
+    await store.append({ actor: 'u', action: 'old', payloadSummary: secret });
+    store.close();
+    const pending = pendingForSecrets([secret], 1);
+    writePendingFiles(`${path}.scrub`, pending);
+    const reopened = new AuditStore(path);
+    expect(JSON.stringify(await reopened.query({}))).not.toContain(secret);
+    await reopened.recoverPendingScrub();
+    expect(existsSync(`${path}.scrub-pending.json`)).toBe(false);
+    expect(stateOf(path).completedGeneration).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(await reopened.query({}))).not.toContain(secret);
+    reopened.close();
+  });
+
+  it('handles concurrent new generation during cooperative backfill and keeps both redacted', async () => {
+    const { path, store } = tempAudit();
+    const secretA = 'P0A_AUDIT_CONCURRENT_A';
+    const secretB = 'P0A_AUDIT_CONCURRENT_B';
+    const rows = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } } }).db;
+    for (let i = 0; i < 1200; i += 1) rows.prepare('INSERT INTO audit (id, ts, actor, action, payload_summary) VALUES (?,?,?,?,?)')
+      .run(`r-${i}`, 1000 + i, 'u', 'x', `row ${secretA} ${i}`);
+    const first = store.redactTextsCooperative([secretA]);
+    const second = store.redactTexts([secretB]);
+    expect(second).toBeGreaterThanOrEqual(0);
+    await first;
+    expect(JSON.stringify(await store.query({}))).not.toContain(secretA);
+    expect(JSON.stringify(await store.query({}))).not.toContain(secretB);
+    expect(existsSync(`${path}.scrub-pending.json`)).toBe(false);
+    expect(stateOf(path).completedGeneration).toBeGreaterThanOrEqual(1);
+    const raw = [path, `${path}-wal`].filter(existsSync).map((file) => readFileSync(file).toString('utf8')).join('\n');
+    expect(raw).not.toContain(secretA);
+    expect(raw).not.toContain(secretB);
+    store.close();
+  });
+
+  it('blocks export/archive/mutations when a single named pending copy is corrupt but redundant copy is valid', async () => {
+    const { path, store } = tempAudit();
+    const secret = 'P0A_AUDIT_NAMED_CORRUPT_SECRET';
+    await store.append({ actor: 'u', action: 'old', payloadSummary: secret });
+    store.close();
+    const pending = pendingForSecrets([secret], 1);
+    writePendingFiles(`${path}.scrub`, pending, ['pending', 'marker']);
+    writeFileSync(`${path}.scrub-journal.json`, '{broken', 'utf8');
+    const reopened = new AuditStore(path);
+    expect(JSON.stringify(await reopened.query({}))).not.toContain(secret);
+    await expect(reopened.exportJsonl()).rejects.toThrow(/JOURNAL_CORRUPT/);
+    await expect(reopened.archive({ maxRows: 1 })).rejects.toThrow(/JOURNAL_CORRUPT/);
+    await expect(reopened.redactTextsCooperative([secret])).rejects.toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.redactTexts([secret])).toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.recoverPendingScrub()).toThrow(/JOURNAL_CORRUPT/);
+    await reopened.recoverPendingScrub({ confirmCorrupt: true });
+    expect(existsSync(`${path}.scrub-journal.json`)).toBe(false);
+    expect(JSON.stringify(await reopened.query({}))).not.toContain(secret);
+    reopened.close();
+  });
+
+  it('cooperative audit backfill on 29,738 changed rows stays under 100ms max lag and cleans raw db/wal without VACUUM', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'audit-coop-perf-'));
+    const path = join(dir, 'audit.db');
+    const store = new AuditStore(path);
+    const secret = 'P0A_AUDIT_COOP_PERF_SECRET_1234567890';
+    const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown }; transaction: (fn: () => void) => () => void; exec: (sql: string) => unknown } }).db;
+    let vacuumCalls = 0;
+    const originalExec = db.exec.bind(db);
+    db.exec = ((sql: string) => {
+      if (sql.includes('VACUUM')) vacuumCalls += 1;
+      return originalExec(sql);
+    }) as typeof db.exec;
+    db.transaction(() => {
+      const insert = db.prepare('INSERT INTO audit (id, ts, actor, action, resource, payload_summary, decision, event_count) VALUES (?,?,?,?,?,?,?,1)');
+      for (let i = 0; i < 29738; i += 1) {
+        insert.run(`id-${i}`, 1_700_000_000_000 + i, 'u', 'tool.read', 'f',
+          i % 10 === 0 ? `secret ${secret} payload ${i} ${'x'.repeat(80)}` : `normal payload ${i}`, null);
+      }
+    })();
+    let maxLag = 0;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      maxLag = Math.max(maxLag, now - last);
+      last = now;
+    }, 5);
+    const started = performance.now();
+    const changed = await store.redactTextsCooperative([secret]);
+    const elapsed = performance.now() - started;
+    clearInterval(timer);
+    expect(changed).toBeGreaterThan(0);
+    expect(maxLag).toBeLessThan(100);
+    expect(vacuumCalls).toBe(0);
+    expect(elapsed).toBeLessThan(20000);
+    const raw = [path, `${path}-wal`].filter(existsSync).map((file) => readFileSync(file).toString('utf8')).join('\n');
+    expect(raw).not.toContain(secret);
+    expect(existsSync(`${path}.scrub-pending.json`)).toBe(false);
+    expect(stateOf(path).completedGeneration).toBeGreaterThanOrEqual(1);
+    store.close();
+  }, 30000);
+
 });

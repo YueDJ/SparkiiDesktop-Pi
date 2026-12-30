@@ -70,6 +70,7 @@ export interface PlatformLlmSecretResult {
   ok: boolean;
   pending?: string[];
   failed?: string[];
+  blocked?: boolean;
 }
 
 export type PlatformLlmOnSecret = (secret: string) => void | boolean | PlatformLlmSecretResult;
@@ -213,6 +214,8 @@ export class PlatformLlmController {
   private persistedKey?: string;
   private persistedOwner?: string;
   private privacyPending = false;
+  private privacyBlocked = false;
+  private privacyBlockedWarned = false;
   private pendingPrivacyRetryPromise: Promise<void> | null = null;
   private localMode = false;
   private disconnectId = 0;
@@ -330,6 +333,8 @@ export class PlatformLlmController {
     this.persistedKey = undefined;
     this.persistedOwner = undefined;
     this.privacyPending = false;
+    this.privacyBlocked = false;
+    this.privacyBlockedWarned = false;
     this.pendingPrivacyRetryPromise = null;
     this.localMode = false;
     this.pingFailures = 0;
@@ -539,6 +544,8 @@ export class PlatformLlmController {
     this.registeredKey = undefined;
     this.registeredOwner = undefined;
     this.privacyPending = false;
+    this.privacyBlocked = false;
+    this.privacyBlockedWarned = false;
   }
 
   private normalizeSecretResult(raw: void | boolean | PlatformLlmSecretResult): PlatformLlmSecretResult {
@@ -546,8 +553,9 @@ export class PlatformLlmController {
     if (typeof raw === 'boolean') return { ok: raw, pending: [], failed: raw ? [] : ['onSecret'] };
     const failed = Array.isArray(raw.failed) ? raw.failed.filter((item): item is string => typeof item === 'string') : [];
     const pending = Array.isArray(raw.pending) ? raw.pending.filter((item): item is string => typeof item === 'string') : [];
-    const ok = raw.ok === true && failed.length === 0;
-    return { ok, pending, failed };
+    const blocked = raw.blocked === true;
+    const ok = raw.ok === true && failed.length === 0 && !blocked;
+    return { ok, pending, failed, ...(blocked ? { blocked: true } : {}) };
   }
 
   private warnSecretRegisterFailed(detail?: string): void {
@@ -560,11 +568,22 @@ export class PlatformLlmController {
     if (!key) return { ok: true, pending: [], failed: [] };
     try {
       const result = this.normalizeSecretResult(this.options.onSecret?.(key));
+      if (result.blocked) {
+        this.privacyBlocked = true;
+        this.privacyPending = false;
+        if (!this.privacyBlockedWarned) {
+          this.privacyBlockedWarned = true;
+          this.warnSecretRegisterFailed((result.failed ?? ['privacy']).join(','));
+        }
+        return result;
+      }
       if (!result.ok || (result.failed && result.failed.length > 0)) {
         this.warnSecretRegisterFailed((result.failed ?? []).join(','));
         this.privacyPending = false;
         return result;
       }
+      this.privacyBlocked = false;
+      this.privacyBlockedWarned = false;
       this.registeredKey = key;
       if (owner !== undefined) this.registeredOwner = owner;
       this.privacyPending = (result.pending ?? []).length > 0;
@@ -589,6 +608,15 @@ export class PlatformLlmController {
       try {
         if (this.options.recoverPendingPrivacy) {
           const result = this.normalizeSecretResult(await this.options.recoverPendingPrivacy());
+          if (result.blocked) {
+            this.privacyBlocked = true;
+            this.privacyPending = false;
+            if (!this.privacyBlockedWarned) {
+              this.privacyBlockedWarned = true;
+              this.warnSecretRegisterFailed((result.failed ?? ['privacy']).join(','));
+            }
+            return;
+          }
           if (!result.ok) this.warnSecretRegisterFailed((result.failed ?? []).join(','));
           this.privacyPending = (result.pending ?? []).length > 0;
           return;
@@ -612,6 +640,11 @@ export class PlatformLlmController {
   private async storeKey(key: string, owner: string): Promise<void> {
     this.key = key;
     this.owner = owner;
+    if (this.privacyBlocked) {
+      if (this.hasPendingPrivacyWork()) return;
+      this.privacyBlocked = false;
+      this.privacyBlockedWarned = false;
+    }
     const registeredMatches = this.registeredKey === key && this.registeredOwner === owner;
     if (!registeredMatches) {
       this.registerSecret(key, owner);
@@ -657,6 +690,7 @@ export class PlatformLlmController {
         await this.deleteStoredKey();
         return null;
       }
+      if (this.privacyBlocked && this.hasPendingPrivacyWork()) return storedKey;
       if (this.registeredKey === storedKey && this.registeredOwner === owner) {
         if (this.hasPendingPrivacyWork()) void this.recoverPendingPrivacy();
         return storedKey;

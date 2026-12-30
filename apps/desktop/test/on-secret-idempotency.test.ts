@@ -129,10 +129,10 @@ describe('P0-2 platform same-key idempotency and DPAPI retry', () => {
     await audit.append({ actor: 'u', action: 'old', payloadSummary: 'payload' });
     errors.append({ id: 'e1', message: 'error', source: 'x', createdAt: Date.now() });
     const calls = { logger: 0, audit: 0, errors: 0 };
-    let pending = false;
     const recoverCalls = { count: 0 };
     const secrets = new SpySecrets();
     const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
+    const privacyPending = (): boolean => Boolean(logger.hasPendingScrub() || audit.hasPendingBackfill() || errors.hasPendingScrub());
     const controller = new PlatformLlmController({
       platform: makePlatform().platform,
       secrets,
@@ -146,48 +146,53 @@ describe('P0-2 platform same-key idempotency and DPAPI retry', () => {
         const l = logger.registerSecretWithJournal([secret]);
         const a = audit.registerAndBackfill([secret]);
         const e = errors.registerAndBackfill([secret]);
-        pending = Boolean((l.pending?.length) || (a.pending?.length) || (e.pending?.length));
         return {
           ok: l.ok && a.ok && e.ok,
           pending: [...(l.pending ?? []), ...(a.pending ?? []), ...(e.pending ?? [])],
-          failed: [...(l.failed ?? []), ...(a.failed ?? []), ...(e.failed ?? [])],
+          failed: [...(l.failed ?? []), ...(e.failed ?? [])],
         };
       },
-      hasPendingPrivacyWork: () => pending,
+      hasPendingPrivacyWork: privacyPending,
       recoverPendingPrivacy: async () => {
         recoverCalls.count += 1;
         await logger.flushPendingScrub();
         await audit.flushPendingBackfill();
         if (errors.hasPendingScrub()) errors.recoverPendingScrub();
-        pending = Boolean(logger.hasPendingScrub() || audit.hasPendingBackfill() || errors.hasPendingScrub());
-        return { ok: true, pending: pending ? ['logger', 'audit'] : [], failed: [] };
+        return { ok: true, pending: privacyPending() ? ['logger', 'audit'] : [], failed: [] };
       },
-      log: (level, msg, ctx) => { logs.push({ level, msg, ...(ctx ? { ctx } : {}) }); },
+      log: (level, msg, ctx) => {
+        logs.push({ level, msg, ...(ctx ? { ctx } : {}) });
+        void logger.log({ level, msg, ctx });
+      },
     });
     await controller.refreshFromPlatform('manual');
-    await controller.refreshFromPlatform('manual').catch(() => undefined);
-    if (pending) {
-      // 第二次刷新会自动触发 pending 恢复
-    }
-    await logger.flushPendingScrub();
-    await audit.flushPendingBackfill();
-    if (errors.hasPendingScrub()) errors.recoverPendingScrub();
-    pending = false;
+    expect(calls).toEqual({ logger: 1, audit: 1, errors: 1 });
+    expect(secrets.setCalls.length).toBe(2);
+    expect(secrets.setCalls.map((call) => call.name).sort()).toEqual([PLATFORM_LLM_KEY, PLATFORM_LLM_KEY_OWNER].sort());
+    expect(privacyPending()).toBe(true);
     const logPath = join(dir, 'sparkii.log.jsonl');
     const prefix = readFileSync(logPath);
     const inode = statSync(logPath).ino;
-    const callsAfterFirst = { ...calls };
     const setCallsAfterFirst = secrets.setCalls.length;
-    expect(setCallsAfterFirst).toBe(2);
-    expect(secrets.setCalls.map((call) => call.name).sort()).toEqual([PLATFORM_LLM_KEY, PLATFORM_LLM_KEY_OWNER].sort());
-    for (let i = 0; i < 2; i += 1) {
-      await controller.refreshFromPlatform('manual');
-    }
-    expect(calls).toEqual(callsAfterFirst);
+    // pending 期间刷新：触发恢复重试，不重复 onSecret / DPAPI / 不重写日志前缀与 inode
+    await controller.refreshFromPlatform('manual');
+    expect(calls).toEqual({ logger: 1, audit: 1, errors: 1 });
+    expect(recoverCalls.count).toBeGreaterThanOrEqual(1);
     expect(secrets.setCalls.length).toBe(setCallsAfterFirst);
     expect(readFileSync(logPath).subarray(0, prefix.length).equals(prefix)).toBe(true);
     expect(statSync(logPath).ino).toBe(inode);
-    expect(recoverCalls.count).toBeGreaterThanOrEqual(0);
+    for (let i = 0; i < 50 && privacyPending(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    await logger.flushPendingScrub();
+    await audit.flushPendingBackfill();
+    if (errors.hasPendingScrub()) errors.recoverPendingScrub();
+    expect(privacyPending()).toBe(false);
+    const callsAfterRecovery = { ...calls };
+    const setCallsAfterRecovery = secrets.setCalls.length;
+    for (let i = 0; i < 2; i += 1) await controller.refreshFromPlatform('manual');
+    expect(calls).toEqual(callsAfterRecovery);
+    expect(secrets.setCalls.length).toBe(setCallsAfterRecovery);
+    expect(readFileSync(logPath).subarray(0, prefix.length).equals(prefix)).toBe(true);
+    expect(statSync(logPath).ino).toBe(inode);
     expect(logs.some((entry) => entry.msg === 'platform_llm_secret_register_failed')).toBe(false);
     const raw = readFileSync(logPath, 'utf8');
     expect(raw).not.toContain(KEY);
@@ -298,4 +303,49 @@ describe('P0-2 platform same-key idempotency and DPAPI retry', () => {
     fresh.controller.close();
     controller.close();
   });
+  it('retries both DPAPI writes when KEY fails or both fail, then writes 0', async () => {
+    for (const failures of [[PLATFORM_LLM_KEY], [PLATFORM_LLM_KEY, PLATFORM_LLM_KEY_OWNER]]) {
+      const secrets = new SpySecrets();
+      failures.forEach((name) => secrets.failOnce.add(name));
+      const onSecret = vi.fn(() => ({ ok: true, pending: [], failed: [] }));
+      const { controller, logs } = makeController({ secrets, onSecret });
+      await controller.refreshFromPlatform('manual');
+      expect(secrets.setCalls.length).toBe(2);
+      expect(logs.filter((entry) => entry.msg === 'platform_llm_key_persist_failed').length).toBeGreaterThanOrEqual(1);
+      await controller.refreshFromPlatform('manual');
+      expect(secrets.setCalls.length).toBe(4);
+      expect(secrets.data.get(PLATFORM_LLM_KEY)).toBe(KEY);
+      expect(secrets.data.get(PLATFORM_LLM_KEY_OWNER)).toBe('https://rag.corp.com|u-1');
+      await controller.refreshFromPlatform('manual');
+      expect(secrets.setCalls.length).toBe(4);
+      expect(onSecret).toHaveBeenCalledTimes(1);
+      controller.close();
+    }
+  });
+
+  it('blocked pendingUnknown result alarms once and does not repeatedly retry register or recovery', async () => {
+    let pending = true;
+    const onSecret = vi.fn(() => ({ ok: false, pending: [], failed: ['logger'], blocked: true }));
+    const recover = vi.fn(async () => ({ ok: false, pending: [], failed: ['privacy'], blocked: true }));
+    const logs: Array<{ level: string; msg: string; ctx?: Record<string, unknown> }> = [];
+    const secrets = new SpySecrets();
+    const { controller } = makeController({ secrets, onSecret, logs, hasPending: () => pending, recover });
+    await controller.refreshFromPlatform('manual');
+    expect(onSecret).toHaveBeenCalledTimes(1);
+    expect(logs.filter((entry) => entry.msg === 'platform_llm_secret_register_failed')).toHaveLength(1);
+    expect(secrets.setCalls.length).toBe(2);
+    await controller.refreshFromPlatform('manual');
+    await controller.refreshFromPlatform('manual');
+    expect(onSecret).toHaveBeenCalledTimes(1);
+    expect(recover).not.toHaveBeenCalled();
+    expect(secrets.setCalls.length).toBe(2);
+    expect(logs.filter((entry) => entry.msg === 'platform_llm_secret_register_failed')).toHaveLength(1);
+    pending = false;
+    onSecret.mockReturnValue({ ok: true, pending: [], failed: [] });
+    await controller.refreshFromPlatform('manual');
+    expect(onSecret).toHaveBeenCalledTimes(2);
+    expect(secrets.setCalls.length).toBe(2);
+    controller.close();
+  });
+
 });

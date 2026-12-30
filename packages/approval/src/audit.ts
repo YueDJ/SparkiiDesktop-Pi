@@ -250,6 +250,7 @@ export class AuditStore {
   private readonly scrubBasePath: string;
   private readonly inMemory: boolean;
   private memoryCompletedGeneration = 0;
+  private memoryCompletedFingerprint = '';
   private memoryPending: PendingData | null = null;
   private lastInspection: ScrubInspection | null = null;
   private pendingScrubPromise: Promise<void> | null = null;
@@ -454,6 +455,9 @@ export class AuditStore {
       });
     this.lastInspection = inspection;
     let pending = inspection.case === 'B' ? inspection.pending ?? null : null;
+    if (!pending && inspection.case === 'C' && inspection.validCopies.length > 0) {
+      for (const copy of inspection.validCopies) pending = mergePendingData(pending, copy);
+    }
     if (this.memoryPending) {
       const hasParts = this.memoryPending.pendingPatterns.length > 0 || this.memoryPending.pendingCharacters.length > 0
         || this.memoryPending.pendingPhysicalNewline || this.memoryPending.operations.length > 0
@@ -477,11 +481,14 @@ export class AuditStore {
     const physicalNewline = pending?.pendingPhysicalNewline ?? false;
     const liveSnapshot = snapshotFromParts(patterns, characters, physicalNewline, { markerError: '无法生成安全的审计脱敏标记' });
     const registryHasPatterns = persistentPatterns.length > 0 || persistentCharacters.size > 0;
-    const completionMarkerMatches = !registryHasPatterns || Boolean(
-      inspection.state
-      && inspection.state.registryFingerprint === persistentFingerprint
-      && inspection.state.completedGeneration >= inspection.maxGeneration,
-    );
+    const completionMarkerMatches = !registryHasPatterns || (this.inMemory
+      ? this.memoryCompletedFingerprint === persistentFingerprint
+        && this.memoryCompletedGeneration >= inspection.maxGeneration
+      : Boolean(
+        inspection.state
+        && inspection.state.registryFingerprint === persistentFingerprint
+        && inspection.state.completedGeneration >= inspection.maxGeneration,
+      ));
     const needsMigration = registryHasPatterns && (inspection.pendingFilesExist || !completionMarkerMatches);
     return {
       inspection,
@@ -929,7 +936,7 @@ export class AuditStore {
     };
   }
 
-  private updateAuditColumnChunk(column: typeof TEXT_COLUMNS[number], rows: Array<{ __rid: number; id: string; value: string }>, snapshot: RedactionSnapshot, stats: { changed: number }): void {
+  private updateAuditColumnChunk(column: typeof TEXT_COLUMNS[number], rows: Array<{ __rid: number; id: string; value: string }>, snapshot: RedactionSnapshot, stats: { changed: number; chunks?: number }): void {
     const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
     this.db.transaction(() => {
       for (const row of rows) {
@@ -944,7 +951,7 @@ export class AuditStore {
     const placeholders = ids.map(() => '?').join(',');
     const verify = this.db.prepare(`SELECT rowid AS __rid, ${column} AS value FROM audit WHERE rowid IN (${placeholders})`).all(...ids) as Array<{ __rid: number; value: string | null }>;
     for (const row of verify) {
-      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns).length > 0) {
+      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns, snapshot.characters).length > 0) {
         throw new Error('审计脱敏输出校验失败');
       }
     }
@@ -967,7 +974,7 @@ export class AuditStore {
   }
 
   private async backfillAuditCooperative(snapshot: RedactionSnapshot): Promise<number> {
-    const stats = { changed: 0 };
+    const stats: { changed: number; chunks: number } = { changed: 0, chunks: 0 };
     for (const column of TEXT_COLUMNS) {
       let lastRowId: number | null = null;
       for (;;) {
@@ -976,11 +983,20 @@ export class AuditStore {
           : this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 100`).all(lastRowId)) as Array<{ __rid: number; id: string; value: string }>;
         if (!rows.length) break;
         this.updateAuditColumnChunk(column, rows, snapshot, stats);
+        stats.chunks += 1;
+        if (stats.chunks % 8 === 0) {
+          try { this.db.pragma('wal_checkpoint(PASSIVE)'); } catch { /* checkpoint is best-effort in cooperative path */ }
+        }
         lastRowId = rows[rows.length - 1]!.__rid;
         await yieldToMain();
       }
     }
     return stats.changed;
+  }
+
+  private checkpointAfterCooperative(): void {
+    try { this.db.pragma('wal_checkpoint(PASSIVE)'); } catch { /* ignore checkpoint errors in cooperative path */ }
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* busy must not fail cooperative backfill */ }
   }
 
   private compactAfterBackfill(changed: number, forceVacuum = false): void {
@@ -997,6 +1013,7 @@ export class AuditStore {
     if (plan.generation === undefined) return true;
     if (this.inMemory) {
       this.memoryCompletedGeneration = Math.max(this.memoryCompletedGeneration, plan.generation);
+      this.memoryCompletedFingerprint = plan.expectedFingerprint;
       if (this.memoryPending && this.memoryPending.generation <= plan.generation) this.memoryPending = null;
       this.lastInspection = null;
       return true;
@@ -1038,7 +1055,7 @@ export class AuditStore {
   private async runCooperativePlan(plan: { skip: boolean; generation?: number; snapshot: RedactionSnapshot; expectedFingerprint: string; hadPendingBefore?: boolean }): Promise<number> {
     if (plan.skip) return 0;
     const changed = await this.backfillAuditCooperative(plan.snapshot);
-    this.compactAfterBackfill(changed, Boolean(plan.hadPendingBefore));
+    this.checkpointAfterCooperative();
     this.completePlanFinalize(plan);
     let total = changed;
     let guard = 0;
@@ -1047,7 +1064,7 @@ export class AuditStore {
       const next = this.buildRegistrationPlan([]);
       if (next.skip) break;
       total += await this.backfillAuditCooperative(next.snapshot);
-      this.compactAfterBackfill(0, Boolean(next.hadPendingBefore));
+      this.checkpointAfterCooperative();
       this.completePlanFinalize(next);
     }
     return total;
@@ -1097,6 +1114,15 @@ export class AuditStore {
       const plan = this.buildRegistrationPlan([]);
       if (plan.skip) break;
       await this.startCooperativeBackfill(plan).catch(() => undefined);
+    }
+  }
+
+  hasBlockingPrivacyCorruption(): boolean {
+    try {
+      const state = this.inspectPrivacyState();
+      return state.pendingUnknown || state.journalCorrupt;
+    } catch {
+      return true;
     }
   }
 
@@ -1207,7 +1233,8 @@ export class AuditStore {
     const privacyState = this.inspectPrivacyState();
     if (privacyState.pendingUnknown) throw privacyPendingUnknownError();
     if (privacyState.journalCorrupt) throw privacyJournalCorruptError();
-    if (privacyState.inspection.case === 'B' || privacyState.needsMigration) {
+    if (privacyState.inspection.case === 'B' || privacyState.needsMigration
+      || privacyState.inspection.pendingFilesExist) {
       const error = new Error('审计隐私迁移或回填未完成，归档已阻断') as Error & { code?: string };
       error.code = 'PRIVACY_MIGRATION_PENDING';
       throw error;

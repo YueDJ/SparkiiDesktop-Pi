@@ -497,7 +497,15 @@ export async function assemble(opts: {
     secrets: keyring,
     clientVersion: opts.version ?? '0.0.0',
     onSecret: (secret: string) => {
-      const result: { ok: boolean; pending: string[]; failed: string[] } = { ok: true, pending: [], failed: [] };
+      const result: { ok: boolean; pending: string[]; failed: string[]; blocked?: boolean } = { ok: true, pending: [], failed: [] };
+      const anyBlocked = (): boolean => {
+        try {
+          const logger = opts.logger as unknown as { hasBlockingPrivacyCorruption?: () => boolean } | undefined;
+          const auditAny = audit as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+          const errorsAny = errors as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+          return Boolean(logger?.hasBlockingPrivacyCorruption?.() || auditAny.hasBlockingPrivacyCorruption?.() || errorsAny.hasBlockingPrivacyCorruption?.());
+        } catch { return true; }
+      };
       const merge = (store: string, raw: unknown): void => {
         if (raw && typeof raw === 'object') {
           const value = raw as { ok?: unknown; pending?: unknown; failed?: unknown };
@@ -530,7 +538,11 @@ export async function assemble(opts: {
         else errors.redactTexts([secret]);
       } catch { result.failed.push('errors'); }
       try { chatSessions.registerRedactions([secret]); } catch { result.failed.push('chatSessions'); }
-      result.ok = result.failed.length === 0;
+      if (anyBlocked()) {
+        result.blocked = true;
+        if (!result.failed.length) result.failed.push('privacy');
+      }
+      result.ok = result.failed.length === 0 && !result.blocked;
       return result;
     },
     hasPendingPrivacyWork: () => {
@@ -543,9 +555,25 @@ export async function assemble(opts: {
       } catch { return true; }
     },
     recoverPendingPrivacy: async () => {
-      const result: { ok: boolean; pending?: string[]; failed?: string[] } = { ok: true, pending: [], failed: [] };
+      const result: { ok: boolean; pending?: string[]; failed?: string[]; blocked?: boolean } = { ok: true, pending: [], failed: [] };
       const pending = result.pending as string[];
       const failed = result.failed as string[];
+      try {
+        const loggerBlock = opts.logger as unknown as { hasBlockingPrivacyCorruption?: () => boolean } | undefined;
+        const auditBlock = audit as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+        const errorsBlock = errors as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+        if (loggerBlock?.hasBlockingPrivacyCorruption?.() || auditBlock.hasBlockingPrivacyCorruption?.() || errorsBlock.hasBlockingPrivacyCorruption?.()) {
+          result.blocked = true;
+          result.ok = false;
+          failed.push('privacy');
+          return result;
+        }
+      } catch {
+        result.blocked = true;
+        result.ok = false;
+        failed.push('privacy');
+        return result;
+      }
       const logger = opts.logger as unknown as {
         hasPendingScrub?: () => boolean; flushPendingScrub?: () => Promise<void>; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
       } | undefined;
@@ -570,7 +598,7 @@ export async function assemble(opts: {
           if (errorsAny.hasPendingScrub?.()) pending.push('errors');
         }
       } catch { failed.push('errors'); }
-      result.ok = failed.length === 0;
+      result.ok = failed.length === 0 && !result.blocked;
       return result;
     },
     ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
@@ -862,16 +890,11 @@ export function schedulePrivacyRecovery(
     try {
       const logger = deps.logger as {
         hasPendingScrub?: () => boolean;
-        recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
         flushPendingScrub?: () => Promise<void>;
       } | undefined;
       try {
-        if (typeof logger?.recoverPendingScrub === 'function') {
-          if (logger.hasPendingScrub?.() !== false || typeof logger.hasPendingScrub !== 'function') {
-            if (logger.hasPendingScrub?.()) logger.recoverPendingScrub();
-          }
-        }
-        if (logger?.hasPendingScrub?.() && typeof logger.flushPendingScrub === 'function') {
+        if (typeof logger?.flushPendingScrub === 'function'
+          && (typeof logger.hasPendingScrub !== 'function' || logger.hasPendingScrub())) {
           await logger.flushPendingScrub();
         }
       } catch (error) { report('logger', error); }

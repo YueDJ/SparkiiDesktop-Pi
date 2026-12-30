@@ -2,11 +2,35 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { Logger, MAX_EXPORT_BYTES } from '../electron/main/logger.js';
+import { Logger, MAX_EXPORT_BYTES, MAX_LOG_BYTES } from '../electron/main/logger.js';
+import { registerTexts, scrubPaths, snapshotFromParts, type PendingData } from '@sparkii/approval';
 
 function tempLog() {
   const dir = mkdtempSync(join(tmpdir(), 'logger-p0a-'));
   return { dir, active: join(dir, 'sparkii.log.jsonl') };
+}
+
+function pendingForSecrets(secrets: string[], generation: number): PendingData {
+  const reg = registerTexts(snapshotFromParts([], [], false), secrets);
+  return {
+    v: 1,
+    generation,
+    freezeCount: 0,
+    operations: ['secrets'],
+    pendingPatterns: reg.snapshot.patterns,
+    pendingCharacters: [...reg.snapshot.characters],
+    pendingPhysicalNewline: reg.snapshot.physicalNewline,
+    sessionIdHashes: [],
+    startedAt: Date.now(),
+  };
+}
+
+function writePendingFiles(base: string, pending: PendingData, kinds: Array<'pending' | 'marker' | 'journal' | 'prev'> = ['pending', 'marker', 'journal', 'prev']): void {
+  const paths = scrubPaths(base);
+  for (const kind of kinds) {
+    if (kind === 'marker') writeFileSync(paths.marker, JSON.stringify({ v: 1, generation: pending.generation, freezeCount: pending.freezeCount }), 'utf8');
+    else writeFileSync(paths[kind], JSON.stringify(pending), 'utf8');
+  }
 }
 
 function segmentBytes(dir: string): string {
@@ -144,7 +168,7 @@ describe('Logger P0-A journal / segments / rotation', () => {
     const secret = 'P0A_LOGGER_MIGRATE_SECRET';
     const lines: string[] = [];
     for (let i = 0; i < 3400; i += 1) {
-      lines.push(JSON.stringify({ level: 'info', msg: `log line ${i}`, ctx: { detail: `value-${i}` } }));
+      lines.push(JSON.stringify({ level: 'info', msg: `log line ${i}`, ctx: { detail: `value-${i}-${'x'.repeat(120)}` } }));
     }
     lines.splice(50, 0, JSON.stringify({ level: 'info', msg: `secret ${secret}`, ctx: { detail: secret } }));
     writeFileSync(active, `${lines.join('\n')}\n`, 'utf8');
@@ -166,6 +190,17 @@ describe('Logger P0-A journal / segments / rotation', () => {
     expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs);
     expect(afterStat.ino).toBe(beforeStat.ino);
     expect(readFileSync(active).equals(beforeBytes)).toBe(true);
+    // 正常使用后追加普通日志（active.mtime > state.mtime）再重启，仍走 <50ms 快路径且不改写文件
+    await logger.log({ level: 'info', msg: 'normal runtime append', ctx: { detail: 'kept' } });
+    const beforeRebootStat = lstatSync(active, { bigint: true });
+    const beforeRebootBytes = readFileSync(active);
+    const started3 = performance.now();
+    logger.redactMemoryPromptLogs();
+    expect(performance.now() - started3).toBeLessThan(50);
+    const afterRebootStat = lstatSync(active, { bigint: true });
+    expect(afterRebootStat.mtimeNs).toBe(beforeRebootStat.mtimeNs);
+    expect(afterRebootStat.ino).toBe(beforeRebootStat.ino);
+    expect(readFileSync(active).equals(beforeRebootBytes)).toBe(true);
   });
 
   it('removes memory prompt lines and redacts remaining lines into valid JSONL', () => {
@@ -343,5 +378,301 @@ describe('Logger concurrent pending generations', () => {
     expect(segmentBytes(dir)).not.toContain(secret1);
     const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
     expect(state.completedGeneration).toBeGreaterThanOrEqual(marker2.generation);
+  });
+});
+
+
+describe('Logger architecture-review regressions B1/B4/B5/B7/B8', () => {
+  it('unknown residual + valid pending copy is pendingUnknown and masks log output until confirm', async () => {
+    const { dir, active } = tempLog();
+    const secret1 = 'P0A_LOGGER_B1_KNOWN';
+    const secret2 = 'P0A_LOGGER_B1_PENDING_ONLY';
+    const secret3 = 'P0A_LOGGER_B1_UNKNOWN_ONLY';
+    const base = new Logger(dir, false);
+    base.registerSecret([secret1]);
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+    writePendingFiles(join(dir, '.scrub'), pendingForSecrets([secret2], state.completedGeneration + 1));
+    writeFileSync(join(dir, '.scrub-unknown-new.json'), '{broken', 'utf8');
+    const errors: unknown[] = [];
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const logger = new Logger(dir, true);
+      logger.onWriteError = (op, error) => errors.push({ op, error });
+      await logger.log({ level: 'error', msg: `raw ${secret2} ${secret3}`, ctx: { detail: secret3 } });
+      const raw = readFileSync(active, 'utf8');
+      expect(raw).not.toContain(secret2);
+      expect(raw).not.toContain(secret3);
+      const last = JSON.parse(raw.split('\n').filter(Boolean).at(-1)!);
+      expect(last.level).toBe('error');
+      for (const call of logSpy.mock.calls) expect(JSON.stringify(call)).not.toContain(secret3);
+      expect(errors.filter((entry) => (entry as { op: string }).op === 'scrub')).toHaveLength(1);
+      await expect(logger.export()).rejects.toThrow(/PRIVACY_PENDING_UNKNOWN/);
+      expect(() => logger.registerSecret([secret3])).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+      expect(() => logger.redactSession('s', [secret3])).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+      expect(() => logger.redactMemoryPromptLogs()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+      expect(() => logger.recoverPendingScrub()).toThrow(/PRIVACY_PENDING_UNKNOWN/);
+      expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(true);
+      expect(existsSync(join(dir, '.scrub-unknown-new.json'))).toBe(true);
+      logger.recoverPendingScrub({ confirmCorrupt: true });
+      expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+      expect(existsSync(join(dir, '.scrub-unknown-new.json'))).toBe(false);
+      const corrupt = readdirSync(dir).filter((name) => name.startsWith('.corrupt-'));
+      expect(corrupt).toHaveLength(1);
+      expect(readFileSync(join(dir, corrupt[0]!, 'recovery.json'), 'utf8')).toContain('lost_pending_patterns');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('cleans completion residual subsets without pendingUnknown and without lost warnings', async () => {
+    const secret = 'P0A_LOGGER_COMPLETION_SUBSETS';
+    for (const kinds of [
+      ['pending', 'journal', 'marker'] as const,
+      ['pending', 'journal'] as const,
+      ['journal', 'marker'] as const,
+      ['marker'] as const,
+    ]) {
+      const { dir } = tempLog();
+      const logger = new Logger(dir, false);
+      logger.registerSecret([secret]);
+      const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+      writePendingFiles(join(dir, '.scrub'), pendingForSecrets([secret], state.completedGeneration), [...kinds]);
+      const errors: unknown[] = [];
+      const reopened = new Logger(dir, false);
+      reopened.onWriteError = (op, error) => errors.push({ op, error });
+      await reopened.log({ level: 'info', msg: `check ${secret}` });
+      expect(errors).toEqual([]);
+      expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+      expect(existsSync(join(dir, '.scrub-journal.json'))).toBe(false);
+      expect(existsSync(join(dir, '.scrub-pending.marker'))).toBe(false);
+      expect(readFileSync(join(dir, 'sparkii.log.jsonl'), 'utf8')).not.toContain(secret);
+    }
+  });
+
+  it('does not double-count freezeCount when registry persistence fails before freeze', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_B8_FREEZE_COUNT';
+    writeFileSync(active, JSON.stringify({ level: 'info', msg: 'existing line' }) + '\n', 'utf8');
+    const logger = new Logger(dir, false);
+    const original = logger['redactions'].persistRegistry.bind(logger['redactions']);
+    logger['redactions'].persistRegistry = () => { throw new Error('injected registry failure'); };
+    const failed = logger.registerSecretWithJournal([secret]);
+    expect(failed).toEqual({ ok: false, failed: ['logger'] });
+    const markerAfterFail = JSON.parse(readFileSync(join(dir, '.scrub-pending.marker'), 'utf8')) as { freezeCount: number };
+    expect(markerAfterFail.freezeCount).toBe(0);
+    expect(lstatSync(active).size).toBeGreaterThan(0);
+    expect(readdirSync(dir).filter((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name))).toHaveLength(0);
+    logger['redactions'].persistRegistry = original;
+    const retried = logger.registerSecretWithJournal([secret]);
+    expect(retried).toEqual({ ok: true, pending: ['logger'], failed: [] });
+    const markerAfterRetry = JSON.parse(readFileSync(join(dir, '.scrub-pending.marker'), 'utf8')) as { freezeCount: number };
+    expect(markerAfterRetry.freezeCount).toBe(1);
+    expect(readdirSync(dir).filter((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name))).toHaveLength(1);
+    expect(logger.listLogFiles()).toHaveLength(2);
+    await logger.flushPendingScrub();
+    expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+    expect(segmentBytes(dir)).not.toContain(secret);
+  });
+
+  it('preserves UTF-8 multibyte chars crossing 64 KiB background scrub chunk boundary', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_UTF8_SECRET';
+    const msg = '中文字符😀保持完整';
+    let pad = 'a'.repeat(60000);
+    const build = (): string => JSON.stringify({ level: 'info', pad, msg, ctx: { secret } });
+    let line = build();
+    let offset = Buffer.from(line, 'utf8').indexOf(Buffer.from('中', 'utf8'));
+    if (offset < 65535) {
+      pad += 'a'.repeat(65535 - offset);
+      line = build();
+      offset = Buffer.from(line, 'utf8').indexOf(Buffer.from('中', 'utf8'));
+    }
+    expect(offset).toBe(65535);
+    writeFileSync(active, `${line}\n`, 'utf8');
+    const logger = new Logger(dir, false);
+    expect(logger.registerSecretWithJournal([secret]).ok).toBe(true);
+    await logger.flushPendingScrub();
+    const output = segmentBytes(dir);
+    expect(output).not.toContain('\uFFFD');
+    expect(output).toContain(msg);
+    expect(output).not.toContain(secret);
+    const records = output.split('\n').filter(Boolean).map((value) => JSON.parse(value));
+    expect(records.some((record) => record.msg === msg)).toBe(true);
+  });
+
+  it('prompt-only background cleanup freezes active, never overwrites concurrent appends, and keeps old inode in historical segment', async () => {
+    const { dir, active } = tempLog();
+    const oldLine = JSON.stringify({ level: 'info', msg: 'keep-old-line', ctx: { a: 1 } });
+    writeFileSync(active, `${JSON.stringify({ level: 'info', msg: 'memory prompt block appended to saddle', ctx: {} })}\n${oldLine}\n`, 'utf8');
+    const oldInode = lstatSync(active).ino;
+    const logger = new Logger(dir, false);
+    const background = (logger as unknown as { ensureBackgroundScrub: (remove: boolean) => Promise<void> }).ensureBackgroundScrub(true);
+    // 同步临界区已先把 active 冻结为历史段（旧 inode 在历史段），新 active 独立存在
+    const frozenHistorical = readdirSync(dir).find((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name));
+    expect(frozenHistorical).toBeTruthy();
+    expect(lstatSync(join(dir, frozenHistorical!)).ino).toBe(oldInode);
+    expect(existsSync(active)).toBe(true);
+    expect(lstatSync(active).ino).not.toBe(oldInode);
+    await logger.log({ level: 'info', msg: 'concurrent-append-during-scrub', ctx: { b: 2 } });
+    await background;
+    const all = segmentBytes(dir);
+    expect(all).not.toContain('memory prompt block appended to saddle');
+    expect(all).not.toContain('\uFFFD');
+    const lines = readdirSync(dir)
+      .filter((name) => name === 'sparkii.log.jsonl' || /^sparkii\.log\.\d+\.jsonl$/.test(name))
+      .flatMap((name) => readFileSync(join(dir, name), 'utf8').split('\n').filter(Boolean));
+    const msgs = lines.map((line) => JSON.parse(line).msg);
+    expect(msgs).toContain('keep-old-line');
+    expect(msgs).toContain('concurrent-append-during-scrub');
+    expect(msgs).toContain('concurrent-append-during-scrub');
+  });
+
+  it('masked placeholder path rotates active at MAX_LOG_BYTES and preserves evidence', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_B7_SECRET';
+    const base = new Logger(dir, false);
+    base.registerSecret([secret]);
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+    // 构造 pendingUnknown 且 active 接近上限
+    writeFileSync(join(dir, '.scrub-unknown-bad.json'), '{broken', 'utf8');
+    writeFileSync(join(dir, '.scrub-pending.marker'), JSON.stringify({ v: 1, generation: state.completedGeneration + 1, freezeCount: 0 }), 'utf8');
+    const filler = Buffer.alloc(MAX_LOG_BYTES - 10, 0x61);
+    writeFileSync(active, filler);
+    const logger = new Logger(dir, false);
+    await logger.log({ level: 'error', msg: `raw ${secret}`, ctx: { detail: secret } });
+    const activeSize = lstatSync(active).size;
+    expect(activeSize).toBeLessThan(MAX_LOG_BYTES);
+    const raw = readFileSync(active, 'utf8');
+    expect(raw).not.toContain(secret);
+    const placeholder = JSON.parse(raw.split('\n').filter(Boolean).at(-1)!);
+    expect(placeholder.level).toBe('error');
+    const historical = readdirSync(dir).find((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name));
+    expect(historical).toBeTruthy();
+    expect(lstatSync(join(dir, historical!)).size).toBe(MAX_LOG_BYTES - 10);
+    expect(existsSync(join(dir, '.scrub-unknown-bad.json'))).toBe(true);
+  });
+
+  it('normal log rotates active before exceeding MAX_LOG_BYTES', async () => {
+    const { dir, active } = tempLog();
+    const logger = new Logger(dir, false);
+    writeFileSync(active, JSON.stringify({ level: 'info', msg: 'filler' }) + '\n' + 'x'.repeat(MAX_LOG_BYTES - 100), 'utf8');
+    await logger.log({ level: 'info', msg: 'after-rotation', ctx: { ok: true } });
+    expect(existsSync(active)).toBe(true);
+    expect(lstatSync(active).size).toBeLessThan(MAX_LOG_BYTES);
+    const historical = readdirSync(dir).find((name) => /^sparkii\.log\.\d+\.jsonl$/.test(name));
+    expect(historical).toBeTruthy();
+    expect(readFileSync(join(dir, historical!), 'utf8')).toContain('filler');
+  });
+});
+
+
+describe('Logger background concurrency and scheduled migration suite', () => {
+  it('schedules old-registry 743KB migration without blocking and completes in background', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_SCHEDULE_743K_SECRET';
+    const lines: string[] = [];
+    for (let i = 0; i < 3387; i += 1) lines.push(JSON.stringify({ level: 'info', msg: `line ${i}`, ctx: { detail: `value-${i}-${'x'.repeat(180)}` } }));
+    lines.splice(20, 0, JSON.stringify({ level: 'info', msg: `secret ${secret}`, ctx: { detail: secret } }));
+    writeFileSync(active, `${lines.join('\n')}\n`, 'utf8');
+    const { PrivacyRedactions } = await import('../electron/main/privacy-redactions.js');
+    new PrivacyRedactions(join(dir, 'privacy-redactions.json')).register([secret]);
+    const logger = new Logger(dir, false);
+    const started = performance.now();
+    logger.scheduleMemoryPromptLogCleanup();
+    expect(performance.now() - started).toBeLessThan(100);
+    await logger.flushPendingScrub();
+    expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+    expect(existsSync(join(dir, '.scrub-state.json'))).toBe(true);
+    expect(segmentBytes(dir)).not.toContain(secret);
+  });
+
+  it('keeps concurrent log/register/redactSession/rotate safe across background scrub yields', async () => {
+    const { dir, active } = tempLog();
+    const secretA = 'P0A_LOGGER_CONCURRENT_SECRET_A';
+    const secretB = 'P0A_LOGGER_CONCURRENT_SECRET_B';
+    const secretC = 'P0A_LOGGER_CONCURRENT_SECRET_C';
+    const lines: string[] = [];
+    for (let i = 0; i < 600; i += 1) lines.push(JSON.stringify({ level: 'info', msg: `line ${i} ${secretA}`, ctx: { sessionId: 'drop-session', detail: `d-${i}` } }));
+    writeFileSync(active, `${lines.join('\n')}\n`, 'utf8');
+    const logger = new Logger(dir, false);
+    const first = logger.registerSecretWithJournal([secretA]);
+    expect(first.ok).toBe(true);
+    await logger.log({ level: 'info', msg: 'concurrent-log-kept', ctx: { sessionId: 'keep', detail: secretB } });
+    const second = logger.registerSecretWithJournal([secretB]);
+    expect(second.ok).toBe(true);
+    logger.redactSession('drop-session', [secretC]);
+    await logger.flushPendingScrub();
+    expect(existsSync(join(dir, '.scrub-pending.json'))).toBe(false);
+    const tempFiles = readdirSync(dir).filter((name) => name.startsWith('.') && name.endsWith('.tmp') && !name.includes('scrub'));
+    expect(tempFiles).toEqual([]);
+    const raw = segmentBytes(dir);
+    expect(raw).not.toContain(secretA);
+    expect(raw).not.toContain(secretB);
+    expect(raw).not.toContain(secretC);
+    expect(raw).not.toContain('drop-session');
+    expect(raw).toContain('concurrent-log-kept');
+    for (const line of raw.split('\n').filter(Boolean)) {
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+    expect(state.completedGeneration).toBeGreaterThanOrEqual(1);
+    expect(logger.listLogFiles().length).toBeLessThanOrEqual(5);
+  });
+});
+
+
+describe('Logger journalCorrupt named-copy semantics', () => {
+  it('keeps read/log working from valid copy while blocking export/register/redactSession/recover', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_JC_SECRET';
+    writeFileSync(active, JSON.stringify({ level: 'info', msg: 'plain line' }) + '\n', 'utf8');
+    const logger = new Logger(dir, false);
+    const base = logger['redactions'].persistRegistry.bind(logger['redactions']);
+    logger['redactions'].persistRegistry = () => { throw new Error('injected registry failure'); };
+    expect(logger.registerSecretWithJournal([secret]).ok).toBe(false);
+    logger['redactions'].persistRegistry = base;
+    // valid sidecar+marker + corrupt named journal
+    writeFileSync(join(dir, '.scrub-journal.json'), '{broken', 'utf8');
+    const reopened = new Logger(dir, false);
+    const errors: unknown[] = [];
+    reopened.onWriteError = (op, error) => errors.push({ op, error });
+    await reopened.log({ level: 'info', msg: `safe ${secret}` });
+    expect(readFileSync(active, 'utf8')).not.toContain(secret);
+    expect(errors.filter((entry) => (entry as { op: string }).op === 'scrub')).toHaveLength(1);
+    expect(existsSync(join(dir, '.scrub-journal.json'))).toBe(true);
+    await expect(reopened.export()).rejects.toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.registerSecret([secret])).toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.redactSession('s', [secret])).toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.redactMemoryPromptLogs()).toThrow(/JOURNAL_CORRUPT/);
+    expect(() => reopened.recoverPendingScrub()).toThrow(/JOURNAL_CORRUPT/);
+    reopened.recoverPendingScrub({ confirmCorrupt: true });
+    expect(existsSync(join(dir, '.scrub-journal.json'))).toBe(false);
+    expect(JSON.stringify(await reopened.export())).not.toContain(secret);
+  });
+});
+
+
+describe('Logger prompt cleanup concurrent pending generation', () => {
+  it('does not roll back state when a new pending generation registers during prompt-only scrub', async () => {
+    const { dir, active } = tempLog();
+    const secret = 'P0A_LOGGER_PROMPT_CONCURRENT_SECRET';
+    writeFileSync(active, [
+      JSON.stringify({ level: 'info', msg: 'memory prompt block appended to saddle', ctx: {} }),
+      JSON.stringify({ level: 'info', msg: 'normal prompt-survivor', ctx: {} }),
+    ].join('\n') + '\n', 'utf8');
+    const logger = new Logger(dir, false);
+    const background = (logger as unknown as { ensureBackgroundScrub: (remove: boolean) => Promise<void> }).ensureBackgroundScrub(true);
+    const reg = logger.registerSecretWithJournal([secret]);
+    expect(reg.ok).toBe(true);
+    await logger.log({ level: 'warn', msg: `during ${secret}`, ctx: { detail: secret } });
+    await background;
+    await logger.flushPendingScrub();
+    const all = segmentBytes(dir);
+    expect(all).not.toContain('memory prompt block appended to saddle');
+    expect(all).not.toContain(secret);
+    expect(all).toContain('normal prompt-survivor');
+    const state = JSON.parse(readFileSync(join(dir, '.scrub-state.json'), 'utf8')) as { completedGeneration: number };
+    expect(state.completedGeneration).toBeGreaterThanOrEqual(1);
+    expect(logger.hasPendingScrub()).toBe(false);
   });
 });
