@@ -256,13 +256,18 @@ function makeHarness(world: World, opts: {
   ticket?: string | null;
   ticketOrigin?: string;
   dir?: string;
+  afterFetch?: (url: string, res: Response) => void | Promise<void>;
 }): Harness {
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), 'sparkii-update-auth-'));
   resetAuditThrottle();
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const audit = { append: vi.fn(async () => ({})) };
   const sendEvent = vi.fn();
-  const fetchSpy = vi.fn((...args: Parameters<typeof fetch>) => fetch(...args));
+  const fetchSpy = vi.fn(async (...args: Parameters<typeof fetch>) => {
+    const res = await fetch(...args);
+    await opts.afterFetch?.(String(args[0]), res);
+    return res;
+  });
   const settingsRef = {
     platformBase: opts.platformBase,
     manualBase: opts.manualBase,
@@ -630,7 +635,7 @@ describe('R1 错误映射：401/403/404/416/503/500', () => {
     expect(server.requests.length).toBe(before);
   });
 
-  it('416：元数据 416 按 NETWORK 失败；安装包 Range 请求 416 ⇒ 下载失败且不成功落盘', async () => {
+  it('无 .part 的安装包请求仍 416 ⇒ 下载失败且不成功落盘（不退化成成功）', async () => {
     const world = buildWorld();
     let failExe = false;
     const server = await fixture(world.files, {
@@ -857,5 +862,258 @@ describe('R1 契约 §6：channel.json 404 静默按无更新；其它白名单�
     expect((await h.svc.downloadUpdate({ version: VERSION })).ok).toBe(true);
     expect(server.requests.some((r) =>
       r.url.includes('release-manifest') || r.url.includes('.blockmap') || r.url.includes('latest.yml'))).toBe(false);
+  });
+});
+
+describe('PR #252 复审 B1：Range 416 清缓存后无 Range 重拉完整文件', () => {
+  it('预置 .part → 首次带 Range 收 416 → 第二次请求无 Range 且最终下载/校验成功', async () => {
+    const world = buildWorld();
+    const server = await fixture(world.files, {
+      override: (rel, req, res) => {
+        if (rel === `releases/${VERSION}/${NAME}` && req.headers.range) {
+          res.writeHead(416, { 'content-range': `bytes */${ARTIFACT.length}` });
+          res.end();
+          return true;
+        }
+        return false;
+      },
+    });
+    const h = harness(world, { platformBase: server.origin, ticket: TICKET_A });
+    expect((await h.svc.checkForUpdate(true)).ok).toBe(true);
+    // 预置 updater cache 的 .part（size < expectedBytes），模拟历史中断留下的前缀。
+    const cacheDir = join(h.dir, 'updater-cache', VERSION);
+    mkdirSync(cacheDir, { recursive: true });
+    const dest = join(cacheDir, NAME);
+    writeFileSync(`${dest}.part`, ARTIFACT.subarray(0, 100));
+
+    const dl = await h.svc.downloadUpdate({ version: VERSION });
+    expect(dl).toMatchObject({ ok: true });
+    expect(existsSync(`${dest}.part`)).toBe(false);
+    expect(readFileSync(join(h.dir, 'updates', 'pending', VERSION, NAME)).equals(ARTIFACT)).toBe(true);
+
+    const exeReqs = server.requests.filter((r) => r.url.endsWith(`/releases/${VERSION}/${NAME}`));
+    expect(exeReqs.length).toBe(2);
+    expect(exeReqs[0]?.headers.range).toBe('bytes=100-');
+    expect(exeReqs[1]?.headers.range).toBeUndefined();
+    expect(exeReqs.every((r) => r.headers.authorization === `Bearer ${TICKET_A}`)).toBe(true);
+    expect(exeReqs.every((r) => r.url.startsWith(PLATFORM_UPDATE_AUTH_PREFIX))).toBe(true);
+  });
+
+  it('重拉后仍 416（无 Range 请求也 416）⇒ 正常失败并写 update.failed（不无限重试）', async () => {
+    const world = buildWorld();
+    let count = 0;
+    const server = await fixture(world.files, {
+      override: (rel, req, res) => {
+        if (rel === `releases/${VERSION}/${NAME}`) {
+          count += 1;
+          res.writeHead(416, { 'content-range': `bytes */${ARTIFACT.length}` });
+          res.end();
+          return true;
+        }
+        return false;
+      },
+    });
+    const h = harness(world, { platformBase: server.origin, ticket: TICKET_A });
+    expect((await h.svc.checkForUpdate(true)).ok).toBe(true);
+    const cacheDir = join(h.dir, 'updater-cache', VERSION);
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(join(cacheDir, `${NAME}.part`), ARTIFACT.subarray(0, 100));
+    const dl = await h.svc.downloadUpdate({ version: VERSION });
+    expect(dl.ok).toBe(false);
+    expect(count).toBe(2);
+    const actions = h.audit.append.mock.calls.map((c) => (c[0] as { action?: string }).action);
+    expect(actions).toContain('update.failed');
+    expect(actions).not.toContain('update.verify-failed');
+  });
+});
+
+describe('PR #252 复审 B2：在途检查遇登出/换号立即作废，旧票不外发、旧结果不覆盖新状态', () => {
+  it('channel.json 返回后登出：不再请求后续 metadata、不带旧票；旧检查不覆盖 logged_out 状态', async () => {
+    const world = buildWorld();
+    const server = await fixture(world.files);
+    let hRef: Harness;
+    let triggered = false;
+    const h = harness(world, {
+      platformBase: server.origin,
+      ticket: TICKET_A,
+      afterFetch: async (url) => {
+        if (!triggered && url.endsWith('/channel.json')) {
+          triggered = true;
+          hRef.settingsRef.loggedIn = false;
+          hRef.settingsRef.ticket = null;
+          await hRef.svc.onPlatformSessionChanged();
+        }
+      },
+    });
+    hRef = h;
+    const result = await h.svc.checkForUpdate(true);
+    expect(result).toMatchObject({ ok: false, reason: 'ABORTED' });
+    expect(server.requests.length).toBe(1);
+    expect(server.requests[0]?.url).toBe(`${PLATFORM_UPDATE_AUTH_PREFIX}channel.json`);
+    expect(server.requests[0]?.headers.authorization).toBe(`Bearer ${TICKET_A}`);
+    expect(server.requests.some((r) => r.url.includes('channel.json.sig'))).toBe(false);
+    const state = await h.svc.getState();
+    expect(state.authState).toBe('logged_out');
+    expect(state.baseUrl).toBeNull();
+    expect(state.remote).toBeNull();
+    expect(state.phase).toBe('idle');
+    expect(state.errorCode).toBeNull();
+    assertNoSecret(h, TICKET_A);
+  });
+
+  it('channel.json 返回后换号：旧检查作废，后续只用新票/新 origin，不覆盖新会话状态', async () => {
+    const world = buildWorld();
+    const serverA = await fixture(world.files, { ticket: TICKET_A });
+    const serverB = await fixture(world.files, { ticket: TICKET_B });
+    let hRef: Harness;
+    let triggered = false;
+    const h = harness(world, {
+      platformBase: serverA.origin,
+      ticket: TICKET_A,
+      afterFetch: async (url) => {
+        if (!triggered && url.startsWith(serverA.origin) && url.endsWith('/channel.json')) {
+          triggered = true;
+          hRef.settingsRef.platformBase = serverB.origin;
+          hRef.settingsRef.ticket = TICKET_B;
+          await hRef.svc.onPlatformSessionChanged();
+        }
+      },
+    });
+    hRef = h;
+    const result = await h.svc.checkForUpdate(true);
+    expect(result).toMatchObject({ ok: false, reason: 'ABORTED' });
+    expect(serverA.requests.length).toBe(1);
+    expect(serverB.requests.length).toBe(0);
+
+    const state = await h.svc.getState();
+    expect(state.authState).toBe('ok');
+    expect(state.baseUrl).toBe(`${serverB.origin}/sparkii-updates/`);
+    expect(state.remote).toBeNull();
+    expect(state.phase).toBe('idle');
+    expect(state.errorCode).toBeNull();
+
+    const next = await h.svc.checkForUpdate(true);
+    expect(next).toMatchObject({ ok: true });
+    expect(serverA.requests.length).toBe(1);
+    expect(serverB.requests.length).toBeGreaterThan(0);
+    expect(serverB.requests.every((r) => r.url.startsWith(PLATFORM_UPDATE_AUTH_PREFIX))).toBe(true);
+    expect(serverB.requests.every((r) => r.headers.authorization === `Bearer ${TICKET_B}`)).toBe(true);
+    assertNoSecret(h, TICKET_A);
+    assertNoSecret(h, TICKET_B);
+  });
+
+  it('换号/登出清理旧账号 remote/choiceRequired 与 phase，不残留空版本或旧账号版本', async () => {
+    const world = buildWorld();
+    const serverA = await fixture(world.files, { ticket: TICKET_A });
+    const serverB = await fixture(world.files, { ticket: TICKET_B });
+    const h = harness(world, { platformBase: serverA.origin, ticket: TICKET_A });
+    expect((await h.svc.checkForUpdate(true)).ok).toBe(true);
+    expect((await h.svc.getState()).phase).toBe('available');
+    expect((await h.svc.getState()).remote?.version).toBe(VERSION);
+
+    h.settingsRef.platformBase = serverB.origin;
+    h.settingsRef.ticket = TICKET_B;
+    await h.svc.onPlatformSessionChanged();
+    let state = await h.svc.getState();
+    expect(state.remote).toBeNull();
+    expect(state.choiceRequired).toBe(false);
+    expect(state.progress).toBeNull();
+    expect(state.phase).toBe('idle');
+    expect(state.errorCode).toBeNull();
+    expect(state.baseUrl).toBe(`${serverB.origin}/sparkii-updates/`);
+
+    expect((await h.svc.checkForUpdate(true)).ok).toBe(true);
+    expect((await h.svc.getState()).phase).toBe('available');
+    h.settingsRef.loggedIn = false;
+    h.settingsRef.ticket = null;
+    await h.svc.onPlatformSessionChanged();
+    state = await h.svc.getState();
+    expect(state.authState).toBe('logged_out');
+    expect(state.remote).toBeNull();
+    expect(state.phase).toBe('idle');
+    expect(state.baseUrl).toBeNull();
+  });
+});
+
+describe('PR #252 复审非阻塞 4：调度器级未登录三类自动触发均 0 请求', () => {
+  it('定时心跳 / 网络恢复 / 系统恢复在未登录时都不发任何更新请求', async () => {
+    const { startUpdateScheduling } = await import('../electron/main/update-bootstrap.js');
+    const world = buildWorld();
+    const server = await fixture(world.files);
+    const h = harness(world, { platformBase: server.origin, loggedIn: false, ticket: null });
+    const timers: Array<{ ms: number; fn: () => void; active: boolean }> = [];
+    let online = false;
+    const net = {
+      get online() { return online; },
+    };
+    const powerHandlers = new Map<string, () => void>();
+    const spy = vi.spyOn(h.svc, 'checkForUpdate');
+    const handle = startUpdateScheduling({
+      service: h.svc,
+      settings: async () => ({ platform: { baseUrl: server.origin }, update: {} }) as never,
+      isPlatformLoggedIn: () => false,
+      now: () => Date.now(),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      hasActiveWork: () => false,
+      net,
+      powerMonitor: {
+        on: (name: string, cb: () => void) => { powerHandlers.set(name, cb); },
+        removeListener: (name: string) => { powerHandlers.delete(name); },
+      },
+      setTimer: (ms: number, fn: () => void) => {
+        const t = { ms, fn, active: true };
+        timers.push(t);
+        return t;
+      },
+      clearTimer: (handle: unknown) => { (handle as { active: boolean }).active = false; },
+      jitterSeed: 'sched-unlogged-zero-request',
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 系统恢复
+    powerHandlers.get('resume')?.();
+    await new Promise((r) => setTimeout(r, 25));
+    // 网络恢复（offline -> online 边沿轮询）
+    online = true;
+    const poll = [...timers].reverse().find((t) => t.active && t.ms === 60_000);
+    expect(poll).toBeDefined();
+    poll?.fn();
+    await new Promise((r) => setTimeout(r, 25));
+    // 定时心跳
+    const heartbeat = [...timers].reverse().find((t) => t.active && t.ms === 15 * 60_000);
+    expect(heartbeat).toBeDefined();
+    heartbeat?.fn();
+    await new Promise((r) => setTimeout(r, 25));
+
+    expect(spy).toHaveBeenCalled();
+    for (const r of spy.mock.results) {
+      expect(await r.value).toMatchObject({ ok: false, reason: 'LOGIN_REQUIRED' });
+    }
+    expect(server.requests).toEqual([]);
+    expect(h.fetchSpy).not.toHaveBeenCalled();
+    handle.stop();
+  });
+});
+
+
+describe('PR #252 复审非阻塞 3：鉴权态持久化失败时进程内兜底仍阻止同票重试', () => {
+  it('401 后 setAuthState 落盘失败 ⇒ 进程内 lastAuthFailure 仍拦下一次自动检查，零新增请求', async () => {
+    const { UpdateStateStore } = await import('../electron/main/update/state-store.js');
+    const world = buildWorld();
+    const server = await fixture(world.files, { ticket: 'spk_other', authErrorBody: world.files['/channel.json'] });
+    const h = harness(world, { platformBase: server.origin, ticket: TICKET_A });
+    const spy = vi.spyOn(UpdateStateStore.prototype, 'setAuthState').mockRejectedValue(new Error('disk full'));
+    try {
+      const first = await h.svc.checkForUpdate(true);
+      expect(first).toMatchObject({ ok: false, reason: 'AUTH_REQUIRED' });
+      expect(server.requests.length).toBe(1);
+      expect((await h.svc.getState()).authState).toBe('auth_required');
+
+      const stillBlocked = await h.svc.checkForUpdate(false);
+      expect(stillBlocked).toMatchObject({ ok: false, reason: 'AUTH_REQUIRED' });
+      expect(server.requests.length).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

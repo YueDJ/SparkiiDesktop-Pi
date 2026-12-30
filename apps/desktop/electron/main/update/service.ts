@@ -339,6 +339,15 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
   let lastProgressEmit = 0;
   let activeVersion: string | null = null;
   let activeToken: SimpleCancelToken | null = null;
+  /** 会话代际：登出/换号时递增并中止在途检查/下载；旧代际结果不得覆盖新会话状态。 */
+  let sessionGeneration = 0;
+  const activeOpAborts = new Set<AbortController>();
+  /** 进程内鉴权失败兜底（持久化写失败时仍阻止同一票重试风暴）；按会话指纹绑定。 */
+  let lastAuthFailure: { authState: 'auth_required' | 'access_denied'; fp: string } | null = null;
+  const abortActiveOps = (): void => {
+    for (const c of activeOpAborts) { try { c.abort(); } catch { /* already aborted */ } }
+    activeOpAborts.clear();
+  };
   /**
    * §6.3 第 4 条：「本次运行拒绝自动更新」是只抬不降的闩锁。
    * 状态文件按镜像重建后 `isTampered()` 会变回 false，若每次都从它重算，
@@ -399,7 +408,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     logger: loggerLike,
   });
 
-  const verifyOpts = async (): Promise<VerifyOptions> => {
+  const verifyOpts = async (signal?: AbortSignal): Promise<VerifyOptions> => {
     const s = await settings();
     const st = await store();
     return {
@@ -417,6 +426,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       freeDiskBytes: deps.freeDiskBytes,
       source: s.source,
       getPlatformAuth: deps.getPlatformUpdateAuth,
+      ...(signal ? { signal } : {}),
     };
   };
 
@@ -434,6 +444,10 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     if (s.authRequired) return { authState: 'logged_out', fp: null };
     if (s.source === 'none') return { authState: 'ok', fp };
     if (!auth || !auth.origin || !auth.ticket) return { authState: 'logged_out', fp: null };
+    // 进程内兜底优先：即使 update-state 落盘失败，本会话 401/403 仍阻止同一票反复出网。
+    if (lastAuthFailure && lastAuthFailure.fp === fp) {
+      return { authState: lastAuthFailure.authState, fp };
+    }
     const p = await st.read();
     if (p.authState === 'auth_required' && p.authTicketFp && p.authTicketFp === fp) {
       return { authState: 'auth_required', fp };
@@ -468,22 +482,30 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
   const authGateResult = async (
     st: UpdateStateStore,
     s: ResolvedUpdateSettings,
+    generation?: number,
   ): Promise<UpdateActionResult | null> => {
     const live = await resolveLiveAuthState(st, s);
-    state.authState = live.authState;
+    if (generation != null && generation !== sessionGeneration) return bad('ABORTED');
     if (live.authState === 'logged_out') {
       await persistAuthState(st, 'logged_out', null);
+      if (generation != null && generation !== sessionGeneration) return bad('ABORTED');
+      state.authState = 'logged_out';
       setPhase('error', 'LOGIN_REQUIRED');
       return bad('LOGIN_REQUIRED', authFailureMessage('LOGIN_REQUIRED'));
     }
     if (live.authState === 'auth_required') {
+      if (live.fp) lastAuthFailure = { authState: 'auth_required', fp: live.fp };
+      state.authState = 'auth_required';
       setPhase('error', 'AUTH_REQUIRED');
       return bad('AUTH_REQUIRED', authFailureMessage('AUTH_REQUIRED'));
     }
     if (live.authState === 'access_denied') {
+      if (live.fp) lastAuthFailure = { authState: 'access_denied', fp: live.fp };
+      state.authState = 'access_denied';
       setPhase('error', 'ACCESS_DISABLED');
       return bad('ACCESS_DISABLED', authFailureMessage('ACCESS_DISABLED'));
     }
+    state.authState = live.authState;
     return null;
   };
 
@@ -801,6 +823,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         requestTimeoutMs: s.requestTimeoutMs,
         autoDownload: AUTO_DOWNLOAD,
         isHttp: s.isHttp,
+        source: s.source,
       } satisfies UpdateSettingsPublic;
     },
 
@@ -881,6 +904,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async checkForUpdate(force, trigger) {
+      const generation = sessionGeneration;
       // R7 · N-3：闩锁一旦立起，本次运行的**检查**本身也不得出网、也不得再报「发现新版本」。
       // 缺这一条时，删档被检出并按镜像重建之后，同一次运行里的调度器补检 / 用户手动检查会恢复出网，
       // 与 §6.3.4「本次运行一律拒绝自动更新」自相矛盾（download / install 在 I-46 已经拒）。
@@ -904,7 +928,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         return tamperRefusal('本地状态记录缺失，本次运行已停用自动更新；重启后按镜像恢复');
       }
       const s = await settings();
-      const authGate = await authGateResult(st, s);
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const authGate = await authGateResult(st, s, generation);
       if (authGate) return authGate;
       const p = await st.read();
       if (!force) {
@@ -930,10 +955,23 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         if (!gate.ok) return bad(gate.reason);
       }
       if (!s.baseUrl) return bad('NO_BASE_URL', '未配置更新源');
+      if (generation !== sessionGeneration) return bad('ABORTED');
 
       setPhase('checking');
-      const vo = await fetchAndVerify(await verifyOpts());
+      const opAbort = new AbortController();
+      activeOpAborts.add(opAbort);
+      let vo: Awaited<ReturnType<typeof fetchAndVerify>>;
+      try {
+        const voOpts = await verifyOpts(opAbort.signal);
+        if (generation !== sessionGeneration) return bad('ABORTED');
+        vo = await fetchAndVerify(voOpts);
+      } finally {
+        activeOpAborts.delete(opAbort);
+      }
+      // 会话代际已变化：丢弃旧检查结果，绝不覆盖新会话状态 / authState / remote。
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!vo.ok) {
+        if (vo.reason === 'ABORTED' || vo.reason === 'AUTH_SESSION_CHANGED') return bad(vo.reason);
         // 平台当前无可用版本（channel.json 404）：按「已是最新」安静处理并记成功时间（避免退避风暴）。
         if (vo.reason === 'NO_RELEASE') {
           try {
@@ -941,7 +979,10 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           } catch (err) {
             return await refusalOnWriteFailure('markSuccess', err);
           }
+          if (generation !== sessionGeneration) return bad('ABORTED');
           await refreshTiming(st);
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          lastAuthFailure = null;
           state.authState = 'ok';
           state.remote = null;
           state.choiceRequired = false;
@@ -952,9 +993,15 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         // 磁盘满 / 占用这类写不回仍是原本的验证原因 + STATE_WRITE_FAILED 审计，不抬闩锁、下次仍能自愈。
         const authState = authStateForReason(vo.reason);
         if (authState) {
+          if (generation !== sessionGeneration) return bad('ABORTED');
           state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
           setPhase('error', vo.reason);
-          await persistAuthState(st, authState, updateAuthFingerprint(getPlatformAuth()));
+          await persistAuthState(st, authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
           await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
           return bad(vo.reason, authFailureMessage(vo.reason));
         }
@@ -967,6 +1014,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
         return bad(vo.reason);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       const derived = deriveLatestYml(vo.release, s.baseUrl);
       if (!derived.ok) {
         if (await markCheckLogged(st)) {
@@ -984,6 +1032,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       try {
         await checkedUpdater(s, vo.release, derived.yml);
       } catch (err) {
+        if (generation !== sessionGeneration) return bad('ABORTED');
         if (await markCheckLogged(st)) {
           await refreshTiming(st);
           return tamperRefusal('本地状态不可信，本次运行已停用自动更新；重启后按镜像恢复');
@@ -1004,6 +1053,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         }, loggerLike);
         return bad('ARTIFACT_INVALID', '更新信息校验未通过，请稍后重试');
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
 
       // 成功路径上的三连写（下限 / 镜像 / 成功时间）任何一处抛错都必须走结构化拒绝：
       // 只读目录、磁盘满、杀软占用、同用户改 ACL 都会让 rename 抛 EPERM（R8 · Major-1）。
@@ -1034,12 +1084,16 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       } catch (err) {
         return await refusalOnWriteFailure('markSuccess', err);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       await refreshTiming(st);
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      // 合并本地 pending 与远端，判定二选一。
+      const locals = await scanPending(deps.dataDir, scanOpts(st));
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      lastAuthFailure = null;
       state.authState = 'ok';
       state.baseUrl = s.baseUrl || null;
       state.httpWarning = s.isHttp;
-      // 合并本地 pending 与远端，判定二选一。
-      const locals = await scanPending(deps.dataDir, scanOpts(st));
       const d = decide({
         currentVersion: deps.currentVersion,
         remoteVerified: remoteFrom(vo.release),
@@ -1067,6 +1121,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async downloadUpdate({ version }) {
+      const generation = sessionGeneration;
       // 拒绝要一致（I-46）：本次运行已因锚点不可用而停用自动更新时，手动点「下载」不得绕过这道门。
       if (tamperLatched) return bad('STATE_TAMPERED', '本地防回退锚点不可用，本次运行已停用自动更新');
       // I-81：第三态下**不得出网**。原先只有 checkForUpdate 早退，点「下载」仍会跑完 4 条元数据请求，
@@ -1079,11 +1134,24 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         return bad('POINTER_INVALID', '版本号形态非法');
       }
       const s = await settings();
-      const authGate = await authGateResult(st, s);
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const authGate = await authGateResult(st, s, generation);
       if (authGate) return authGate;
       if (!s.baseUrl) return bad('NO_BASE_URL', '未配置更新源');
-      const vo = await fetchAndVerify(await verifyOpts());
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const opAbort = new AbortController();
+      activeOpAborts.add(opAbort);
+      let vo: Awaited<ReturnType<typeof fetchAndVerify>>;
+      try {
+        const voOpts = await verifyOpts(opAbort.signal);
+        if (generation !== sessionGeneration) return bad('ABORTED');
+        vo = await fetchAndVerify(voOpts);
+      } finally {
+        activeOpAborts.delete(opAbort);
+      }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!vo.ok) {
+        if (vo.reason === 'ABORTED' || vo.reason === 'AUTH_SESSION_CHANGED') return bad(vo.reason);
         if (vo.reason === 'NO_RELEASE') {
           setPhase(state.local ? 'readyToInstall' : 'idle', 'NO_RELEASE');
           return bad('NO_RELEASE', '暂无可下载的版本');
@@ -1091,8 +1159,13 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const authState = authStateForReason(vo.reason);
         if (authState) {
           state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
           setPhase('error', vo.reason);
-          await persistAuthState(st, authState, updateAuthFingerprint(getPlatformAuth()));
+          await persistAuthState(st, authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
           await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
           return bad(vo.reason, authFailureMessage(vo.reason));
         }
@@ -1103,6 +1176,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         return bad('POINTER_INVALID', '版本与清单不一致');
       }
 
+      if (generation !== sessionGeneration) return bad('ABORTED');
       const derived = deriveLatestYml(vo.release, s.baseUrl);
       if (!derived.ok) return bad(derived.reason);
 
@@ -1127,6 +1201,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       } catch (err) {
         return await refusalOnIoFailure('planDownload', err);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!plan.ok) {
         setPhase('available', plan.reason ?? 'REQUIRES_UNMET');
         return bad(plan.reason ?? 'REQUIRES_UNMET');
@@ -1146,6 +1221,10 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           throw new Error('updater.downloadUpdate() returned no artifact path');
         }
         activeToken = null;
+        if (generation !== sessionGeneration) {
+          await cancelDownloadFiles(deps.dataDir, version);
+          return bad('ABORTED');
+        }
         const finalized = await finalizeDownload({
           dataDir: deps.dataDir,
           plan,
@@ -1157,6 +1236,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           audit: auditLike,
           logger: loggerLike,
         });
+        if (generation !== sessionGeneration) return bad('ABORTED');
         if (!finalized.ok) {
           state.progress = null;
           setPhase('available', finalized.reason);
@@ -1186,6 +1266,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const cancelled = token.cancelled;
         activeToken = null;
         await cancelDownloadFiles(deps.dataDir, version);
+        // 会话已切换：旧下载直接作废，绝不把状态/相位写回新会话。
+        if (generation !== sessionGeneration) return bad('ABORTED');
         state.progress = null;
         if (!cancelled && isUpdaterUnavailable(err)) {
           setPhase('available', 'NOT_READY');
@@ -1195,8 +1277,13 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const authState = authReason ? authStateForReason(authReason) : null;
         if (!cancelled && authReason && authState) {
           state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
           setPhase('error', authReason);
-          await persistAuthState(await store(), authState, updateAuthFingerprint(getPlatformAuth()));
+          await persistAuthState(await store(), authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
           deps.logger.warn(`downloadUpdate auth failed: ${authReason}`);
           await logUpdateEvent(auditLike, 'update.failed', { reason: authReason }, loggerLike);
           return bad(authReason, authFailureMessage(authReason));
@@ -1482,29 +1569,31 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const identity = auth && fp ? `${auth.origin}|${fp}` : null;
         if (identity === lastAuthIdentity) return false;
         lastAuthIdentity = identity;
-        // 换号/登出：中止进行中的下载（旧票/旧 origin 不得继续），更新源立即跟随或停止。
+        // 会话代际递增：在途检查/下载全部作废并中止（旧票不得继续发后续请求，旧结果不得回写状态）。
+        sessionGeneration += 1;
+        lastAuthFailure = null;
+        abortActiveOps();
         if (activeToken) { activeToken.cancel(); activeToken = null; activeVersion = null; }
         const st = await store();
         const s = await settings();
         const live = await resolveLiveAuthState(st, s);
         state.authState = live.authState;
         if (s.source !== 'manual') {
+          // 登出/换号后旧账号的 remote/choice/progress 一律作废，避免 UI 残留空版本或跨账号版本。
+          state.remote = null;
+          state.choiceRequired = false;
+          state.progress = null;
+          const transient = state.phase === 'available' || state.phase === 'downloading' || state.phase === 'checking' ||
+            (state.phase === 'error' &&
+              (state.errorCode === 'AUTH_REQUIRED' || state.errorCode === 'ACCESS_DISABLED' || state.errorCode === 'LOGIN_REQUIRED'));
+          if (transient) {
+            state.phase = state.local ? 'readyToInstall' : 'idle';
+            state.errorCode = null;
+          }
           if (live.authState === 'logged_out') {
             await persistAuthState(st, 'logged_out', null);
-            state.progress = null;
-            state.remote = null;
-            state.choiceRequired = false;
-            if (state.phase === 'downloading') state.phase = state.local ? 'readyToInstall' : 'idle';
-            if (state.phase === 'error' && (state.errorCode === 'AUTH_REQUIRED' || state.errorCode === 'ACCESS_DISABLED')) {
-              state.errorCode = 'LOGIN_REQUIRED';
-            }
           } else if (live.authState === 'ok') {
             await persistAuthState(st, 'ok', null);
-            if (state.phase === 'error' &&
-                (state.errorCode === 'AUTH_REQUIRED' || state.errorCode === 'ACCESS_DISABLED' || state.errorCode === 'LOGIN_REQUIRED')) {
-              state.phase = state.local ? 'readyToInstall' : 'idle';
-              state.errorCode = null;
-            }
           }
         }
         state.baseUrl = s.baseUrl || null;
@@ -1530,7 +1619,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         clearTimeout(scheduleTimer);
         scheduleTimer = null;
       }
-      // 进行中的下载先取消（executor 收到取消即删 .part），再解绑监听。
+      // 进行中的下载/检查先取消（executor 收到取消即删 .part），再解绑监听。
+      abortActiveOps();
       activeToken?.cancel();
       activeToken = null;
       for (const l of updaterListeners) {

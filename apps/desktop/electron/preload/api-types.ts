@@ -330,6 +330,8 @@ export interface UpdateSettingsPublic {
   requestTimeoutMs: number;
   autoDownload: false;
   isHttp: boolean;
+  /** 更新源类型（不暴露票）：platform=登录态平台鉴权源（设置页只读）；manual/none=手填或未配置。 */
+  source?: 'manual' | 'platform' | 'none';
 }
 
 export interface UpdateSettingsPatch {

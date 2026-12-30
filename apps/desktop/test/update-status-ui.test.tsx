@@ -429,3 +429,30 @@ describe('R1 平台鉴权更新文案（需要登录 / 403 接入关闭）', () 
     expect(document.querySelector('dialog')).toBe(null);
   });
 });
+
+describe('PR #252 复审非阻塞 5：登录态平台鉴权源在设置页只读，不可误保存成静态源', () => {
+  it('source=platform ⇒ 显示「平台鉴权源」只读提示、无地址输入框；保存只提交自动检查变更且不带 baseUrl', async () => {
+    const saveUpdateSettings = vi.fn().mockResolvedValue({ ok: true });
+    const api = paneApi({
+      saveUpdateSettings,
+      getUpdateSettings: vi.fn().mockResolvedValue({
+        baseUrl: 'http://127.0.0.1:8080/sparkii-updates/', autoCheck: true, checkIntervalHours: 24,
+        checkOnStartup: true, startupDelaySeconds: 90, checkOnNetworkResume: true, checkOnSystemResume: true,
+        remindIntervalHours: 24, requestTimeoutMs: 8000, autoDownload: false as const, isHttp: false,
+        source: 'platform',
+      }),
+    });
+    render(<SettingsUpdatePane api={api} />);
+    const notice = await screen.findByTestId('update-platform-source');
+    expect(notice.textContent).toContain('平台鉴权源');
+    expect(notice.textContent).toContain('只读');
+    expect(document.querySelector('#sparkii-update-baseurl')).toBe(null);
+    expect(document.querySelector('textarea.settings-update-url')).toBe(null);
+
+    fireEvent.click(screen.getByRole('switch', { name: '自动检查' }));
+    fireEvent.click(screen.getByTestId('update-baseurl-save'));
+    await waitFor(() => expect(saveUpdateSettings).toHaveBeenCalledWith({ autoCheck: false }));
+    expect(saveUpdateSettings.mock.calls[0]?.[0]).not.toHaveProperty('baseUrl');
+    expect(screen.queryByRole('dialog')).toBe(null);
+  });
+});

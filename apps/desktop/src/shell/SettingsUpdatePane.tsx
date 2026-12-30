@@ -137,7 +137,9 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
 
   const savedBaseUrl = settings?.baseUrl ?? '';
   const savedAutoCheck = settings?.autoCheck ?? state?.autoCheck ?? false;
-  const baseChanged = baseUrlDraft.trim() !== savedBaseUrl;
+  // 登录态平台鉴权源由登录平台自动管理：设置页只读展示，避免误保存静态派生 URL 变成手动静态源。
+  const platformSource = settings?.source === 'platform';
+  const baseChanged = !platformSource && baseUrlDraft.trim() !== savedBaseUrl;
   const autoChanged = autoCheckDraft !== savedAutoCheck;
   const dirty = baseChanged || autoChanged;
 
@@ -288,18 +290,30 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
           <span className={`settings-update-badge settings-update-badge--${badge.tone}`}>{badge.text}</span>
         </div>
 
-        <SettingsRow label="更新源地址" htmlFor="sparkii-update-baseurl" description="留空表示关闭自动检查。">
-          <TextArea
-            id="sparkii-update-baseurl"
-            className="settings-update-url"
-            rows={2}
-            inputMode="url"
-            spellCheck={false}
-            value={baseUrlDraft}
-            disabled={!api?.saveUpdateSettings || tampered}
-            placeholder="http://<内网地址>/sparkii-updates/"
-            onChange={(e) => { setBaseUrlDraft(e.target.value); setMessage(''); }}
-          />
+        <SettingsRow
+          label="更新源地址"
+          htmlFor="sparkii-update-baseurl"
+          description={platformSource
+            ? '登录平台期间自动使用平台鉴权源（只读）；显式手填源仅用于开发/应急。'
+            : '留空表示关闭自动检查。'}
+        >
+          {platformSource ? (
+            <div className="ui-muted" data-testid="update-platform-source">
+              平台鉴权源（由登录平台自动管理，只读）
+            </div>
+          ) : (
+            <TextArea
+              id="sparkii-update-baseurl"
+              className="settings-update-url"
+              rows={2}
+              inputMode="url"
+              spellCheck={false}
+              value={baseUrlDraft}
+              disabled={!api?.saveUpdateSettings || tampered}
+              placeholder="http://<内网地址>/sparkii-updates/"
+              onChange={(e) => { setBaseUrlDraft(e.target.value); setMessage(''); }}
+            />
+          )}
         </SettingsRow>
 
         <SettingsRow label="自动检查">

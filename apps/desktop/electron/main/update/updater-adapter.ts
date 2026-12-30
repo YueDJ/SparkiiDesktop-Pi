@@ -284,14 +284,17 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
       let bytes = resumed;
       let overflow = false;
       let corrupt = false;
-      let headerTimer: ReturnType<typeof setTimeout> | null =
-        setTimeout(() => controller.abort(new Error('download header timeout')), headerTimeoutMs);
+      let headerTimer: ReturnType<typeof setTimeout> | null = null;
       let stallTimer: ReturnType<typeof setTimeout> | null = null;
       const clearTimers = () => {
         if (headerTimer) clearTimeout(headerTimer);
         if (stallTimer) clearTimeout(stallTimer);
         headerTimer = null;
         stallTimer = null;
+      };
+      const armHeader = () => {
+        if (headerTimer) clearTimeout(headerTimer);
+        headerTimer = setTimeout(() => controller.abort(new Error('download header timeout')), headerTimeoutMs);
       };
       const armStall = () => {
         if (stallTimer) clearTimeout(stallTimer);
@@ -300,15 +303,36 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
 
       try {
         await mkdir(dirname(destination), { recursive: true });
+        armHeader();
         armStall();
-        const reqHeaders: Record<string, string> = { ...(target.headers ?? {}) };
-        if (resumed > 0) reqHeaders.Range = `bytes=${resumed}-`;
-        const res = await fetchFn(target.url, {
-          redirect: 'manual',
-          signal: controller.signal,
-          ...(Object.keys(reqHeaders).length > 0 ? { headers: reqHeaders } : {}),
-        });
+        const fetchOnce = (req: { url: string; headers?: Record<string, string> }, rangeFrom: number) => {
+          const reqHeaders: Record<string, string> = { ...(req.headers ?? {}) };
+          if (rangeFrom > 0) reqHeaders.Range = `bytes=${rangeFrom}-`;
+          return fetchFn(req.url, {
+            redirect: 'manual',
+            signal: controller.signal,
+            ...(Object.keys(reqHeaders).length > 0 ? { headers: reqHeaders } : {}),
+          });
+        };
+        let res = await fetchOnce(target, resumed);
         if (headerTimer) { clearTimeout(headerTimer); headerTimer = null; }
+        // 契约 §6：Range 416（缓存前缀不可满足/过期）⇒ 清掉坏 .part，重置哈希后无 Range 重拉完整文件一次。
+        // 旧实现在 416 时保留 .part，后续每次都复用同一 Range 永久 416 循环。
+        if (res.status === 416 && resumed > 0) {
+          try { await res.body?.cancel?.(); } catch { /* best effort */ }
+          await rm(partPath, { force: true });
+          resumed = 0;
+          bytes = 0;
+          hash = createHash('sha512');
+          acc = new ProgressAccumulator(expectedBytes);
+          reportProgress();
+          // 重拉时重新取一次目标（若会话/票已变化，requestFor 会 fail closed；service 也会取消 token）。
+          const retryTarget = requestFor(url);
+          armHeader();
+          armStall();
+          res = await fetchOnce(retryTarget, 0);
+          if (headerTimer) { clearTimeout(headerTimer); headerTimer = null; }
+        }
         // 严格鉴权：401/403 不看 body，直接归类；绝不把错误体当成功。
         const authReason = mapHttpAuthStatus(res.status);
         if (authReason) {

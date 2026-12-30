@@ -7168,6 +7168,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     requestTimeoutMs: 8000,
     autoDownload: false,
     isHttp: false,
+    source: 'none',
   };
   /** 只依赖 UpdateService 门面的结构形态（契约 §4），不依赖 G3 额外导出的类型名。 */
   type UpdateServiceLike = {
