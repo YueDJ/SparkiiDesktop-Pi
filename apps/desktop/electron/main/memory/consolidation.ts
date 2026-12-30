@@ -30,44 +30,48 @@ export interface SimilarRow {
 }
 
 /**
- * P1-4 (V2-B5 + grouping): grouped by (scope, file_ref), grams cached, size-ratio
- * necessary prefilter (mathematically cannot drop a >=0.85 pair), then exact Jaccard.
- * Candidates are merged in original (i,j) order before the same used/PHASE_LIMIT scan,
- * so the resulting pairs sequence is identical to the legacy global i<j scan.
+ * P1-4 (V2-B5 + grouping) + review B1:
+ * Scan rows in original index order, but only compare members of the same
+ * (scope, file_ref) group. The legacy used/PHASE_LIMIT early stop is applied
+ * immediately on each hit, so candidate memory is bounded by O(limit) and the
+ * output pair sequence stays identical to the legacy global i<j scan. The
+ * cooperative variant keeps time-sliced yields inside the scan.
  */
-function groupSimilarRows(rows: readonly SimilarRow[]): Map<string, number[]> {
-  const groups = new Map<string, number[]>();
+interface GroupMembership {
+  members: number[];
+  position: number;
+}
+
+function buildGroupMembership(rows: readonly SimilarRow[]): GroupMembership[] {
+  const byKey = new Map<string, number[]>();
+  const membership: GroupMembership[] = new Array(rows.length);
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]!;
     const key = `${row.scope}\u0000${row.file_ref}`;
-    const list = groups.get(key);
-    if (list) list.push(index);
-    else groups.set(key, [index]);
+    let members = byKey.get(key);
+    if (!members) {
+      members = [];
+      byKey.set(key, members);
+    }
+    members.push(index);
+    membership[index] = { members, position: members.length - 1 };
   }
-  return groups;
+  return membership;
 }
 
-function selectCandidatePairs(
-  rows: readonly SimilarRow[],
-  candidates: Array<[number, number]>,
-  limit: number,
-): Array<[number, number]> {
-  candidates.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
-  const pairs: Array<[number, number]> = [];
-  const used = new Set<string>();
-  for (const [i, j] of candidates) {
-    const a = rows[i]!;
-    const b = rows[j]!;
-    if (used.has(a.id) || used.has(b.id)) continue;
-    pairs.push([i, j]);
-    used.add(a.id);
-    used.add(b.id);
-    if (pairs.length >= limit) break;
-  }
-  return pairs;
+function isSimilar(ga: Set<string>, gb: Set<string>): boolean {
+  const minSize = Math.min(ga.size, gb.size);
+  const maxSize = Math.max(ga.size, gb.size);
+  // Jaccard = inter/union <= min/max; size ratio >=0.85 is a necessary condition.
+  if (maxSize === 0 || minSize / maxSize < 0.85) return false;
+  let intersection = 0;
+  const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
+  for (const gram of small) if (large.has(gram)) intersection += 1;
+  const union = ga.size + gb.size - intersection;
+  return intersection / Math.max(1, union) >= 0.85;
 }
 
-/** Cooperative variant: yields to the main loop while generating candidates; output order is identical. */
+/** Cooperative variant: yields between slices while scanning, with legacy early stop. */
 export async function findSimilarPairIndexesCooperative(
   rows: readonly SimilarRow[],
   limit = PHASE_LIMIT,
@@ -76,66 +80,63 @@ export async function findSimilarPairIndexesCooperative(
   const yieldNow = options.yieldNow ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
   const sliceMs = Math.max(1, options.sliceMs ?? 8);
   const grams = rows.map((row) => trigramGrams(row.text));
-  const groups = groupSimilarRows(rows);
-  const candidates: Array<[number, number]> = [];
+  const membership = buildGroupMembership(rows);
+  const pairs: Array<[number, number]> = [];
+  const used = new Set<string>();
   let sliceStart = performance.now();
   let probes = 0;
-  for (const indexes of groups.values()) {
-    for (let a = 0; a < indexes.length; a += 1) {
-      const i = indexes[a]!;
-      const ga = grams[i]!;
-      for (let b = a + 1; b < indexes.length; b += 1) {
-        if ((probes & 255) === 0 && performance.now() - sliceStart > sliceMs) {
-          await yieldNow();
-          sliceStart = performance.now();
-        }
-        probes += 1;
-        const j = indexes[b]!;
-        const gb = grams[j]!;
-        const minSize = Math.min(ga.size, gb.size);
-        const maxSize = Math.max(ga.size, gb.size);
-        if (maxSize === 0 || minSize / maxSize < 0.85) continue;
-        let intersection = 0;
-        const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
-        for (const gram of small) if (large.has(gram)) intersection += 1;
-        const union = ga.size + gb.size - intersection;
-        if (intersection / Math.max(1, union) < 0.85) continue;
-        candidates.push([i, j]);
+  for (let i = 0; i < rows.length; i += 1) {
+    const a = rows[i]!;
+    if (used.has(a.id)) continue;
+    const { members, position } = membership[i]!;
+    const ga = grams[i]!;
+    for (let p = position + 1; p < members.length; p += 1) {
+      if ((probes & 255) === 0 && performance.now() - sliceStart > sliceMs) {
+        await yieldNow();
+        sliceStart = performance.now();
       }
+      probes += 1;
+      const j = members[p]!;
+      const b = rows[j]!;
+      if (used.has(b.id)) continue;
+      if (!isSimilar(ga, grams[j]!)) continue;
+      pairs.push([i, j]);
+      used.add(a.id);
+      used.add(b.id);
+      if (pairs.length >= limit) return pairs;
+      break;
     }
     if (performance.now() - sliceStart > sliceMs) {
       await yieldNow();
       sliceStart = performance.now();
     }
   }
-  return selectCandidatePairs(rows, candidates, limit);
+  return pairs;
 }
 
 export function findSimilarPairIndexes(rows: readonly SimilarRow[], limit = PHASE_LIMIT): Array<[number, number]> {
   const grams = rows.map((row) => trigramGrams(row.text));
-  const groups = groupSimilarRows(rows);
-  const candidates: Array<[number, number]> = [];
-  for (const indexes of groups.values()) {
-    for (let a = 0; a < indexes.length; a += 1) {
-      const i = indexes[a]!;
-      const ga = grams[i]!;
-      for (let b = a + 1; b < indexes.length; b += 1) {
-        const j = indexes[b]!;
-        const gb = grams[j]!;
-        const minSize = Math.min(ga.size, gb.size);
-        const maxSize = Math.max(ga.size, gb.size);
-        // Jaccard = inter/union <= min/max; size ratio >=0.85 is a necessary condition.
-        if (maxSize === 0 || minSize / maxSize < 0.85) continue;
-        let intersection = 0;
-        const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
-        for (const gram of small) if (large.has(gram)) intersection += 1;
-        const union = ga.size + gb.size - intersection;
-        if (intersection / Math.max(1, union) < 0.85) continue;
-        candidates.push([i, j]);
-      }
+  const membership = buildGroupMembership(rows);
+  const pairs: Array<[number, number]> = [];
+  const used = new Set<string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const a = rows[i]!;
+    if (used.has(a.id)) continue;
+    const { members, position } = membership[i]!;
+    const ga = grams[i]!;
+    for (let p = position + 1; p < members.length; p += 1) {
+      const j = members[p]!;
+      const b = rows[j]!;
+      if (used.has(b.id)) continue;
+      if (!isSimilar(ga, grams[j]!)) continue;
+      pairs.push([i, j]);
+      used.add(a.id);
+      used.add(b.id);
+      if (pairs.length >= limit) return pairs;
+      break;
     }
   }
-  return selectCandidatePairs(rows, candidates, limit);
+  return pairs;
 }
 
 export interface ConsolidationDeps {

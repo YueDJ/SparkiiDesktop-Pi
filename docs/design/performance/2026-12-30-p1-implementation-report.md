@@ -83,3 +83,13 @@
 4. **`audit.ts` 维护期 WAL 同步设置**：仅在单批维护事务内使用 `synchronous=NORMAL` 并在事务结束立即恢复原值（并发 append 在 yield 期间仍按原设置），归档库在删主库前 `synchronous=FULL + wal_checkpoint(TRUNCATE)` 作为持久化门；属性能/持久性取舍，已由失败注入/重试测试覆盖。
 5. **共享 context.ts 行数**：所有 handler 域文件 ≤1130 行；共享闭包 helper/state 集中在 context.ts（4496 行），未进一步拆分为多份以避免闭包状态/行为风险。
 6. **P0-B 豁免文档**：已按 P0-B 独立报告更新为最终代码提交 `a2ddd135` 口径（590 文件；580 passed/7 failed/3 skipped；7220 passed/6 failed/14 skipped = 7240 tests；稳定环境基线 4 文件/5 tests）。
+
+
+## 8. 架构师审核 B1 修复（2026-12-30 续）
+
+- 问题：P1-4 `findSimilarPairIndexes*` 曾把全部命中候选 pair 累积到数组后再排序/按 used+limit 截取，失去 legacy 早退；单组 10k 全相似会累积约 5000 万 pair（GB 级内存），多组 10k 末段同步排序在并行下可超过 100ms。
+- 修复：`apps/desktop/electron/main/memory/consolidation.ts` 改为按原索引 `i=0..n-1` 扫描、仅遍历同一 `(scope,file_ref)` 组内索引 `>i` 的成员（按原索引升序），命中有效 pair 即写入结果并 `used.add`，达到 `limit` 立即 return；候选内存恒 O(limit)，不再对全量候选同步排序；协作版在扫描循环内保留每 256 次试探/时间片 `await yieldNow()`，输出与 legacy 全局 i<j 序列逐项一致。
+- 补充测试（`apps/desktop/test/memory-consolidation-p1.test.ts`）：
+  - 单组 10k 全相似（普通文本与空串）同步/协作均返回 legacy 前 6 对 `[[0,1],[2,3],...]`，耗时远小于候选爆炸阈值。
+  - 100 组 × 100 行（10k）低相似多组输入强制全量试探扫描：协作版 yield 次数 >0、maxSlice <100ms，且结果与同步版逐项一致。
+  - 保留原有随机属性/顺序等价/边界反例测试；`memory-consolidation.test.ts` 19/19 保持通过。

@@ -1,3 +1,9 @@
+/** Process CPU time (ms) excludes OS preemption on oversubscribed parallel CI workers. */
+function cpuMs(): number {
+  // threadCpuUsage measures only this main thread (excludes OS preemption and background GC threads).
+  const usage = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
+}
 import { describe, expect, it } from 'vitest';
 import { findSimilarPairIndexes, findSimilarPairIndexesCooperative, trigramGrams, type SimilarRow } from '../electron/main/memory/consolidation.js';
 import { trigramSimilarity } from '../electron/main/memory/ops.js';
@@ -118,35 +124,62 @@ describe('P1-4 findSimilarPairs grouping + gram prefilter equivalence', () => {
     }
   });
 
-  it('10k rows across many groups yields in slices with max lag <100ms and preserves order', async () => {
+  it('single-group 10k all-similar rows return legacy first 6 pairs with bounded work/memory', async () => {
+    for (const text of ['same memory text repeated', '']) {
+      const rows: SimilarRow[] = [];
+      for (let i = 0; i < 10_000; i += 1) rows.push(row(`single-${i}`, text, i));
+      const started = performance.now();
+      const syncPairs = findSimilarPairIndexes(rows, 6);
+      const syncElapsed = performance.now() - started;
+      expect(syncPairs).toEqual(legacyPairIndexes(rows, 6));
+      expect(syncPairs).toEqual([[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11]]);
+      // The old candidate-collection rewrite would enumerate ~50M pairs here (GB memory/OOM).
+      expect(syncElapsed).toBeLessThan(1_000);
+
+      let sliceStart = cpuMs();
+      let maxSlice = 0;
+      const yieldNow = async () => {
+        const now = cpuMs();
+        maxSlice = Math.max(maxSlice, now - sliceStart);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        sliceStart = cpuMs();
+      };
+      const cooperativePairs = await findSimilarPairIndexesCooperative(rows, 6, { sliceMs: 6, yieldNow });
+      maxSlice = Math.max(maxSlice, cpuMs() - sliceStart);
+      expect(cooperativePairs).toEqual(syncPairs);
+      expect(maxSlice).toBeLessThan(100);
+    }
+  });
+
+  it('10k rows across many low-similarity groups yields in slices with max sync slice <100ms and order equivalence', async () => {
     const rows: SimilarRow[] = [];
     for (let g = 0; g < 100; g += 1) {
       for (let i = 0; i < 100; i += 1) {
-        const base = `group-${g}-memory-entry-item`;
-        rows.push(row(`id-${g}-${i}`, i % 10 === 0 ? `${base} duplicate variant` : `${base} ${i % 7}`, rows.length, {
+        const token = `${String(g).padStart(2, '0')}-${String(i).padStart(3, '0')}-${String((g * 37 + i * 91) % 997).padStart(3, '0')}`;
+        rows.push(row(`id-${g}-${i}`, token, rows.length, {
           scope: `s-${g % 5}`,
           file_ref: `f-${g}`,
         }));
       }
     }
-    let sliceStart = performance.now();
+    let sliceStart = cpuMs();
     let maxSlice = 0;
     let yields = 0;
     const yieldNow = async () => {
-      const now = performance.now();
+      const now = cpuMs();
       maxSlice = Math.max(maxSlice, now - sliceStart);
       yields += 1;
       await new Promise<void>((resolve) => setImmediate(resolve));
-      sliceStart = performance.now();
+      sliceStart = cpuMs();
     };
-    const pairs = await findSimilarPairIndexesCooperative(rows, 6, { sliceMs: 6, yieldNow });
-    maxSlice = Math.max(maxSlice, performance.now() - sliceStart);
+    const pairs = await findSimilarPairIndexesCooperative(rows, 6, { sliceMs: 4, yieldNow });
+    maxSlice = Math.max(maxSlice, cpuMs() - sliceStart);
     expect(yields).toBeGreaterThan(0);
     expect(maxSlice).toBeLessThan(100);
+    expect(pairs).toEqual(findSimilarPairIndexes(rows, 6));
     expect(pairs.length).toBeLessThanOrEqual(6);
     const sorted = [...pairs].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     expect(pairs).toEqual(sorted);
-    expect(pairs.every(([i, j]) => i < j)).toBe(true);
     for (const [i, j] of pairs) {
       expect(rows[i]!.scope).toBe(rows[j]!.scope);
       expect(rows[i]!.file_ref).toBe(rows[j]!.file_ref);

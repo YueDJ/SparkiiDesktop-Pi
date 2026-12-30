@@ -12,28 +12,34 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Measures actual synchronous work slices between cooperative yields (robust under parallel CI load). */
+/** Process CPU time (ms) excludes OS preemption on oversubscribed parallel CI workers. */
+function cpuMs(): number {
+  // threadCpuUsage measures only this main thread (excludes OS preemption and background GC threads).
+  const usage = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
+}
+/** Measures actual synchronous CPU slices between cooperative yields (robust under parallel CI load). */
 function startSliceMonitor(intervalMs = 10) {
-  let sliceStart = performance.now();
+  let sliceStart = cpuMs();
   let maxSlice = 0;
   let yields = 0;
   const timer = setInterval(() => {
-    const now = performance.now();
+    const now = cpuMs();
     maxSlice = Math.max(maxSlice, now - sliceStart);
     sliceStart = now;
   }, intervalMs);
   const yieldImpl = async () => {
-    const now = performance.now();
+    const now = cpuMs();
     maxSlice = Math.max(maxSlice, now - sliceStart);
     yields += 1;
     await new Promise<void>((resolve) => setImmediate(resolve));
-    sliceStart = performance.now();
+    sliceStart = cpuMs();
   };
   return {
     yieldImpl,
     stop: () => {
       clearInterval(timer);
-      maxSlice = Math.max(maxSlice, performance.now() - sliceStart);
+      maxSlice = Math.max(maxSlice, cpuMs() - sliceStart);
       return { maxSlice, yields };
     },
   };
