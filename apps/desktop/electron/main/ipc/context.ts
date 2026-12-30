@@ -4233,6 +4233,7 @@ const UPDATE_DISABLED_STATE: UpdateState = {
     choiceRequired: false,
     errorCode: 'DISABLED',
     stateTampered: false,
+    authState: 'ok',
     httpWarning: false,
     pendingApprovals: 0,
     activeSessions: 0,
@@ -4249,6 +4250,7 @@ const UPDATE_DISABLED_SETTINGS: UpdateSettingsPublic = {
     requestTimeoutMs: 8000,
     autoDownload: false,
     isHttp: false,
+    source: 'none',
   };
 type UpdateServiceLike = {
     getAppVersion(): Promise<string>;

@@ -9,7 +9,11 @@
 //  - startupScan 零网络。
 
 import { join } from 'node:path';
-import { normalizeBaseUrl, resolveUpdateSettings, type AppSettingsLike } from './config.js';
+import { normalizeBaseUrl, resolveUpdateSettings, type AppSettingsLike, type ResolvedUpdateSettings } from './config.js';
+import {
+  authFailureMessage, authStateForReason, redactUpdateSecrets, updateAuthFingerprint,
+  updateRequestErrorReason, type PlatformUpdateAuth, type UpdateAuthState,
+} from './auth.js';
 import { logUpdateEvent } from './audit.js';
 // R16 · Minor-3：版本高低比较**只此一处权威**（decision.ts）。service 里原先另有一条 `compareSimple`，
 // 它不剥前导 `v`、也不看预发布段，于是 `0.3.0` 与 `0.3.0+build.2` 判等 ⇒ "显示哪一包"取决于 readdir 顺序。
@@ -118,6 +122,8 @@ export interface UpdateDeps {
    * 缺省不注入时由 resolveUpdateSettings 按 platform.baseUrl 是否存在推断（纯单测兼容）。
    */
   isPlatformLoggedIn?(): boolean;
+  /** 仅主进程 updater 使用：取当前平台会话 origin + 票（绝不暴露给 renderer）。 */
+  getPlatformUpdateAuth?(): PlatformUpdateAuth | null;
   keyringSecret(): Promise<Buffer>;       // HMAC 密钥（DPAPI）
   rt?: {
     pool: { stopAll(): Promise<void>; activeCount?(): number };
@@ -203,6 +209,8 @@ export interface UpdateService {
   startupScan(): Promise<void>;
   /** 首次后台扫描 settle/abort/异常/未启动后确定 resolve；之后调用立即 resolve。 */
   whenReady(): Promise<void>;
+/** 平台登录/登出/换号时由主进程通知：更新源与票立即跟随（换号用新票/新 origin，登出停止自动更新）。 */
+  onPlatformSessionChanged(): Promise<boolean>;
   /** 关机协议（B 关）：A 关恒返回 true（不阻止退出）。 */
   onBeforeQuit(): boolean;
   shutdown(): Promise<void>;
@@ -314,6 +322,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     choiceRequired: false,
     errorCode: null,
     stateTampered: false,
+    authState: 'ok',
     httpWarning: false,
     pendingApprovals: 0,
     activeSessions: 0,
@@ -332,6 +341,15 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
   let lastProgressEmit = 0;
   let activeVersion: string | null = null;
   let activeToken: SimpleCancelToken | null = null;
+  /** 会话代际：登出/换号时递增并中止在途检查/下载；旧代际结果不得覆盖新会话状态。 */
+  let sessionGeneration = 0;
+  const activeOpAborts = new Set<AbortController>();
+  /** 进程内鉴权失败兜底（持久化写失败时仍阻止同一票重试风暴）；按会话指纹绑定。 */
+  let lastAuthFailure: { authState: 'auth_required' | 'access_denied'; fp: string } | null = null;
+  const abortActiveOps = (): void => {
+    for (const c of activeOpAborts) { try { c.abort(); } catch { /* already aborted */ } }
+    activeOpAborts.clear();
+  };
   /**
    * §6.3 第 4 条：「本次运行拒绝自动更新」是只抬不降的闩锁。
    * 状态文件按镜像重建后 `isTampered()` 会变回 false，若每次都从它重算，
@@ -367,6 +385,12 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
 
   const auditLike = deps.audit as AuditLike;
   const loggerLike = deps.logger as LoggerLike;
+  const getPlatformAuth = (): PlatformUpdateAuth | null => deps.getPlatformUpdateAuth?.() ?? null;
+  let lastAuthIdentity: string | null = (() => {
+    const a = getPlatformAuth();
+    const fp = updateAuthFingerprint(a);
+    return a && fp ? `${a.origin}|${fp}` : null;
+  })();
 
   const settings = async () => {
     const loggedIn = deps.isPlatformLoggedIn?.();
@@ -402,7 +426,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     if (!startupScanPromise) resolveReadyOnce();
   });
 
-  const verifyOpts = async (): Promise<VerifyOptions> => {
+  const verifyOpts = async (signal?: AbortSignal): Promise<VerifyOptions> => {
     const s = await settings();
     const st = await store();
     return {
@@ -418,7 +442,89 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       requestTimeoutMs: s.requestTimeoutMs,
       osBuild: deps.osBuild,
       freeDiskBytes: deps.freeDiskBytes,
+      source: s.source,
+      getPlatformAuth: deps.getPlatformUpdateAuth,
+      ...(signal ? { signal } : {}),
     };
+  };
+
+  /**
+   * 解析当前有效鉴权态：区分未登录（logged_out，不检查）与已登录但 401（auth_required）/403（access_denied）。
+   * 持久化态只在同一会话指纹下生效；换票/换号后自动失效。
+   */
+  const resolveLiveAuthState = async (
+    st: UpdateStateStore,
+    s: ResolvedUpdateSettings,
+  ): Promise<{ authState: UpdateAuthState; fp: string | null }> => {
+    const auth = getPlatformAuth();
+    const fp = updateAuthFingerprint(auth);
+    if (s.source === 'manual') return { authState: 'ok', fp };
+    if (s.authRequired) return { authState: 'logged_out', fp: null };
+    if (s.source === 'none') return { authState: 'ok', fp };
+    if (!auth || !auth.origin || !auth.ticket) return { authState: 'logged_out', fp: null };
+    // 进程内兜底优先：即使 update-state 落盘失败，本会话 401/403 仍阻止同一票反复出网。
+    if (lastAuthFailure && lastAuthFailure.fp === fp) {
+      return { authState: lastAuthFailure.authState, fp };
+    }
+    const p = await st.read();
+    if (p.authState === 'auth_required' && p.authTicketFp && p.authTicketFp === fp) {
+      return { authState: 'auth_required', fp };
+    }
+    if (p.authState === 'access_denied' && p.authTicketFp && p.authTicketFp === fp) {
+      return { authState: 'access_denied', fp };
+    }
+    return { authState: 'ok', fp };
+  };
+
+  const persistAuthState = async (
+    st: UpdateStateStore,
+    authState: UpdateAuthState,
+    fp: string | null,
+  ): Promise<void> => {
+    try {
+      const prev = st.authState();
+      const prevFp = st.authTicketFp();
+      if (authState === 'ok') {
+        if (prev == null && prevFp == null) return;
+        await st.setAuthState(null, null);
+      } else {
+        if (prev === authState && prevFp === (fp ?? null)) return;
+        await st.setAuthState(authState, fp);
+      }
+    } catch (err) {
+      // 鉴权态持久化失败不改写本次判定；但绝不把票写进日志。
+      deps.logger.warn(`[update] 鉴权态持久化失败：${redactUpdateSecrets(String(err))}`);
+    }
+  };
+
+  const authGateResult = async (
+    st: UpdateStateStore,
+    s: ResolvedUpdateSettings,
+    generation?: number,
+  ): Promise<UpdateActionResult | null> => {
+    const live = await resolveLiveAuthState(st, s);
+    if (generation != null && generation !== sessionGeneration) return bad('ABORTED');
+    if (live.authState === 'logged_out') {
+      await persistAuthState(st, 'logged_out', null);
+      if (generation != null && generation !== sessionGeneration) return bad('ABORTED');
+      state.authState = 'logged_out';
+      setPhase('error', 'LOGIN_REQUIRED');
+      return bad('LOGIN_REQUIRED', authFailureMessage('LOGIN_REQUIRED'));
+    }
+    if (live.authState === 'auth_required') {
+      if (live.fp) lastAuthFailure = { authState: 'auth_required', fp: live.fp };
+      state.authState = 'auth_required';
+      setPhase('error', 'AUTH_REQUIRED');
+      return bad('AUTH_REQUIRED', authFailureMessage('AUTH_REQUIRED'));
+    }
+    if (live.authState === 'access_denied') {
+      if (live.fp) lastAuthFailure = { authState: 'access_denied', fp: live.fp };
+      state.authState = 'access_denied';
+      setPhase('error', 'ACCESS_DISABLED');
+      return bad('ACCESS_DISABLED', authFailureMessage('ACCESS_DISABLED'));
+    }
+    state.authState = live.authState;
+    return null;
   };
 
   /**
@@ -632,11 +738,12 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
    * 因为 AppUpdater.downloadUpdate() 依赖上一次 checkForUpdates() 留下的 updateInfoAndProvider。
    */
   const checkedUpdater = async (
-    baseUrl: string,
+    s: ResolvedUpdateSettings,
     release: import('./types.js').ReleaseJson,
     yml: string,
   ): Promise<NsisUpdaterLike> => {
-    const key = `${baseUrl}|${release.version}|${release.sequence}`;
+    const baseUrl = s.baseUrl;
+    const key = `${s.source}|${baseUrl}|${release.version}|${release.sequence}`;
     if (boundUpdater && boundUpdaterKey === key) return boundUpdater;
 
     const feedUrl = await writeDerivedFeed(deps.dataDir, yml);
@@ -650,7 +757,9 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       audit: auditLike,
       logger: loggerLike,
       now: () => deps.now(),
-      requestTimeoutMs: (await settings()).requestTimeoutMs,
+      requestTimeoutMs: s.requestTimeoutMs,
+      source: s.source,
+      getPlatformAuth: deps.getPlatformUpdateAuth,
     });
 
     const onAvailable = (info: unknown): void => {
@@ -715,6 +824,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       const s = await settings();
       const st = await store();
       await refreshTiming(st);
+      const liveAuth = await resolveLiveAuthState(st, s);
+      state.authState = liveAuth.authState;
       refreshActivity();
       state.currentVersion = deps.currentVersion;
       state.baseUrl = s.baseUrl || null;
@@ -740,6 +851,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         requestTimeoutMs: s.requestTimeoutMs,
         autoDownload: AUTO_DOWNLOAD,
         isHttp: s.isHttp,
+        source: s.source,
       } satisfies UpdateSettingsPublic;
     },
 
@@ -791,6 +903,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         }, loggerLike);
       }
       const s = await settings();
+      const liveAuth = await resolveLiveAuthState(await store(), s);
+      state.authState = liveAuth.authState;
       state.baseUrl = s.baseUrl || null;
       state.autoCheck = s.autoCheck;
       state.httpWarning = s.isHttp;
@@ -821,6 +935,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
 
     async checkForUpdate(force, trigger) {
       await readyPromise;
+const generation = sessionGeneration;
       // R7 · N-3：闩锁一旦立起，本次运行的**检查**本身也不得出网、也不得再报「发现新版本」。
       // 缺这一条时，删档被检出并按镜像重建之后，同一次运行里的调度器补检 / 用户手动检查会恢复出网，
       // 与 §6.3.4「本次运行一律拒绝自动更新」自相矛盾（download / install 在 I-46 已经拒）。
@@ -844,6 +959,9 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         return tamperRefusal('本地状态记录缺失，本次运行已停用自动更新；重启后按镜像恢复');
       }
       const s = await settings();
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const authGate = await authGateResult(st, s, generation);
+      if (authGate) return authGate;
       const p = await st.read();
       if (!force) {
         const gate = shouldCheck({
@@ -868,12 +986,56 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         if (!gate.ok) return bad(gate.reason);
       }
       if (!s.baseUrl) return bad('NO_BASE_URL', '未配置更新源');
+      if (generation !== sessionGeneration) return bad('ABORTED');
 
       setPhase('checking');
-      const vo = await fetchAndVerify(await verifyOpts());
+      const opAbort = new AbortController();
+      activeOpAborts.add(opAbort);
+      let vo: Awaited<ReturnType<typeof fetchAndVerify>>;
+      try {
+        const voOpts = await verifyOpts(opAbort.signal);
+        if (generation !== sessionGeneration) return bad('ABORTED');
+        vo = await fetchAndVerify(voOpts);
+      } finally {
+        activeOpAborts.delete(opAbort);
+      }
+      // 会话代际已变化：丢弃旧检查结果，绝不覆盖新会话状态 / authState / remote。
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!vo.ok) {
+        if (vo.reason === 'ABORTED' || vo.reason === 'AUTH_SESSION_CHANGED') return bad(vo.reason);
+        // 平台当前无可用版本（channel.json 404）：按「已是最新」安静处理并记成功时间（避免退避风暴）。
+        if (vo.reason === 'NO_RELEASE') {
+          try {
+            await st.markSuccess(deps.now());
+          } catch (err) {
+            return await refusalOnWriteFailure('markSuccess', err);
+          }
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          await refreshTiming(st);
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          lastAuthFailure = null;
+          state.authState = 'ok';
+          state.remote = null;
+          state.choiceRequired = false;
+          setPhase(state.local ? 'readyToInstall' : 'idle');
+          return ok('已是最新版本');
+        }
         // R18 · Major-1：只有"锚点不可信导致 store 拒写"才升级为 STATE_TAMPERED；
         // 磁盘满 / 占用这类写不回仍是原本的验证原因 + STATE_WRITE_FAILED 审计，不抬闩锁、下次仍能自愈。
+        const authState = authStateForReason(vo.reason);
+        if (authState) {
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
+          setPhase('error', vo.reason);
+          await persistAuthState(st, authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
+          return bad(vo.reason, authFailureMessage(vo.reason));
+        }
         if (await markCheckLogged(st)) {
           await refreshTiming(st);
           return tamperRefusal('本地状态不可信，本次运行已停用自动更新；重启后按镜像恢复');
@@ -883,6 +1045,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
         return bad(vo.reason);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       const derived = deriveLatestYml(vo.release, s.baseUrl);
       if (!derived.ok) {
         if (await markCheckLogged(st)) {
@@ -898,8 +1061,9 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       // updater 链路是 §6.5 的「二次保险」：它读的元数据就是本地派生 feed，比对不等即 fail closed，
       // 绝不带着不一致的元数据进入下载。
       try {
-        await checkedUpdater(s.baseUrl, vo.release, derived.yml);
+        await checkedUpdater(s, vo.release, derived.yml);
       } catch (err) {
+        if (generation !== sessionGeneration) return bad('ABORTED');
         if (await markCheckLogged(st)) {
           await refreshTiming(st);
           return tamperRefusal('本地状态不可信，本次运行已停用自动更新；重启后按镜像恢复');
@@ -920,6 +1084,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         }, loggerLike);
         return bad('ARTIFACT_INVALID', '更新信息校验未通过，请稍后重试');
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
 
       // 成功路径上的三连写（下限 / 镜像 / 成功时间）任何一处抛错都必须走结构化拒绝：
       // 只读目录、磁盘满、杀软占用、同用户改 ACL 都会让 rename 抛 EPERM（R8 · Major-1）。
@@ -950,11 +1115,16 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       } catch (err) {
         return await refusalOnWriteFailure('markSuccess', err);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       await refreshTiming(st);
-      state.baseUrl = s.baseUrl || null;
-      state.httpWarning = s.isHttp;
+      if (generation !== sessionGeneration) return bad('ABORTED');
       // 合并本地 pending 与远端，判定二选一。
       const locals = await scanPending(deps.dataDir, scanOpts(st));
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      lastAuthFailure = null;
+      state.authState = 'ok';
+      state.baseUrl = s.baseUrl || null;
+      state.httpWarning = s.isHttp;
       const d = decide({
         currentVersion: deps.currentVersion,
         remoteVerified: remoteFrom(vo.release),
@@ -983,27 +1153,62 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
 
     async downloadUpdate({ version }) {
       await readyPromise;
+const generation = sessionGeneration;
       // 拒绝要一致（I-46）：本次运行已因锚点不可用而停用自动更新时，手动点「下载」不得绕过这道门。
       if (tamperLatched) return bad('STATE_TAMPERED', '本地防回退锚点不可用，本次运行已停用自动更新');
       // I-81：第三态下**不得出网**。原先只有 checkForUpdate 早退，点「下载」仍会跑完 4 条元数据请求，
       // 而 §6.3 第 4 条的现场根本不具备可信下限 ⇒ 动作必须在任何网络请求之前被拒。
-      const stUnreadable = (await store()).unreadableCode();
+      const st = await store();
+      const stUnreadable = st.unreadableCode();
       if (stUnreadable) return refuseUnreadableState('downloadUpdate', stUnreadable);
       // 验签门禁①：downloadUpdate 必须重跑 fetchAndVerify，不通过一律拒绝。
       if (typeof version !== 'string' || !isSafeVersion(version)) {
         return bad('POINTER_INVALID', '版本号形态非法');
       }
-      const vo = await fetchAndVerify(await verifyOpts());
+      const s = await settings();
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const authGate = await authGateResult(st, s, generation);
+      if (authGate) return authGate;
+      if (!s.baseUrl) return bad('NO_BASE_URL', '未配置更新源');
+      if (generation !== sessionGeneration) return bad('ABORTED');
+      const opAbort = new AbortController();
+      activeOpAborts.add(opAbort);
+      let vo: Awaited<ReturnType<typeof fetchAndVerify>>;
+      try {
+        const voOpts = await verifyOpts(opAbort.signal);
+        if (generation !== sessionGeneration) return bad('ABORTED');
+        vo = await fetchAndVerify(voOpts);
+      } finally {
+        activeOpAborts.delete(opAbort);
+      }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!vo.ok) {
+        if (vo.reason === 'ABORTED' || vo.reason === 'AUTH_SESSION_CHANGED') return bad(vo.reason);
+        if (vo.reason === 'NO_RELEASE') {
+          setPhase(state.local ? 'readyToInstall' : 'idle', 'NO_RELEASE');
+          return bad('NO_RELEASE', '暂无可下载的版本');
+        }
+        const authState = authStateForReason(vo.reason);
+        if (authState) {
+          state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
+          setPhase('error', vo.reason);
+          await persistAuthState(st, authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          await logUpdateEvent(auditLike, 'update.check-failed', { reason: vo.reason }, loggerLike);
+          return bad(vo.reason, authFailureMessage(vo.reason));
+        }
         setPhase('error', vo.reason);
         return bad(vo.reason);
       }
       if (vo.release.version !== version) {
         return bad('POINTER_INVALID', '版本与清单不一致');
       }
-      const s = await settings();
-      if (!s.baseUrl) return bad('NO_BASE_URL');
 
+      if (generation !== sessionGeneration) return bad('ABORTED');
       const derived = deriveLatestYml(vo.release, s.baseUrl);
       if (!derived.ok) return bad(derived.reason);
 
@@ -1028,6 +1233,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       } catch (err) {
         return await refusalOnIoFailure('planDownload', err);
       }
+      if (generation !== sessionGeneration) return bad('ABORTED');
       if (!plan.ok) {
         setPhase('available', plan.reason ?? 'REQUIRES_UNMET');
         return bad(plan.reason ?? 'REQUIRES_UNMET');
@@ -1040,13 +1246,17 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         // 由注入的自定义 httpExecutor 执行真实网络（host/port/scheme 锁定 + 字节上限 + sha512 终检）。
         // updater 需要先 checkForUpdates() 才能拿到 updateInfoAndProvider。
         await writeDerivedFeed(deps.dataDir, derived.yml);
-        const updater = await checkedUpdater(s.baseUrl, vo.release, derived.yml);
+        const updater = await checkedUpdater(s, vo.release, derived.yml);
         const files = await updater.downloadUpdate(token as never);
         const cachedFilePath = firstDownloadedPath(files);
         if (!cachedFilePath) {
           throw new Error('updater.downloadUpdate() returned no artifact path');
         }
         activeToken = null;
+        if (generation !== sessionGeneration) {
+          await cancelDownloadFiles(deps.dataDir, version);
+          return bad('ABORTED');
+        }
         const finalized = await finalizeDownload({
           dataDir: deps.dataDir,
           plan,
@@ -1058,6 +1268,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           audit: auditLike,
           logger: loggerLike,
         });
+        if (generation !== sessionGeneration) return bad('ABORTED');
         if (!finalized.ok) {
           state.progress = null;
           setPhase('available', finalized.reason);
@@ -1087,14 +1298,31 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const cancelled = token.cancelled;
         activeToken = null;
         await cancelDownloadFiles(deps.dataDir, version);
+        // 会话已切换：旧下载直接作废，绝不把状态/相位写回新会话。
+        if (generation !== sessionGeneration) return bad('ABORTED');
         state.progress = null;
         if (!cancelled && isUpdaterUnavailable(err)) {
           setPhase('available', 'NOT_READY');
           return bad('NOT_READY', '更新组件不可用，请检查安装完整性');
         }
+        const authReason = updateRequestErrorReason(err);
+        const authState = authReason ? authStateForReason(authReason) : null;
+        if (!cancelled && authReason && authState) {
+          state.authState = authState;
+          const fp = updateAuthFingerprint(getPlatformAuth());
+          if ((authState === 'auth_required' || authState === 'access_denied') && fp) {
+            lastAuthFailure = { authState, fp };
+          }
+          setPhase('error', authReason);
+          await persistAuthState(await store(), authState, fp);
+          if (generation !== sessionGeneration) return bad('ABORTED');
+          deps.logger.warn(`downloadUpdate auth failed: ${authReason}`);
+          await logUpdateEvent(auditLike, 'update.failed', { reason: authReason }, loggerLike);
+          return bad(authReason, authFailureMessage(authReason));
+        }
         setPhase('available', cancelled ? null : 'DOWNLOAD_FAILED');
         if (!cancelled) {
-          deps.logger.warn(`downloadUpdate failed: ${String(err)}`);
+          deps.logger.warn(`downloadUpdate failed: ${redactUpdateSecrets(String(err))}`);
           await logUpdateEvent(auditLike, 'update.failed', { reason: 'DOWNLOAD_FAILED' }, loggerLike);
           return bad('DOWNLOAD_FAILED', '下载失败，请检查网络后重试');
         }
@@ -1318,6 +1546,9 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         const nextTamperedLatch = tamperLatched || destroyed || st.isTampered();
         const s = await settings();
         if (isAborted()) return;
+        const liveAuth = await resolveLiveAuthState(st, s);
+        if (isAborted()) return;
+        state.authState = liveAuth.authState;
         // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
         // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger / signal 传进去。
         // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒
@@ -1346,6 +1577,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         state.local = pickBestLocal(locals, deps.currentVersion);
         state.remote = null;
         state.choiceRequired = false;
+        state.authState = liveAuth.authState;
         state.baseUrl = s.baseUrl || null;
         state.autoCheck = s.autoCheck;
         state.httpWarning = s.isHttp;
@@ -1387,14 +1619,61 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
           setPhase('completed');
           return;
         }
+        if (state.authState === 'auth_required') { setPhase('error', 'AUTH_REQUIRED'); return; }
+        if (state.authState === 'access_denied') { setPhase('error', 'ACCESS_DISABLED'); return; }
         setPhase(state.local ? 'readyToInstall' : 'idle');
       })().finally(() => { resolveReadyOnce(); });
       startupScanPromise = run;
       return run;
     },
 
-    whenReady(): Promise<void> {
+    async whenReady(): Promise<void> {
       return readyPromise;
+    },
+
+    async onPlatformSessionChanged(): Promise<boolean> {
+      try {
+        const auth = getPlatformAuth();
+        const fp = updateAuthFingerprint(auth);
+        const identity = auth && fp ? `${auth.origin}|${fp}` : null;
+        if (identity === lastAuthIdentity) return false;
+        lastAuthIdentity = identity;
+        // 会话代际递增：在途检查/下载全部作废并中止（旧票不得继续发后续请求，旧结果不得回写状态）。
+        sessionGeneration += 1;
+        lastAuthFailure = null;
+        abortActiveOps();
+        if (activeToken) { activeToken.cancel(); activeToken = null; activeVersion = null; }
+        const st = await store();
+        const s = await settings();
+        const live = await resolveLiveAuthState(st, s);
+        state.authState = live.authState;
+        if (s.source !== 'manual') {
+          // 登出/换号后旧账号的 remote/choice/progress 一律作废，避免 UI 残留空版本或跨账号版本。
+          state.remote = null;
+          state.choiceRequired = false;
+          state.progress = null;
+          const transient = state.phase === 'available' || state.phase === 'downloading' || state.phase === 'checking' ||
+            (state.phase === 'error' &&
+              (state.errorCode === 'AUTH_REQUIRED' || state.errorCode === 'ACCESS_DISABLED' || state.errorCode === 'LOGIN_REQUIRED'));
+          if (transient) {
+            state.phase = state.local ? 'readyToInstall' : 'idle';
+            state.errorCode = null;
+          }
+          if (live.authState === 'logged_out') {
+            await persistAuthState(st, 'logged_out', null);
+          } else if (live.authState === 'ok') {
+            await persistAuthState(st, 'ok', null);
+          }
+        }
+        state.baseUrl = s.baseUrl || null;
+        state.autoCheck = s.autoCheck;
+        state.httpWarning = s.isHttp;
+        emitState();
+        return true;
+      } catch (err) {
+        deps.logger.warn(`[update] 平台会话切换处理失败：${redactUpdateSecrets(String(err))}`);
+        return false;
+      }
     },
 
     onBeforeQuit() {
@@ -1420,7 +1699,8 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         clearTimeout(scheduleTimer);
         scheduleTimer = null;
       }
-      // 进行中的下载先取消（executor 收到取消即删 .part），再解绑监听。
+      // 进行中的下载/检查先取消（executor 收到取消即删 .part），再解绑监听。
+      abortActiveOps();
       activeToken?.cancel();
       activeToken = null;
       for (const l of updaterListeners) {

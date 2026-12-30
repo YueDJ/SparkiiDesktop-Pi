@@ -37,6 +37,8 @@ export interface LocalUpdateInfo {
   valid: boolean;              // 伴生清单校验通过
 }
 
+export type UpdateAuthState = 'ok' | 'logged_out' | 'auth_required' | 'access_denied';
+
 export interface UpdateState {
   phase: UpdatePhase;
   currentVersion: string;
@@ -50,6 +52,8 @@ export interface UpdateState {
   choiceRequired: boolean;      // local 与 remote 同时存在且版本不同
   errorCode: string | null;
   stateTampered: boolean;       // update-state.json HMAC 损坏 → 拒绝一切自动更新
+  /** 平台更新鉴权态：未登录（不检查）/ 已登录但 401 需要登录 / 403 接入被关 / ok。 */
+  authState?: UpdateAuthState;
   httpWarning: boolean;
   pendingApprovals: number;     // B 关安装确认弹窗用
   activeSessions: number;       // Pi 池活跃会话数：§7.5「有活跃进程 ⇒ 居中确认」的判定源
@@ -67,6 +71,8 @@ export interface UpdateSettingsPublic {
   requestTimeoutMs: number;
   autoDownload: false;          // 恒 false
   isHttp: boolean;
+  /** 更新源类型（不暴露票）：platform=登录态平台鉴权源（设置页只读）；manual/none=手填或未配置。 */
+  source?: 'manual' | 'platform' | 'none';
 }
 
 export interface UpdateSettingsPatch {

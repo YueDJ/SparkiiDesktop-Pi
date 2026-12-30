@@ -1146,3 +1146,19 @@ describe('platform llm policy fields', () => {
     expect(JSON.stringify(status)).not.toContain('spk_secret');
   });
 });
+
+describe('R1 updater 专用平台会话票接口', () => {
+  it('updateAuthContext 仅返回 origin + 票（主进程专用），status/preload 视图不含票，登出后立即为 null', async () => {
+    const secrets = new MemorySecrets();
+    await storeTicket(secrets);
+    const { session } = await setup({
+      secrets,
+      fetchImpl: () => json({ code: 0, data: {} }),
+    });
+    await session.init();
+    expect(session.updateAuthContext()).toEqual({ origin: 'https://rag.corp.com', ticket: 'spk_secret' });
+    expect(JSON.stringify(session.status())).not.toContain('spk_secret');
+    await session.logout();
+    expect(session.updateAuthContext()).toBeNull();
+  });
+});

@@ -432,6 +432,8 @@ export interface SchedulingOptions {
 const GATE_SUPPRESSED = new Set([
   'DISABLED', 'NO_BASE_URL', 'DEFERRED', 'TOO_SOON', 'MANUAL_ONLY', 'BACKOFF', 'NETWORK_OFFLINE',
   'STARTUP_DELAY', 'STATE_WRITE_FAILED',
+  // R1：鉴权门禁抑制（未登录 / 401 / 403）不进入退避风暴；service 侧也已早退不发请求。
+  'LOGIN_REQUIRED', 'AUTH_REQUIRED', 'ACCESS_DISABLED',
 ]);
 
 /**

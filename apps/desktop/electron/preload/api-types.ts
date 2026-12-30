@@ -296,6 +296,8 @@ export interface LocalUpdateInfo {
   valid: boolean;
 }
 
+export type UpdateAuthState = 'ok' | 'logged_out' | 'auth_required' | 'access_denied';
+
 export interface UpdateState {
   phase: UpdatePhase;
   currentVersion: string;
@@ -309,6 +311,8 @@ export interface UpdateState {
   choiceRequired: boolean;
   errorCode: string | null;
   stateTampered: boolean;
+  /** 平台更新鉴权态：未登录（不检查）/ 已登录但 401 需要登录 / 403 接入被关闭 / ok。 */
+  authState?: UpdateAuthState;
   httpWarning: boolean;
   pendingApprovals: number;
   activeSessions: number;
@@ -326,6 +330,8 @@ export interface UpdateSettingsPublic {
   requestTimeoutMs: number;
   autoDownload: false;
   isHttp: boolean;
+  /** 更新源类型（不暴露票）：platform=登录态平台鉴权源（设置页只读）；manual/none=手填或未配置。 */
+  source?: 'manual' | 'platform' | 'none';
 }
 
 export interface UpdateSettingsPatch {
