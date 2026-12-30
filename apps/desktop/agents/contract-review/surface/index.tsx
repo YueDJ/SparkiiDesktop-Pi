@@ -3,7 +3,7 @@ import type { AgentSession, AgentSurfaceProps } from '../../../src/surface/contr
 import { CONTRACT_IPC_CHANNELS, type ContractConfigViewState } from '../../../shared/contract-review/types-config.js';
 import type { ContractProgress, ReviewDecision } from '../../../shared/contract-review/domain.js';
 import { CONTRACT_REVIEW_PROGRESS_EVENT } from '../../../shared/contract-review/runtime-types.js';
-import { LegacyContractSurface, LegacyContractAgentSurface, type ContractSurfaceProps } from './LegacySurface.js';
+import { ContractSurface as LazyContractSurface, ContractAgentLegacySurface, type ContractSurfaceProps } from './components/LazyLegacy.js';
 import { ProgressView } from './components/ProgressView.js';
 import { ReadonlySettings } from './components/ReadonlySettings.js';
 import { ResultView } from './components/ResultView.js';
@@ -29,7 +29,7 @@ import {
 } from './state/types.js';
 import './styles.css';
 
-export { LegacyContractSurface as ContractSurface };
+export { LazyContractSurface as ContractSurface };
 export type { ContractSurfaceProps };
 
 function hasLegacySessionData(session: AgentSession): boolean {
@@ -88,7 +88,7 @@ export function ContractAgentSurface(props: AgentSurfaceProps) {
 
   // 无现代 IPC（旧宿主/旧测试）或旧数据会话：走旧版视图。
   if (!modern) {
-    return <LegacyContractAgentSurface {...props} />;
+    return <ContractAgentLegacySurface {...props} />;
   }
   if (legacySession) {
     return <LegacySessionGate {...props} api={api} />;

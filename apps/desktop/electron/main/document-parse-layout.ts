@@ -2,9 +2,9 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { verifyArchiveChecksum } from '../../scripts/document-parse-checksum.mjs';
 import { resolveRuntimeRoot } from './runtime-layout.js';
+import { repoRoot } from './path-bases.js';
 
 export const DOCUMENT_PARSE_ARCHIVE_NAME = 'sparkii-document-parse.7z.exe';
 
@@ -51,7 +51,7 @@ export function needsDocumentParseRender(env: NodeJS.ProcessEnv = process.env): 
 
 function runtimeDocumentParseDir(): string[] {
   return [
-    join(dirname(fileURLToPath(import.meta.url)), '../../runtime/document-parse'),
+    join(repoRoot, 'runtime/document-parse'),
     join(process.cwd(), 'apps/desktop/runtime/document-parse'),
     join(process.cwd(), 'runtime/document-parse'),
   ];

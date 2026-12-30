@@ -4,7 +4,6 @@ import type { MemoryService } from './service.js';
 import type { InternalSlot, ModelTargetLike } from './extraction.js';
 import type { AddMemoryRequest } from './service.js';
 import { recordMemoryError } from './fts.js';
-import { trigramSimilarity } from './ops.js';
 
 /** 一次整合最多借几次模型（§9）：超出顺延到下一个空闲窗口。 */
 export const CONSOLIDATION_MAX_CALLS = 3;
@@ -12,6 +11,132 @@ export const CONSOLIDATION_MAX_CALLS = 3;
 export const EPISODE_COMPRESS_AFTER_DAYS = 30;
 /** 每阶段最多处理的条目数，避免单次 prompt 过长。 */
 const PHASE_LIMIT = 6;
+
+/** Same normalized trigram set definition as ops.ts trigramSimilarity (kept identical). */
+export function trigramGrams(value: string): Set<string> {
+  const normalized = value.replace(/\s+/g, '').toLowerCase();
+  const out = new Set<string>();
+  for (let i = 0; i + 3 <= normalized.length; i += 1) out.add(normalized.slice(i, i + 3));
+  if (!out.size) out.add(normalized);
+  return out;
+}
+
+export interface SimilarRow {
+  id: string;
+  scope: string;
+  text: string;
+  updated_at: number;
+  file_ref: string;
+}
+
+/**
+ * P1-4 (V2-B5 + grouping): grouped by (scope, file_ref), grams cached, size-ratio
+ * necessary prefilter (mathematically cannot drop a >=0.85 pair), then exact Jaccard.
+ * Candidates are merged in original (i,j) order before the same used/PHASE_LIMIT scan,
+ * so the resulting pairs sequence is identical to the legacy global i<j scan.
+ */
+function groupSimilarRows(rows: readonly SimilarRow[]): Map<string, number[]> {
+  const groups = new Map<string, number[]>();
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    const key = `${row.scope}\u0000${row.file_ref}`;
+    const list = groups.get(key);
+    if (list) list.push(index);
+    else groups.set(key, [index]);
+  }
+  return groups;
+}
+
+function selectCandidatePairs(
+  rows: readonly SimilarRow[],
+  candidates: Array<[number, number]>,
+  limit: number,
+): Array<[number, number]> {
+  candidates.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const pairs: Array<[number, number]> = [];
+  const used = new Set<string>();
+  for (const [i, j] of candidates) {
+    const a = rows[i]!;
+    const b = rows[j]!;
+    if (used.has(a.id) || used.has(b.id)) continue;
+    pairs.push([i, j]);
+    used.add(a.id);
+    used.add(b.id);
+    if (pairs.length >= limit) break;
+  }
+  return pairs;
+}
+
+/** Cooperative variant: yields to the main loop while generating candidates; output order is identical. */
+export async function findSimilarPairIndexesCooperative(
+  rows: readonly SimilarRow[],
+  limit = PHASE_LIMIT,
+  options: { sliceMs?: number; yieldNow?: () => Promise<void> } = {},
+): Promise<Array<[number, number]>> {
+  const yieldNow = options.yieldNow ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
+  const sliceMs = Math.max(1, options.sliceMs ?? 8);
+  const grams = rows.map((row) => trigramGrams(row.text));
+  const groups = groupSimilarRows(rows);
+  const candidates: Array<[number, number]> = [];
+  let sliceStart = performance.now();
+  let probes = 0;
+  for (const indexes of groups.values()) {
+    for (let a = 0; a < indexes.length; a += 1) {
+      const i = indexes[a]!;
+      const ga = grams[i]!;
+      for (let b = a + 1; b < indexes.length; b += 1) {
+        if ((probes & 255) === 0 && performance.now() - sliceStart > sliceMs) {
+          await yieldNow();
+          sliceStart = performance.now();
+        }
+        probes += 1;
+        const j = indexes[b]!;
+        const gb = grams[j]!;
+        const minSize = Math.min(ga.size, gb.size);
+        const maxSize = Math.max(ga.size, gb.size);
+        if (maxSize === 0 || minSize / maxSize < 0.85) continue;
+        let intersection = 0;
+        const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
+        for (const gram of small) if (large.has(gram)) intersection += 1;
+        const union = ga.size + gb.size - intersection;
+        if (intersection / Math.max(1, union) < 0.85) continue;
+        candidates.push([i, j]);
+      }
+    }
+    if (performance.now() - sliceStart > sliceMs) {
+      await yieldNow();
+      sliceStart = performance.now();
+    }
+  }
+  return selectCandidatePairs(rows, candidates, limit);
+}
+
+export function findSimilarPairIndexes(rows: readonly SimilarRow[], limit = PHASE_LIMIT): Array<[number, number]> {
+  const grams = rows.map((row) => trigramGrams(row.text));
+  const groups = groupSimilarRows(rows);
+  const candidates: Array<[number, number]> = [];
+  for (const indexes of groups.values()) {
+    for (let a = 0; a < indexes.length; a += 1) {
+      const i = indexes[a]!;
+      const ga = grams[i]!;
+      for (let b = a + 1; b < indexes.length; b += 1) {
+        const j = indexes[b]!;
+        const gb = grams[j]!;
+        const minSize = Math.min(ga.size, gb.size);
+        const maxSize = Math.max(ga.size, gb.size);
+        // Jaccard = inter/union <= min/max; size ratio >=0.85 is a necessary condition.
+        if (maxSize === 0 || minSize / maxSize < 0.85) continue;
+        let intersection = 0;
+        const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
+        for (const gram of small) if (large.has(gram)) intersection += 1;
+        const union = ga.size + gb.size - intersection;
+        if (intersection / Math.max(1, union) < 0.85) continue;
+        candidates.push([i, j]);
+      }
+    }
+  }
+  return selectCandidatePairs(rows, candidates, limit);
+}
 
 export interface ConsolidationDeps {
   service: MemoryService;
@@ -152,7 +277,7 @@ export class IdleConsolidator {
   /** A：同 scope 高相似 active 记忆 → 合并成一条的提案。 */
   private async mergePhase(ask: (prompt: string) => Promise<string>, canCall: () => boolean): Promise<number> {
     this.assertAvailable();
-    const pairs = this.findSimilarPairs();
+    const pairs = await this.findSimilarPairs();
     if (!pairs.length || !canCall()) return 0;
     const list = pairs
       .map((p, i) => `${i + 1}. A=${p[0].id} 「${p[0].text}」 / B=${p[1].id} 「${p[1].text}」`)
@@ -357,25 +482,12 @@ export class IdleConsolidator {
   }
 
   /** 同 scope 内相似度 ≥0.85 的 active 记忆对（取前 PHASE_LIMIT 组，id 去重）。 */
-  private findSimilarPairs(): Array<[MemoryRow, MemoryRow]> {
+  private async findSimilarPairs(): Promise<Array<[MemoryRow, MemoryRow]>> {
     this.assertAvailable();
     const rows = this.deps.service.store.consolidationSimilarRows();
-    const pairs: Array<[MemoryRow, MemoryRow]> = [];
-    const used = new Set<string>();
-    for (let i = 0; i < rows.length; i += 1) {
-      for (let j = i + 1; j < rows.length; j += 1) {
-        const a = rows[i];
-        const b = rows[j];
-        if (a.scope !== b.scope || a.file_ref !== b.file_ref) continue;
-        if (used.has(a.id) || used.has(b.id)) continue;
-        if (trigramSimilarity(a.text, b.text) < 0.85) continue;
-        pairs.push([a, b]);
-        used.add(a.id);
-        used.add(b.id);
-        if (pairs.length >= PHASE_LIMIT) return pairs;
-      }
-    }
-    return pairs;
+    const indexes = await findSimilarPairIndexesCooperative(rows);
+    this.assertAvailable();
+    return indexes.map(([i, j]) => [rows[i]!, rows[j]!]);
   }
 }
 

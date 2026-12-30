@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { repoRoot } from './path-bases.js';
 import {
   DOCUMENT_PARSE_NOT_READY,
   ensureDocumentParse,
@@ -50,7 +50,7 @@ export type DocumentParseModulesOpts = {
 
 function repoModulesCatalogCandidates(): string[] {
   return [
-    join(dirname(fileURLToPath(import.meta.url)), '../../runtime/document-parse/modules.json'),
+    join(repoRoot, 'runtime/document-parse/modules.json'),
     join(process.cwd(), 'apps/desktop/runtime/document-parse/modules.json'),
     join(process.cwd(), 'runtime/document-parse/modules.json'),
   ];

@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -452,7 +453,7 @@ describe('P0b total acceptance A2-A13', () => {
   it('P0b-A5 workflow tool steps and broker.route whitelist', async () => {
     const root = join(__dirname, '..', '..', '..');
     const count = (src: string, needle: string) => src.split('\n').filter((l) => l.includes(needle) && !l.trimStart().startsWith('//')).length;
-    const ipc = readFileSync(join(root, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const ipc = readIpcSource();
     const workflow = readFileSync(join(root, 'apps/desktop/electron/main/workflow.ts'), 'utf8');
     const proposeContext = readFileSync(join(root, 'apps/desktop/electron/main/contract-review/propose-context.ts'), 'utf8');
     expect(count(ipc, 'broker.route(') + count(workflow, 'broker.route(') + count(proposeContext, 'broker.route(')).toBe(3);
@@ -467,9 +468,9 @@ describe('P0b total acceptance A2-A13', () => {
   });
 
   it('P0b-A6 decideApproval never issues lease or executes', () => {
-    const ipcSrc = readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const ipcSrc = readIpcSource();
     const start = ipcSrc.indexOf("ipcMain.handle('sparkii:decideApproval'");
-    const end = ipcSrc.indexOf('// 审计查询', start);
+    const end = ipcSrc.indexOf("'sparkii:decideApprovalsBatch'", start);
     const handler = ipcSrc.slice(start, end);
     expect(handler).not.toContain('showSaveDialog');
     expect(handler).not.toContain('updateApprovedPayload');
@@ -575,7 +576,7 @@ describe('P0b total acceptance A2-A13', () => {
       expect(src, f).not.toContain('opts.propose');
       expect(src, f).not.toContain('connectorReadFromTool');
     }
-    const ipc = readFileSync(join(root, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const ipc = readIpcSource();
     expect(ipc).not.toContain('bindProposalRequests');
     expect(ipc).not.toContain('P0B_UNIFIED_TOOLS');
     const workflow = readFileSync(join(root, 'apps/desktop/electron/main/workflow.ts'), 'utf8');

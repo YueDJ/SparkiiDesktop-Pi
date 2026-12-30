@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -10,7 +11,7 @@ function callSiteCount(source: string, needle: string): number {
 
 describe('P0b-A5/A13 final architecture', () => {
   it('broker.route call sites are exactly the three business confirmations', () => {
-    const ipc = read('apps/desktop/electron/main/ipc.ts');
+    const ipc = readIpcSource();
     const workflow = read('apps/desktop/electron/main/workflow.ts');
     const proposeContext = read('apps/desktop/electron/main/contract-review/propose-context.ts');
     expect(callSiteCount(ipc, 'broker.route(')).toBe(1);
@@ -20,7 +21,7 @@ describe('P0b-A5/A13 final architecture', () => {
   });
 
   it('gate.submit only appears in workflow createBroker.request and broker.request whitelist holds', () => {
-    const ipc = read('apps/desktop/electron/main/ipc.ts');
+    const ipc = readIpcSource();
     const workflow = read('apps/desktop/electron/main/workflow.ts');
     const executor = read('apps/desktop/electron/main/security/connector-action-executor.ts');
     const bind = read('apps/desktop/electron/main/security/export-bind.ts');
@@ -36,7 +37,7 @@ describe('P0b-A5/A13 final architecture', () => {
     const pi = read('packages/agent-host/src/pi-runtime-tools.ts');
     const sdk = read('packages/agent-host/src/pi-sdk-runtime.ts');
     const registry = read('packages/agent-host/src/tool-registry.ts');
-    const ipc = read('apps/desktop/electron/main/ipc.ts');
+    const ipc = readIpcSource();
     const workflow = read('apps/desktop/electron/main/workflow.ts');
     expect(pi).not.toContain('opts.propose');
     expect(pi).not.toContain('connectorRead');
@@ -56,7 +57,7 @@ describe('P0b-A5/A13 final architecture', () => {
     expect(registry).not.toContain('reportConnector');
     const report = read('packages/connectors/src/report/index.ts');
     expect(report).toContain('CONNECTOR_HANDLER_RETIRED');
-    const ipc = read('apps/desktop/electron/main/ipc.ts');
+    const ipc = readIpcSource();
     expect(ipc).toContain('rejectLegacyProposalEnvelope');
     expect(ipc).toContain("code: 'TOOL_ROUTE_MIGRATED'");
     expect(ipc).toContain('tool.local.unaccounted');

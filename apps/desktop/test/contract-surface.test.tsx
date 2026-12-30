@@ -22,13 +22,17 @@ function makeState(over: Record<string, unknown> = {}) {
   };
 }
 
-function renderSurface(workflow: { status: string; step?: string }, state: Record<string, unknown> = makeState()) {
-  return render(<ContractSurface state={state} workflow={workflow as any} onAction={vi.fn()} onRequestExport={vi.fn()} />);
+async function renderSurface(workflow: { status: string; step?: string }, state: Record<string, unknown> = makeState()) {
+  const view = render(<ContractSurface state={state} workflow={workflow as any} onAction={vi.fn()} onRequestExport={vi.fn()} />);
+  // Suspense fallback first; wait for real legacy content before assertions.
+  await screen.findByTestId('workflow-status');
+  expect(screen.queryByTestId('legacy-surface-loading')).toBeNull();
+  return view;
 }
 
 describe('ContractSurface', () => {
-  it('shows upload and start controls when idle', () => {
-    renderSurface({ status: 'idle' }, { documents: [] });
+  it('shows upload and start controls when idle', async () => {
+    await renderSurface({ status: 'idle' }, { documents: [] });
     expect(screen.getByTestId('upload').textContent).toBe('选择合同文件');
     expect(screen.queryByText('更换文件')).toBeNull();
     expect(screen.getByTestId('review')).toBeTruthy();
@@ -60,7 +64,8 @@ describe('ContractSurface', () => {
         }}
       />,
     );
-    fireEvent.click(screen.getByTestId('upload'));
+    const upload = await screen.findByTestId('upload');
+    fireEvent.click(upload);
     expect(chooseDocument).toHaveBeenCalledWith({ extensions: ['pdf', 'docx', 'txt', 'jpg', 'jpeg', 'png'] });
     expect(await screen.findByTestId('remove-document')).toBeTruthy();
     expect(screen.queryByTestId('upload')).toBeNull();
@@ -70,24 +75,24 @@ describe('ContractSurface', () => {
     await waitFor(() => expect(readDocumentBytes).toHaveBeenCalledWith('C:/tmp/chosen.txt'));
   });
 
-  it('renders risk findings with levels and advice from workflow result', () => {
-    renderSurface({ status: 'done' });
+  it('renders risk findings with levels and advice from workflow result', async () => {
+    await renderSurface({ status: 'done' });
     expect(screen.getAllByText('第7条 付款条件').length).toBeGreaterThan(0);
     expect(screen.getAllByText('高风险').length).toBeGreaterThan(0);
     expect(screen.getAllByText((_, el) => el?.textContent?.includes('约定逾期付款违约金上限') ?? false).length).toBeGreaterThan(0);
     expect(screen.getAllByText('第12条 违约责任').length).toBeGreaterThan(0);
   });
 
-  it('shows the original document panel alongside the risk panel', () => {
-    renderSurface({ status: 'done' });
+  it('shows the original document panel alongside the risk panel', async () => {
+    await renderSurface({ status: 'done' });
     expect(screen.getAllByText('合同原文').length).toBeGreaterThan(0);
     expect(screen.getAllByText('contract.pdf').length).toBeGreaterThan(0);
     expect(screen.getAllByText('合同审核报告').length).toBeGreaterThan(0);
   });
 
-  it('uses the source filename as the report subtitle, not the model name', () => {
-    renderSurface({ status: 'done' });
-    const preview = screen.getByTestId('report-preview');
+  it('uses the source filename as the report subtitle, not the model name', async () => {
+    await renderSurface({ status: 'done' });
+    const preview = await screen.findByTestId('report-preview');
     expect(preview.textContent).toContain('contract.pdf');
     expect(preview.textContent).not.toMatch(/deepseek/i);
     expect(preview.querySelector('.contract-report-status')).toBeNull();
@@ -177,20 +182,20 @@ describe('ContractSurface', () => {
     expect(onRequestExport.mock.calls[0][0].html).toBeUndefined();
   });
 
-  it('renders the review stage in the single-page stage rail', () => {
-    renderSurface({ status: 'done' });
-    expect(screen.getByText('审核')).toBeTruthy();
+  it('renders the review stage in the single-page stage rail', async () => {
+    await renderSurface({ status: 'done' });
+    expect(screen.getAllByText('审核').length).toBeGreaterThan(0);
     expect(screen.getByText('报告')).toBeTruthy();
     expect(screen.getAllByText('复核').length).toBeGreaterThan(0);
   });
 
-  it('renders a structured risk view without raw JSON', () => {
-    const { container } = renderSurface({ status: 'done' });
+  it('renders a structured risk view without raw JSON', async () => {
+    const { container } = await renderSurface({ status: 'done' });
     expect(container.querySelector('pre')).toBeNull();
     expect(screen.getAllByText('第7条 付款条件').length).toBeGreaterThan(0);
   });
 
-  it('records risk confirmation when a workflow session is active', () => {
+  it('records risk confirmation when a workflow session is active', async () => {
     const onWorkflowState = vi.fn();
     render(
       <ContractSurface
@@ -202,11 +207,12 @@ describe('ContractSurface', () => {
         onRequestExport={vi.fn()}
       />,
     );
+    await screen.findAllByText('第7条 付款条件');
     fireEvent.click(screen.getAllByText('确认')[0]);
     expect(onWorkflowState).toHaveBeenCalledWith('risk_confirmed', { stepId: 'review', payload: { riskId: 'f0' } });
   });
 
-  it('filters risk cards and applies a batch confirmation', () => {
+  it('filters risk cards and applies a batch confirmation', async () => {
     const onWorkflowState = vi.fn();
     render(
       <ContractSurface
@@ -218,6 +224,7 @@ describe('ContractSurface', () => {
         onRequestExport={vi.fn()}
       />,
     );
+    await screen.findAllByText('第7条 付款条件');
     expect(screen.getByText('全部')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '高风险' })[0]);
     expect(screen.getAllByText('第7条 付款条件').length).toBeGreaterThan(0);

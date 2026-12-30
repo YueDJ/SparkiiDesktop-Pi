@@ -8,6 +8,7 @@ import { contractSessionTitle } from './title.js';
 import { bytesToBase64, documentFromHtml } from './report-docx.js';
 import { ExportFeedbackLine, useExportFeedback } from '../../../src/surface/export-feedback.js';
 import { DocumentPreview, formatFileSize, kindLabel, type PreviewKind } from './DocumentPreview.js';
+import type { ContractSurfaceProps } from './contract-surface-props.js';
 import './styles.css';
 
 const PREVIEW_EXTENSIONS = ['pdf', 'docx', 'txt', 'jpg', 'jpeg', 'png'];
@@ -874,15 +875,6 @@ export function LegacyContractAgentSurface(props: AgentSurfaceProps) {
       </div>
     </div>
   );
-}
-
-export interface ContractSurfaceProps {
-  state: Record<string, unknown>;
-  workflow: { status: string; step?: string };
-  sessionId?: string | null;
-  onAction(action: string): void;
-  onWorkflowState?(action: string, payload: Record<string, unknown>): void;
-  onRequestExport(): void;
 }
 
 export function LegacyContractSurface(props: ContractSurfaceProps) {

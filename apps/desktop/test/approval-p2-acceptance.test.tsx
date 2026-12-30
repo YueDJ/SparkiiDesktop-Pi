@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -178,7 +179,7 @@ describe('P2 acceptance', () => {
     expect(source).toMatch(/pi\.on\(\s*["']tool_execution_end["']/);
     expect(source).not.toMatch(/pi\.on\(\s*["']tool_call["']/);
     expect(source).not.toMatch(/pi\.on\(\s*["']tool_result["']/);
-    const ipcSource = readFileSync(join(TEST_DIR, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const ipcSource = readIpcSource();
     expect(ipcSource).toContain('onContentPolicyError');
     expect(ipcSource).toContain("source: 'session-content-policy'");
   });

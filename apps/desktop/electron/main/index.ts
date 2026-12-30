@@ -7,6 +7,7 @@ import { assemble, schedulePrivacyRecovery, type Runtime } from './runtime.js';i
 import { startRadarNetworkRecovery } from './radar-network-recovery.js';
 import { createAppWindowOptions, createSplashWindowOptions, lockSplashNavigation } from './boot-window.js';
 import { KnowledgeScrubber } from './knowledge-scrub.js';
+import { MaintenanceScheduler, yieldToMain } from './maintenance/scheduler.js';
 import { recordError } from './error-store.js';
 import { installDocumentParseQuitHook } from './document-parse-quit.js';
 import { getDocumentParseSupervisor } from './document-parse-supervisor.js';
@@ -42,6 +43,7 @@ const isUpdating: { value: boolean } = { value: false };
 let updateService: UpdateService | null = null;
 let updateScheduling: SchedulingHandle | null = null;
 let appQuitting = false;
+const maintenanceScheduler = new MaintenanceScheduler();
 
 /** 与渲染进程 shell/theme.ts 共用的唯一存储键；主进程不再维护第二份主题状态。 */
 const THEME_STORAGE_KEY = 'sparkii-theme';
@@ -115,45 +117,43 @@ function scheduleAuditMaintenance(runtime: Runtime, logger: Logger): void {
     void logger.log({ level: 'info', msg: 'audit maintenance skipped (SPARKII_AUDIT_RETENTION=off)' });
     return;
   }
-  const timer = setTimeout(() => {
-    void (async () => {
-      try {
-        const coalesced = await runtime.audit.compactReadHistory();
-        if (coalesced) {
-          void logger.log({ level: 'info', msg: 'audit history coalesced', ctx: { ...coalesced } });
-        }
-        const archived = await runtime.audit.archive();
-        if (archived.archived > 0) {
-          void logger.log({
-            level: 'info',
-            msg: 'audit archived',
-            ctx: { archived: archived.archived, remaining: archived.remaining, files: archived.files },
-          });
-        }
-      } catch (error) {
-        // 维护失败只影响“库不变小”，绝不影响审计可读；失败必须可见。
-        void logger.log({ level: 'error', msg: 'audit maintenance failed', ctx: { error: error instanceof Error ? error.message : String(error) } });
+  // P1-4: post-first-paint cooperative task (serial with other maintenance); abort-friendly.
+  void maintenanceScheduler.schedule('audit-maintenance', async ({ signal }) => {
+    try {
+      const coalesced = await runtime.audit.compactReadHistory();
+      if (coalesced) {
+        void logger.log({ level: 'info', msg: 'audit history coalesced', ctx: { ...coalesced } });
       }
-    })();
-  }, 8_000);
-  timer.unref?.();
+      if (signal.aborted) return;
+      await yieldToMain();
+      const archived = await runtime.audit.archive();
+      if (archived.archived > 0) {
+        void logger.log({
+          level: 'info',
+          msg: 'audit archived',
+          ctx: { archived: archived.archived, remaining: archived.remaining, files: archived.files },
+        });
+      }
+    } catch (error) {
+      // 维护失败只影响“库不变小”，绝不影响审计可读；失败必须可见。
+      void logger.log({ level: 'error', msg: 'audit maintenance failed', ctx: { error: error instanceof Error ? error.message : String(error) } });
+    }
+  }, { logger, delayMs: 1_500 }).catch(() => undefined);
 }
 
 function scheduleWorkspaceBackupPrune(runtime: Runtime, logger: Logger): void {
-  const timer = setTimeout(() => {
-    void pruneExpiredWorkspaceBackups(runtime.dataDir).then((removed) => {
-      if (removed > 0) {
-        void logger.log({ level: 'info', msg: 'workspace backups pruned', ctx: { removed } });
-      }
-    }).catch((error) => {
-      void logger.log({
-        level: 'warn',
-        msg: 'workspace backup prune failed',
-        ctx: { error: error instanceof Error ? error.message : String(error) },
-      });
+  void maintenanceScheduler.schedule('workspace-backup-prune', async () => {
+    const removed = await pruneExpiredWorkspaceBackups(runtime.dataDir);
+    if (removed > 0) {
+      void logger.log({ level: 'info', msg: 'workspace backups pruned', ctx: { removed } });
+    }
+  }, { logger, delayMs: 1_500 }).catch((error) => {
+    void logger.log({
+      level: 'warn',
+      msg: 'workspace backup prune failed',
+      ctx: { error: error instanceof Error ? error.message : String(error) },
     });
-  }, 8_000);
-  timer.unref?.();
+  });
 }
 
 function loggerAdapter(logger: Logger): LoggerLike {
@@ -438,8 +438,6 @@ app.whenReady().then(async () => {
       logger,
       version: app.getVersion(),
     });
-    scheduleAuditMaintenance(rt, logger);
-    scheduleWorkspaceBackupPrune(rt, logger);
     // 会话 JSONL 的知识正文：启动清扫（崩溃残留也走同一条路径），失败必须可见；延后到应用页切换后启动。
     const knowledgeScrub = new KnowledgeScrubber({
       dirs: [join(dataDir, 'pi-agent', 'sessions')],
@@ -526,6 +524,7 @@ app.whenReady().then(async () => {
     installDocumentParseQuitHook(app, undefined, () => isUpdating.value);
     app.on('before-quit', () => {
       appQuitting = true;
+      maintenanceScheduler.cancelAll();
       // 任何退出路径都先停掉调度与下载：绝不在关机途中再发一次网络检查。
       updateScheduling?.stop();
       updateScheduling = null;
@@ -574,9 +573,12 @@ app.whenReady().then(async () => {
     if (splashWin && !splashWin.isDestroyed()) splashWin.destroy();
     splashWin = null;
     markFirstPaint();
+    scheduleAuditMaintenance(rt, logger);
+    scheduleWorkspaceBackupPrune(rt, logger);
     schedulePrivacyRecovery({ logger, audit: rt.audit, errors: rt.errors }, { delayMs: 0 });
+    const taskLogger = logger ?? undefined;
     const scrubTimer = setTimeout(() => {
-      void knowledgeScrub.sweep().catch((e) => {
+      void maintenanceScheduler.schedule('knowledge-scrub', async () => knowledgeScrub.sweep(), taskLogger ? { logger: taskLogger } : {}).catch((e) => {
         void logger!.log({ level: 'error', msg: 'knowledge scrub sweep failed', ctx: { error: e instanceof Error ? e.message : String(e) } });
       });
     }, 0);

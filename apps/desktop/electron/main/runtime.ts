@@ -3,7 +3,6 @@ import { delimiter, dirname, join } from "node:path";
 import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { fileURLToPath } from "node:url";
 import { loadProfile } from "@sparkii/config";
 import { ModelRouter, normalizeRouting } from "@sparkii/model-router";
 import { Rbac, type Subject } from "@sparkii/identity";
@@ -21,7 +20,6 @@ import {
   type HostShellProbeReport,
   type PlatformProfilePolicy,
   type SecurityAction,
-  type WorkspaceSandboxAdapter,
 } from "@sparkii/approval";
 import { PiRuntimePool, type PiRuntimeClient } from "@sparkii/agent-host";
 import { knowledgeConnector } from "@sparkii/connectors";
@@ -70,7 +68,6 @@ import {
 } from "./security/workspace-executor.js";
 import { normalizeProfilePolicy } from "./security/profile-policy.js";
 import { TaskLifecycle } from "./security/task-lifecycle.js";
-import { createWindowsSandboxAdapter } from "./security/windows-sandbox.js";
 import { createHostShellAdapter, resolveHelperPath } from "./security/host-shell.js";
 import { createTrustedDirStore, type TrustedDirStore } from './security/trusted-dirs.js';
 import {
@@ -80,9 +77,9 @@ import {
 } from './security/approval-memory.js';
 import { loadSettings, loadApiKey, saveApiKey } from "./settings.js";
 import type { Logger } from "./logger.js";
+import { mainDir } from "./path-bases.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /** Deterministic radar first-tick offset (60s..180s) derived from dataDir|version; never touches the network. */
 export function radarInitialPeriodicDelayMs(dataDir: string, version: string): number {
@@ -181,8 +178,6 @@ export interface RuntimeSecurity {
   hostShellReport: HostShellProbeReport;
   trustedDirs: TrustedDirStore;
   approvalMemory: SessionApprovalMemory;
-  /** AppContainer prototype kept for research only; the main path never runs it. */
-  researchSandbox: WorkspaceSandboxAdapter;
   capabilityGateway: CapabilityGateway;
   platformReadyFor(action: SecurityAction): boolean;
 }
@@ -259,10 +254,10 @@ export function createKnowledgeSecretStore(
   };
 }
 
-function resolvePiRuntimeEntry(): string {
+export function resolvePiRuntimeEntry(): string {
   const explicit = process.env.SPARKII_PI_RUNTIME_ENTRY;
   if (explicit && existsSync(explicit)) return explicit;
-  return join(__dirname, "../pi-runtime/utility-entry.js");
+  return join(mainDir, "../pi-runtime/entry.js");
 }
 
 export async function assemble(opts: {
@@ -798,12 +793,6 @@ export async function assemble(opts: {
       },
       trustedDirs,
       approvalMemory,
-      // Research prototype only. Probing or running AppContainer is never a
-      // prerequisite for process.exec any more.
-      researchSandbox: createWindowsSandboxAdapter({
-        runtimeRoot: runtimePaths.portableGitDir,
-        resourcesPath: process.resourcesPath,
-      }),
       platformReadyFor: (action) =>
         action.capability === 'fs.read'
         || action.capability === 'fs.write'

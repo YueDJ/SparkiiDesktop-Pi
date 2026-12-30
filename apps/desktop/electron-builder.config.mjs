@@ -26,8 +26,18 @@ export default {
   // 绕过本机环境对「批量删除既有 out/win-unpacked」的保护，避免为验证而删除任何既有产物。
   // 未设置该环境变量时默认仍为 'out'，不写入任何额外文件、不删除任何目录。
   directories: { output: process.env.SPARKII_OUT_DIR ?? 'out' },
-  files: ['dist/**', 'dist-electron/**', 'dist-electron/pi-runtime/**', 'package.json'],
+  files: ['dist/**', 'dist-electron/**', '!dist-electron/meta.json', 'dist-electron/pi-runtime/**', 'package.json'],
   asar: true,
+  // P1-1: prune packaged artifacts (source maps, non-target prebuilds, better-sqlite3 deps,
+  // build-only meta.json) from both app.asar and app.asar.unpacked, then assert §8.4 gates.
+  afterPack: async (context) => {
+    const { prunePackagedArtifacts, assertPackagedArtifacts } = await import('./scripts/prune-packaged-artifacts.mjs');
+    const archNames = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal' };
+    const arch = typeof context.arch === 'number' ? (archNames[context.arch] ?? process.arch) : (context.arch ?? process.arch);
+    const platform = context.electronPlatformName ?? process.platform;
+    await prunePackagedArtifacts({ appOutDir: context.appOutDir, platform, arch });
+    await assertPackagedArtifacts({ appOutDir: context.appOutDir, platform, arch });
+  },
   extraResources: [
     { from: 'native/windows-sandbox/bin', to: 'windows-sandbox' },
     { from: '../../apps/desktop/agents', to: 'agents' },

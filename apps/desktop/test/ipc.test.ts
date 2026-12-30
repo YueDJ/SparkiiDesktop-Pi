@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { dialog } from 'electron';
 import { existsSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -11310,7 +11311,7 @@ describe('historical session content scrub before open', () => {
 });
 
 it('requestApproval uses presentation summary and ordered preview lines, meta carries proposalTaskId/committed admission, missing proposalId never calls gate.get', async () => {
-  const ipcSource = await readFile(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+  const ipcSource = readIpcSource();
   expect(ipcSource).toContain('proposalTaskId: action.taskId');
   expect(ipcSource).toContain("if (typeof pid !== 'string' || pid.length === 0)");
   expect(ipcSource).toContain("allowedScopes: ['once', 'session', 'trust-dir']");

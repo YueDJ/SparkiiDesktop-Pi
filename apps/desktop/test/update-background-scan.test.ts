@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readIpcSource } from './ipc-source-helper.js';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -323,7 +324,7 @@ describe('P0-4 background scan / abort / B5', () => {
     expect(index).toContain('void scanService.startupScan().catch');
     expect(index).toContain('whenReady().then');
     expect(index).toContain('update startup scan failed');
-    const ipc = readFileSync(join(repoRoot, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const ipc = readIpcSource();
     expect(ipc).toContain('await s.whenReady()');
     expect(ipc).toContain("ipcMain.handle('sparkii:getAppVersion', withUpdateService(");
     expect(ipc).toContain('whenReady(): Promise<void>');

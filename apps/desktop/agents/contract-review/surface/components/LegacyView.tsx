@@ -1,5 +1,5 @@
 import type { AgentSurfaceProps } from '../../../../src/surface/contract.js';
-import { LegacyContractAgentSurface } from '../LegacySurface.js';
+import { ContractAgentLegacySurface } from './LazyLegacy.js';
 import { ContractTag } from './ContractTag.js';
 
 export interface LegacyViewProps extends AgentSurfaceProps {
@@ -30,7 +30,7 @@ export function LegacyView(props: LegacyViewProps) {
         </div>
       </div>
       <div className="cr-legacy-body">
-        <LegacyContractAgentSurface {...surfaceProps} />
+        <ContractAgentLegacySurface {...surfaceProps} />
       </div>
     </div>
   );

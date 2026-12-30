@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,7 +40,7 @@ describe('P0b-A9 declared tools', () => {
   });
 
   it('production router passes declaredToolsOf including memory only when enabled', () => {
-    const src = readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const src = readIpcSource();
     expect(src).toContain('declaredToolsOf:');
     expect(src).toMatch(/memory_remember['"],\s*['"]memory_search['"],\s*['"]memory_forget/);
     expect(src).toMatch(/declaredToolsOf:|declaredToolsOf\(/);

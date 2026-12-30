@@ -52,7 +52,7 @@ import {
   relativePath,
   resolveSinglePath,
 } from '@sparkii/approval';
-import { fileURLToPath } from 'node:url';
+import { repoRoot } from '../path-bases.js';
 import { logUpdateEvent } from './audit.js';
 import { compareVersions } from './decision.js';
 import { pendingRoot, pendingVersionDir, updatesDir } from './dirs.js';
@@ -612,18 +612,18 @@ export function watchdogBinaryCandidatePaths(resourcePath: string): string[] {
     out.push(join(resourcePath, 'scripts', WATCHDOG_EXE_FILENAME));
     out.push(join(resourcePath, WATCHDOG_EXE_FILENAME));
   }
-  const moduleBase = typeof import.meta?.url === 'string' ? import.meta.url : null;
-  if (moduleBase) {
-    for (const rel of [
-      `../../build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
-      `../../../build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
-      `../../../../build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
-    ]) {
-      try {
-        out.push(fileURLToPath(new URL(rel, moduleBase)));
-      } catch {
-        /* 非法 URL：跳过该候选 */
-      }
+  // Stable repo-base candidates (V2-B6): derived from path-bases (entry chunk) instead of
+  // import.meta.url so chunk splitting can never shift the relative depth. Kept as three
+  // explicit depths for backward compatibility with pre-bundle/source layouts.
+  for (const rel of [
+    `build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
+    `../build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
+    `../../build/${WATCHDOG_DEPLOY_SUBDIR}/${WATCHDOG_EXE_FILENAME}`,
+  ]) {
+    try {
+      out.push(join(repoRoot, rel));
+    } catch {
+      /* skip invalid candidate */
     }
   }
   return out;

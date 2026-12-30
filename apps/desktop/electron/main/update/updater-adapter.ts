@@ -16,6 +16,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stabilizedMainEntryPath } from '../path-bases.js';
 import { feedDir, latestYmlPath } from './dirs.js';
 import { PART_SUFFIX, ProgressAccumulator, verifyArtifactBytes } from './downloader.js';
 import { logUpdateEvent } from './audit.js';
@@ -372,7 +373,7 @@ export function isUpdaterUnavailable(err: unknown): boolean {
 /** 生产默认：懒加载真实 NsisUpdater（不传 options，那是 publish config）。 */
 function createDefaultUpdater(): NsisUpdaterLike {
   try {
-    const require = createRequire(import.meta.url);
+    const require = createRequire(stabilizedMainEntryPath('index.js'));
     const mod = require('electron-updater') as { NsisUpdater: new () => NsisUpdaterLike };
     return new mod.NsisUpdater();
   } catch (err) {

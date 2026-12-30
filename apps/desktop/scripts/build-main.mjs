@@ -1,18 +1,31 @@
 /*
  * Build the Electron main / preload / pi-runtime bundles.
  *
- * Replaces the four chained `esbuild` CLI calls in the old `build:main` script.
- * The reason is portability of the §5.4 build-time injection:
- * `__SPARKII_UPDATE_URL__` must default to an EMPTY STRING when
- * SPARKII_UPDATE_URL is unset (=> automatic checks disabled), on both POSIX sh
- * and Windows cmd.exe. Shell-based `--define:K="$VAR"` cannot do that on
- * cmd.exe (an unset %VAR% is left as the literal "%VAR%"). Using esbuild's JS
- * API with JSON.stringify() gives an exact, shell-independent string constant.
+ * P1-1 (B10 + V2-B6):
+ *  - main uses outdir + splitting + metafile so local dynamic imports become real
+ *    chunks under dist-electron/main/chunks/*; entry stays dist-electron/main/index.js
+ *    (package.json main contract unchanged).
+ *  - path-sensitive modules (see electron/main/path-bases.ts) must stay in the entry
+ *    chunk; tests assert they never appear under chunks/.
+ *  - preload stays a single CJS file.
+ *  - pi-runtime is a single unified entry (fork + utility transport selected at runtime)
+ *    so the two former ~15 MB near-duplicate bundles collapse into one.
  *
- * Run from apps/desktop:  node scripts/build-main.mjs
+ * Replaces the four chained esbuild CLI calls in the old build:main script.
+ * The reason is portability of the §5.4 build-time injection:
+ * __SPARKII_UPDATE_URL__ must default to an EMPTY STRING when SPARKII_UPDATE_URL is
+ * unset (=> automatic checks disabled), on both POSIX sh and Windows cmd.exe.
+ * Shell-based `--define:K="$VAR"` cannot do that on cmd.exe. Using esbuild's JS API
+ * with JSON.stringify() gives an exact, shell-independent string constant.
+ *
+ * Run from apps/desktop: node scripts/build-main.mjs
  */
 import { build } from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const CREATE_REQUIRE_BANNER =
   "import { createRequire as nodeCreateRequire } from 'module'; const require = nodeCreateRequire(import.meta.url);";
@@ -44,39 +57,56 @@ const esm = {
   bundle: true,
   platform: 'node',
   format: 'esm',
-  // pdfjs-dist 只在导出期按需动态 import（目录页码测量）；打成 external 让它在运行期
-  // 从 node_modules 解析（它是 ESM + worker bundle，esbuild 打进来会丢 worker 入口）。
+  // pdfjs-dist is dynamically imported during export page measurement; keep external so
+  // its ESM + worker bundle resolves from node_modules in the packaged asar.
+  // Never add a new external without packaged-asar verification.
   external: ['electron', 'better-sqlite3', 'pdfjs-dist'],
   banner: { js: CREATE_REQUIRE_BANNER },
   define,
 };
 
-const entries = [
-  { entryPoints: ['electron/main/index.ts'], ...esm, outfile: 'dist-electron/main/index.js' },
-  {
-    entryPoints: ['electron/preload/index.ts'],
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    external: ['electron'],
-    define,
-    outfile: 'dist-electron/preload/index.cjs',
-  },
-  {
-    entryPoints: ['electron/pi-runtime/utility-entry.ts'],
-    ...esm,
-    outfile: 'dist-electron/pi-runtime/utility-entry.js',
-  },
-  {
-    entryPoints: ['electron/pi-runtime/fork-entry.ts'],
-    ...esm,
-    outfile: 'dist-electron/pi-runtime/fork-entry.js',
-  },
-];
+const mainResult = await build({
+  ...esm,
+  entryPoints: ['electron/main/index.ts'],
+  outdir: 'dist-electron/main',
+  entryNames: 'index',
+  chunkNames: 'chunks/[name]-[hash]',
+  splitting: true,
+  metafile: true,
+  logLevel: 'silent',
+});
 
-for (const entry of entries) {
-  await build(entry);
-  console.log(`bundled ${entry.outfile}`);
+const metaPath = join(desktopRoot, 'dist-electron', 'meta.json');
+mkdirSync(dirname(metaPath), { recursive: true });
+writeFileSync(metaPath, JSON.stringify(mainResult.metafile, null, 2), 'utf8');
+
+const mainOutputs = Object.entries(mainResult.metafile.outputs)
+  .filter(([file]) => file.startsWith('dist-electron/main/'))
+  .map(([file, out]) => ({ file, bytes: out.bytes }))
+  .sort((a, b) => a.file.localeCompare(b.file));
+for (const out of mainOutputs) {
+  console.log(`bundled ${out.file} (${out.bytes} bytes)`);
 }
+const chunkCount = mainOutputs.filter((out) => out.file.includes('/chunks/')).length;
+console.log(`main chunks: ${chunkCount}; metafile: dist-electron/meta.json`);
+
+await build({
+  entryPoints: ['electron/preload/index.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  external: ['electron'],
+  define,
+  outfile: 'dist-electron/preload/index.cjs',
+});
+console.log('bundled dist-electron/preload/index.cjs');
+
+await build({
+  ...esm,
+  entryPoints: ['electron/pi-runtime/entry.ts'],
+  outfile: 'dist-electron/pi-runtime/entry.js',
+});
+console.log('bundled dist-electron/pi-runtime/entry.js');
+
 console.log(`__SPARKII_UPDATE_URL__ = ${JSON.stringify(updateUrl)}`);
 console.log(`__SPARKII_RELEASE_PUBLIC_KEYS__ = ${releaseKeys ? `inlined from ${releaseKeysFile}` : '(unset => verification fails closed)'}`);

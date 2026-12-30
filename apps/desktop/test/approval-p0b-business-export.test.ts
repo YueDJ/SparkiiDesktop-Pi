@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,7 +61,7 @@ describe('P0b-A7/A8 business export', () => {
   });
 
   it('requestExportReport success keeps active task and failure/throw revokes once; completeExecution undefined keeps written file and approved state', async () => {
-    const ipcSrc = readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const ipcSrc = readIpcSource();
     expect(ipcSrc).toMatch(/delete\s+\(?safeSummary(?:\s+as\s+Record<string,\s*unknown>)?\)?\.path/);
     expect(ipcSrc).toContain('const presentation = { summary: summaryLine, details };');
     expect(ipcSrc).toContain("auditMode: 'business-proposal'");

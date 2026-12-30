@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,10 +50,10 @@ describe('P0b-A5 workflow tool steps', () => {
   });
 
   it('workflow routeAction enforces workflow subset, owner/admission replacement and Router ownerAssert with real Router/AuditStore/lifecycle', async () => {
-    const ipcSrc = normalizeEol(readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8'));
+    const ipcSrc = normalizeEol(readIpcSource());
     expect(ipcSrc).toContain('createWorkflowRouteAction({');
     expect(ipcSrc).toContain("getActiveSessionId: () => activeWorkflowSessionId");
-    expect(ipcSrc).toContain('      routeAction,\n    }, app.getPath(\'documents\'));');
+    expect(ipcSrc).toMatch(/routeAction,\s*\},\s*app\.getPath\('documents'\)\);/);
     const workflowSrc = normalizeEol(readFileSync(join(__dirname, '..', 'electron', 'main', 'workflow.ts'), 'utf8'));
     expect(workflowSrc).toContain('}, hooks, new Set(workflowRuntimeTools(pr.profile.agent.tools, rawDef))),');
 

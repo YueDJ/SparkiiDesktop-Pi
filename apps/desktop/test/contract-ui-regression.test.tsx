@@ -763,8 +763,8 @@ describe('W6 否定断言与硬口径', () => {
     const legacyView = await screen.findByTestId('legacy-view');
     expect(legacyView.textContent).toContain('旧版审核记录（无原文定位与改法）');
     expect(legacyView.textContent).toContain('旧版本地会话');
-    // 旧视图仍渲染旧风险卡片
-    expect(screen.getAllByText('付款周期过长').length).toBeGreaterThan(0);
+    // 旧视图（懒加载 chunk）仍渲染旧风险卡片：等待真实内容出现
+    expect((await screen.findAllByText('付款周期过长')).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByTestId('legacy-rereview'));
     await screen.findByTestId('dropzone');
     expect(screen.queryByTestId('legacy-view')).toBeNull();

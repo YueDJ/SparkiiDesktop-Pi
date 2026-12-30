@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { DocumentBlock, DocumentStructure } from '../../../packages/connectors/src/document/types.js';
 import type { TemplateAccess, TemplateClause, TemplateModel } from '../shared/contract-review/domain.js';
 
-export const FIXTURES_ROOT = join(process.cwd(), 'apps/desktop/test/fixtures/contract-review');
+export const FIXTURES_ROOT = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'contract-review');
 
 export function structureFromText(text: string, parserVersion = 'test-struct-v1'): DocumentStructure {
   const blocks: DocumentBlock[] = [];

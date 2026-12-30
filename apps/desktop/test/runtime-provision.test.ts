@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -288,7 +289,7 @@ describe('runtime verification cache', () => {
 
 describe('diagnostics runtime snapshot wiring', () => {
   it('sparkii:diagnostics reads the cached snapshot instead of spawning verifyRuntime', () => {
-    const ipc = readFileSync(join(process.cwd(), 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const ipc = readIpcSource();
     expect(ipc).toContain('runtime: getCachedRuntimeVerification(process.env)');
     expect(ipc).not.toContain('runtime: await verifyRuntime(process.env)');
   });
