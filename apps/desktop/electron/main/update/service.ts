@@ -209,7 +209,7 @@ export interface UpdateService {
   startupScan(): Promise<void>;
   /** 首次后台扫描 settle/abort/异常/未启动后确定 resolve；之后调用立即 resolve。 */
   whenReady(): Promise<void>;
-/** 平台登录/登出/换号时由主进程通知：更新源与票立即跟随（换号用新票/新 origin，登出停止自动更新）。 */
+  /** 平台登录/登出/换号时由主进程通知：更新源与票立即跟随（换号用新票/新 origin，登出停止自动更新）。 */
   onPlatformSessionChanged(): Promise<boolean>;
   /** 关机协议（B 关）：A 关恒返回 true（不阻止退出）。 */
   onBeforeQuit(): boolean;
@@ -557,7 +557,6 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
         return true;
       }
       if (isAborted?.()) return false;
-      tamperLatched = true;
       await logUpdateEvent(auditLike, 'update.verify-failed', {
         reason: 'STATE_TAMPERED', subreason: 'STATE_FILE_DELETED', detail: 'state file absent but DPAPI sequence mirror exists',
       }, loggerLike);
@@ -935,7 +934,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
 
     async checkForUpdate(force, trigger) {
       await readyPromise;
-const generation = sessionGeneration;
+      const generation = sessionGeneration;
       // R7 · N-3：闩锁一旦立起，本次运行的**检查**本身也不得出网、也不得再报「发现新版本」。
       // 缺这一条时，删档被检出并按镜像重建之后，同一次运行里的调度器补检 / 用户手动检查会恢复出网，
       // 与 §6.3.4「本次运行一律拒绝自动更新」自相矛盾（download / install 在 I-46 已经拒）。
@@ -1153,7 +1152,7 @@ const generation = sessionGeneration;
 
     async downloadUpdate({ version }) {
       await readyPromise;
-const generation = sessionGeneration;
+      const generation = sessionGeneration;
       // 拒绝要一致（I-46）：本次运行已因锚点不可用而停用自动更新时，手动点「下载」不得绕过这道门。
       if (tamperLatched) return bad('STATE_TAMPERED', '本地防回退锚点不可用，本次运行已停用自动更新');
       // I-81：第三态下**不得出网**。原先只有 checkForUpdate 早退，点「下载」仍会跑完 4 条元数据请求，
@@ -1495,7 +1494,10 @@ const generation = sessionGeneration;
     startupScan(): Promise<void> {
       if (startupScanPromise) return startupScanPromise;
       const run = (async () => {
-        const isAborted = (): boolean => scanAbort.signal.aborted;
+        const scanGeneration = sessionGeneration;
+        // B1: a platform session change invalidates this scan's snapshot too (logout/account switch);
+        // old-session auth/baseUrl/local/phase must never overwrite the new session state.
+        const isAborted = (): boolean => scanAbort.signal.aborted || scanGeneration !== sessionGeneration;
         // 未打包开发态没有更新能力：直接按 NOT_READY 口径退出，不读/不判本地 update-state，
         // 也不写 update.verify-failed 审计（否则 dev 启动会被误报成 STATE_TAMPERED 并镜像进 errors）。
         if (deps.isPackaged === false) {
@@ -1548,7 +1550,6 @@ const generation = sessionGeneration;
         if (isAborted()) return;
         const liveAuth = await resolveLiveAuthState(st, s);
         if (isAborted()) return;
-        state.authState = liveAuth.authState;
         // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
         // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger / signal 传进去。
         // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒

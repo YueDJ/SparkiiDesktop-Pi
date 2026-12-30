@@ -492,4 +492,205 @@ describe('P0-4 B2 verifyStartupWith abort + state commit atomicity', () => {
     expect(existsSync(stateFilePath(dir))).toBe(false);
     expect(audit.append).not.toHaveBeenCalled();
   });
+
+  it('B1: startupScan in-flight logout during verify discards stale auth/baseUrl/local/phase and emits nothing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b1-logout-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir);
+    const session = { baseUrl: 'https://old.example', ticket: 'spk_old_ticket', loggedIn: true };
+    let enteredResolve!: () => void;
+    let releaseAudit!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    let firstAudit = true;
+    const audit = {
+      append: vi.fn(async () => {
+        if (firstAudit) {
+          firstAudit = false;
+          enteredResolve();
+          await gate;
+        }
+        return {};
+      }),
+    };
+    const sendEvent = vi.fn();
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      sendEvent,
+      loadSettings: async () => ({ platform: { baseUrl: session.baseUrl }, update: {} }) as never,
+      isPlatformLoggedIn: () => session.loggedIn,
+      getPlatformUpdateAuth: () => (session.loggedIn && session.ticket
+        ? { origin: session.baseUrl, ticket: session.ticket } : null),
+    }));
+    const scan = svc.startupScan();
+    await entered;
+    session.loggedIn = false;
+    session.ticket = '';
+    expect(await svc.onPlatformSessionChanged()).toBe(true);
+    const emitsAfterSwitch = sendEvent.mock.calls.length;
+    expect(emitsAfterSwitch).toBe(1);
+    const stateAtSwitch = sendEvent.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+    expect(stateAtSwitch).toMatchObject({ authState: 'logged_out', baseUrl: null });
+    releaseAudit();
+    await scan;
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    // Stale scan must not emit/overwrite the new logged_out session state.
+    expect(sendEvent.mock.calls.length).toBe(emitsAfterSwitch);
+    const state = await svc.getState();
+    expect(state.authState).toBe('logged_out');
+    expect(state.baseUrl).toBeNull();
+    expect(state.remote).toBeNull();
+    expect(state.local).toBeNull();
+    expect(state.phase).toBe('idle');
+    expect(state.stateTampered).toBe(false);
+  });
+
+  it('B1: startupScan in-flight account switch during verify never overwrites new origin/auth state or emits', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b1-switch-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir);
+    const session = {
+      baseUrl: 'https://old.example', ticket: 'spk_old_ticket', loggedIn: true,
+      oldOrigin: 'https://old.example', newOrigin: 'https://new.example',
+    };
+    let enteredResolve!: () => void;
+    let releaseAudit!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    let firstAudit = true;
+    const audit = {
+      append: vi.fn(async () => {
+        if (firstAudit) {
+          firstAudit = false;
+          enteredResolve();
+          await gate;
+        }
+        return {};
+      }),
+    };
+    const sendEvent = vi.fn();
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      sendEvent,
+      loadSettings: async () => ({ platform: { baseUrl: session.baseUrl }, update: {} }) as never,
+      isPlatformLoggedIn: () => session.loggedIn,
+      getPlatformUpdateAuth: () => (session.loggedIn && session.ticket
+        ? { origin: session.baseUrl, ticket: session.ticket } : null),
+    }));
+    const scan = svc.startupScan();
+    await entered;
+    session.baseUrl = session.newOrigin;
+    session.ticket = 'spk_new_ticket';
+    expect(await svc.onPlatformSessionChanged()).toBe(true);
+    const emitsAfterSwitch = sendEvent.mock.calls.length;
+    expect(emitsAfterSwitch).toBe(1);
+    releaseAudit();
+    await scan;
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    expect(sendEvent.mock.calls.length).toBe(emitsAfterSwitch);
+    const state = await svc.getState();
+    expect(state.authState).toBe('ok');
+    expect(state.baseUrl).toBe('https://new.example/sparkii-updates/');
+    expect(state.remote).toBeNull();
+    expect(state.local).toBeNull();
+    expect(state.phase).toBe('idle');
+  });
+
+  it('B2: startupScan ABORTED during verify with non-ok live auth must not mutate authState', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b2-authstate-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir);
+    let enteredResolve!: () => void;
+    let releaseAudit!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    let firstAudit = true;
+    const audit = {
+      append: vi.fn(async () => {
+        if (firstAudit) {
+          firstAudit = false;
+          enteredResolve();
+          await gate;
+        }
+        return {};
+      }),
+    };
+    const sendEvent = vi.fn();
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      sendEvent,
+      loadSettings: async () => ({ platform: { baseUrl: 'https://old.example' }, update: {} }) as never,
+      isPlatformLoggedIn: () => false,
+      getPlatformUpdateAuth: () => null,
+    }));
+    const scan = svc.startupScan();
+    await entered;
+    const shutdownPromise = svc.shutdown();
+    releaseAudit();
+    await scan;
+    await shutdownPromise;
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    expect(sendEvent).not.toHaveBeenCalled();
+    // skipUpdate emits the in-memory state without refreshing authState from settings.
+    await expect(svc.skipUpdate({ version: '0.0.1' })).resolves.toMatchObject({ ok: true });
+    const emitted = sendEvent.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+    expect(emitted.authState).toBe('ok');
+    expect(emitted.stateTampered).toBe(false);
+  });
+
+  it('B3: mirror state-deleted abort during verify does not latch tamper; completed scan still latches STATE_TAMPERED', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sparkii-b3-abort-'));
+    dirs.push(dir);
+    plantInstalledTxn(dir);
+    let calls = 0;
+    let enteredResolve!: () => void;
+    let releaseAudit!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    const audit = {
+      append: vi.fn(async () => {
+        calls += 1;
+        if (calls === 2) {
+          enteredResolve();
+          await gate;
+        }
+        return {};
+      }),
+    };
+    const svc = initUpdateService(serviceDeps(dir, audit, {
+      currentVersion: TARGET_VERSION,
+      seqMirror: {
+        read: async () => ({ sequence: 5, nonce: 'mirror-nonce' }),
+        write: async () => {},
+      },
+    }));
+    const scan = svc.startupScan();
+    await entered;
+    const shutdownPromise = svc.shutdown();
+    releaseAudit();
+    await scan;
+    await shutdownPromise;
+    await expect(svc.whenReady()).resolves.toBeUndefined();
+    expect((await svc.getState()).stateTampered).toBe(false);
+    const next = await svc.checkForUpdate(true);
+    expect(next.reason).not.toBe('STATE_TAMPERED');
+    expect(next).toMatchObject({ ok: false, reason: 'NO_BASE_URL' });
+
+    // Non-aborted completion must still latch STATE_TAMPERED for a deleted state file.
+    const dir2 = mkdtempSync(join(tmpdir(), 'sparkii-b3-complete-'));
+    dirs.push(dir2);
+    plantInstalledTxn(dir2);
+    const audit2 = { append: vi.fn(async () => ({})) };
+    const svc2 = initUpdateService(serviceDeps(dir2, audit2, {
+      currentVersion: TARGET_VERSION,
+      seqMirror: {
+        read: async () => ({ sequence: 5, nonce: 'mirror-nonce' }),
+        write: async () => {},
+      },
+    }));
+    await svc2.startupScan();
+    expect((await svc2.getState()).stateTampered).toBe(true);
+    expect(await svc2.checkForUpdate(true)).toMatchObject({ ok: false, reason: 'STATE_TAMPERED' });
+  });
+
 });
