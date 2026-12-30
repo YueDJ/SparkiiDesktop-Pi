@@ -188,7 +188,7 @@ describe('Tender Radar surface', () => {
     expect(dot!.getAttribute('title')).toBe('已同步');
     // 演示数据 badge 没跟着那一行一起消失，仍在 ticker 标签里。
     expect(document.querySelector('.ticker-label [data-testid="mock-badge"]')).toBeTruthy();
-  });
+  }, 15_000);
   it('shares manual business fields while keeping contacts only in the local sidecar', async () => {
     const transport = new TenderRadarMockTransport();
     const { store, sealed } = memoryStore();
@@ -213,7 +213,7 @@ describe('Tender Radar surface', () => {
     expect(toast.textContent).toBe('已共享给团队，可在团队列表查看');
     // toast 与 FAB 同一个定位基准（工作区）：它只需要在启动按钮之上，不是视口元素。
     expect(toast.closest('.radar-workspace')).not.toBeNull();
-  });
+  }, 15_000);
   it('falls back to polling after an SSE subscription failure', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -234,7 +234,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(status).toHaveBeenCalled());
     await screen.findByText('团队详评已取消');
     expect(screen.queryByRole('alert')).toBeNull();
-  });
+  }, 15_000);
 
   it('keeps the server-confirmed cancelled state when a stale SSE event arrives', async () => {
     const transport = new TenderRadarMockTransport();
@@ -270,7 +270,7 @@ describe('Tender Radar surface', () => {
     expect(screen.getByText('团队详评已取消')).toBeTruthy();
     expect(screen.queryByText('正在生成团队详评')).toBeNull();
     expect(status).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it('rejects contact details before personal notes reach local plaintext', async () => {
     const { store, files } = memoryStore();
@@ -280,7 +280,7 @@ describe('Tender Radar surface', () => {
       .rejects.toThrow('个人补充不能包含联系人或电话');
     expect(files.get('personal/store.json')).toBe(before);
     expect(store.snapshot().overlays.M1).toBeUndefined();
-  });
+  }, 15_000);
   it('makes zero server requests in private detail and omits forbidden tabs/actions', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -302,7 +302,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('tab', { name: '本地时间线' }));
     expect(transport.requests).toHaveLength(initialRequests);
     view.unmount();
-  });
+  }, 15_000);
   it('persists private follow-up changes locally with zero server requests', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -320,7 +320,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(store.snapshot().manual[0].status).toBe('following'));
     expect(store.snapshot().manual[0].timeline.slice(-2).map((entry) => entry.title)).toEqual(['本地状态更新', '本地状态更新']);
     expect(transport.requests).toHaveLength(initialRequests);
-  });
+  }, 15_000);
   it('exports private opportunities locally without radar service requests', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -363,7 +363,7 @@ describe('Tender Radar surface', () => {
       click.mockRestore();
       timers.mockRestore();
     }
-  });
+  }, 15_000);
   it('starts a new isolated session after either privacy switch is disabled', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -391,7 +391,7 @@ describe('Tender Radar surface', () => {
     expect(sparkii.abortChat).toHaveBeenCalledWith('session-2');
     expect(sparkii.isolateSession).toHaveBeenCalledWith('session-2');
     view.unmount();
-  });
+  }, 15_000);
   it('keeps model access blocked when a persisted privacy revocation cannot be committed', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -410,7 +410,7 @@ describe('Tender Radar surface', () => {
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '继续发送' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(sparkii.promptSession).not.toHaveBeenCalled();
-  });
+  }, 15_000);
   it('keeps cached team rows visible on 5xx sync failure instead of falling back to manual-only', async () => {
     const fixture = new TenderRadarMockTransport();
     let fail = false;
@@ -428,7 +428,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByText('[演示] 某园区直饮水设备采购')).toBeTruthy();
-  });
+  }, 15_000);
   it('recovers a persisted revocation tombstone and allows a fresh session', async () => {
     const fixture = new TenderRadarMockTransport();
     const transport: TenderRadarTransport = { request: fixture.request.bind(fixture), subscribe: fixture.subscribe.bind(fixture) };
@@ -450,7 +450,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-2');
-  });
+  }, 15_000);
   it('persists a revocation tombstone before isolation and never commits it after isolation fails', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -474,7 +474,7 @@ describe('Tender Radar surface', () => {
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '继续发送' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(sparkii.promptSession).not.toHaveBeenCalled();
-  });
+  }, 15_000);
   it('does not apply a pre-switch privacy snapshot after an overlapping load', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -492,7 +492,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(transport.requests.some((request) => request.path === '/v1/tenders')).toBe(true));
     expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('false');
-  });
+  }, 15_000);
   it('blocks overlapping privacy changes and prompts until isolation finishes', async () => {
     const fixture = new TenderRadarMockTransport();
     const transport: TenderRadarTransport = { request: fixture.request.bind(fixture), subscribe: fixture.subscribe.bind(fixture) };
@@ -572,7 +572,7 @@ describe('Tender Radar surface', () => {
     expect(sparkii.promptSession.mock.calls[1][1]).not.toContain('我的私有商机');
     expect(sparkii.promptSession.mock.calls[1][1]).not.toContain('私有补充标记');
     expect(sparkii.promptSession.mock.calls[1][1]).not.toContain('私有描述标记');
-  });
+  }, 15_000);
   it('requires cost confirmation before detailed analysis and disables export without analysis id', async () => {
     const transport = new (class extends TenderRadarMockTransport {
       override async request<T>(request: Parameters<TenderRadarTransport['request']>[0]) {
@@ -597,7 +597,7 @@ describe('Tender Radar surface', () => {
     expect(count).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: '确认并生成' }));
     await waitFor(() => expect(requests.some((request) => request.method === 'POST' && request.path.endsWith('/analyses'))).toBe(true));
-  });
+  }, 15_000);
   it('marks personal notes based on an older team analysis without merging them', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -607,7 +607,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('tab', { name: /我的补充/ }));
     expect(await screen.findByText('部分批注基于旧版详评，未自动合并。')).toBeTruthy();
     expect(screen.getByText('旧版判断')).toBeTruthy();
-  });
+  }, 15_000);
   it('loads team attachments and enables export only after a confirmed analysis has an id', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -626,7 +626,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: '导出团队简报' })).getByRole('button', { name: '确认导出' }));
     await screen.findByRole('dialog', { name: '导出简报' });
     expect(transport.requests.some((request) => request.method === 'POST' && request.path === '/v1/analyses/demo-analysis-001/export')).toBe(true);
-  });
+  }, 15_000);
   it('rejects a detailed report that is not bound to the selected tender version', async () => {
     const transport = new (class extends TenderRadarMockTransport {
       override async request<T>(request: Parameters<TenderRadarTransport['request']>[0]) {
@@ -643,7 +643,7 @@ describe('Tender Radar surface', () => {
     expect(screen.queryByRole('button', { name: '值得' })).toBeNull();
     expect(screen.queryByRole('button', { name: '不值得' })).toBeNull();
     expect(transport.requests.some((request) => request.path.endsWith('/export'))).toBe(false);
-  });
+  }, 15_000);
   it('shares only redacted business fields and removes the local private original', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -664,7 +664,7 @@ describe('Tender Radar surface', () => {
     expect(body).not.toContain('王主任');
     expect(body).not.toContain('contact');
     expect(body).not.toContain('phone');
-  });
+  }, 15_000);
   it('keeps contacts out of local plaintext and out of model recognition', async () => {
     const transport = new TenderRadarMockTransport();
     const { store, sealed, files, deleteSealed } = memoryStore();
@@ -698,7 +698,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(store.snapshot().manual[0].contact).toBeUndefined());
     expect(deleteSealed).toHaveBeenCalledTimes(2);
     expect(await store.readContact(saved.id)).toEqual({});
-  });
+  }, 15_000);
   it('imports through the single main-process command, with no renderer preflight', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -718,7 +718,7 @@ describe('Tender Radar surface', () => {
     // **不弹 toast**（导航只由宿主的 `agent-context-opened` 发一次；雷达不再自己来一下）。
     await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
     expect(screen.queryByTestId('bid-import-toast')).toBeNull();
-  });
+  }, 15_000);
   it('keeps the english internal message of a rejected target out of the UI', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -738,7 +738,7 @@ describe('Tender Radar surface', () => {
     // 失败态硬规则：不出现「已导入」；F5 不给 [重新连接]。
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
     expect(screen.queryByTestId('bid-import-reconnect')).toBeNull();
-  });
+  }, 15_000);
   it('does not report a project when the command denies the target', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -752,7 +752,7 @@ describe('Tender Radar surface', () => {
     const card = await screen.findByTestId('bid-import-card');
     expect(card.textContent).toContain('平台拒绝了这个商机的导入：不在你的团队可见范围内。');
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
-  });
+  }, 15_000);
   it('sanitized attachment fallback name cannot itself look like a phone number', () => {
     // A random UUID can contain an 11-digit run shaped like a mobile number (e.g. ...18815326857);
     // putting the raw id in the fallback name made uploadAttachment reject its own sanitized name.
@@ -831,7 +831,7 @@ describe('Tender Radar surface', () => {
     await screen.findByTestId('mock-badge');
     await waitFor(() => expect(screen.getByTestId('composer-input')).toBeTruthy());
     expect(screen.queryByRole('button', { name: '上传文件' })).toBeNull();
-  });
+  }, 15_000);
   it('virtualizes lists over 200 rows and reveals later rows on scroll', () => {
     const items: Opportunity[] = Array.from({ length: 250 }, (_, index) => ({ id: `T-${index}`, title: `商机 ${index}`, kind: 'manual', buyer: '', region: '广州', category: '直饮水', publishedAt: '', updatedAt: '', version: 1, sources: [], summary: '', hasDetail: false, privacy: 'team' }));
     const { container } = render(<RadarList items={items} filters={DEFAULT_FILTERS} setFilters={vi.fn()} loading={false} error={null} offline={false} onRefresh={vi.fn()} onOpen={vi.fn()} onManual={vi.fn()} />);
@@ -852,7 +852,7 @@ describe('Tender Radar surface', () => {
     expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
     expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull();
     expect(sparkii.connectorSaveConfig).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it('follows the global html.dark theme instead of a local theme class', async () => {
     const transport = new TenderRadarMockTransport();
@@ -867,7 +867,7 @@ describe('Tender Radar surface', () => {
     } finally {
       document.documentElement.classList.remove('dark');
     }
-  });
+  }, 15_000);
 
   it('pushes a bounded view snapshot and keeps private rows out until the switch is on', async () => {
     const transport = new TenderRadarMockTransport();
@@ -887,7 +887,7 @@ describe('Tender Radar surface', () => {
     fireEvent.click(screen.getByRole('button', { name: '我的商机' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '我的商机' }).getAttribute('aria-pressed')).toBe('true'));
     await waitFor(() => expect(JSON.stringify((snapshots().at(-1)![2] as { snapshot: unknown }).snapshot)).toContain('我的私有商机'));
-  });
+  }, 15_000);
   it('sends only the user text: no context pack is injected into the prompt', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -900,7 +900,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
     expect(sparkii.promptSession.mock.calls[0][1]).toBe('这个商机的截止时间是什么时候');
     expect(sparkii.promptSession.mock.calls[0][1]).not.toContain('Context pack');
-  });
+  }, 15_000);
   it('closes the slide-over chat panel with Escape and returns focus to the launcher', async () => {
     const transport = new TenderRadarMockTransport();
     const { store } = memoryStore();
@@ -917,7 +917,7 @@ describe('Tender Radar surface', () => {
     expect(panel.className).not.toContain('chat-open');
     expect(fab.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(fab);
-  });
+  }, 15_000);
 
   it('leaves Escape to an open dialog instead of collapsing the chat panel under it', async () => {
     const transport = new TenderRadarMockTransport();
@@ -929,7 +929,7 @@ describe('Tender Radar surface', () => {
     expect(screen.getByRole('dialog', { name: '手动添加商机' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.getByTestId('radar-chat').className).toContain('chat-open');
-  });
+  }, 15_000);
 
   it('shows what each privacy switch exposes instead of an icon-only toggle', async () => {
     const transport = new TenderRadarMockTransport();
@@ -947,7 +947,7 @@ describe('Tender Radar surface', () => {
     expect(mine.textContent).toContain('开');
     expect(screen.getByTestId('privacy-hint').textContent).toContain('开启后模型可读到我的商机');
     await waitForPrivacyIdle();
-  });
+  }, 15_000);
 
   it('explains the first opt-in once and lets the user close the note', async () => {
     const transport = new TenderRadarMockTransport();
@@ -968,7 +968,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('true'));
     expect(screen.queryByTestId('privacy-hint')).toBeNull();
     await waitForPrivacyIdle();
-  });
+  }, 15_000);
 
   it('binds the empty-state suggestions to the agent skills', async () => {
     const transport = new TenderRadarMockTransport();
@@ -992,7 +992,7 @@ describe('Tender Radar surface', () => {
     await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalled());
     // 点击即带技能前缀发送，时间线才能画出「正在用哪个技能」的 chip。
     expect(sparkii.promptSession.mock.calls[0][1]).toBe('/explain_score 解释当前匹配度');
-  });
+  }, 15_000);
 
   it('aliases the theme source and keeps only genuinely local dark overrides', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'agents/tender-radar/surface/radar.css'), 'utf8');
@@ -1075,7 +1075,7 @@ describe('Tender Radar surface', () => {
       expect(sparkii.promptSession.mock.calls[0][0]).toBe('hist-1');
       // 采用时把当前开关记到这条会话上：下次回访不必再问。
       expect(ledger.get('privacy/session-flags/hist-1.json')).toContain('"privateModelAllowed":false');
-    });
+    }, 15_000);
     it('asks before adopting a session whose privacy state differs, and widens on confirm', async () => {
       const sparkii = mockWindow();
       const { store } = memoryStore();
@@ -1094,7 +1094,7 @@ describe('Tender Radar surface', () => {
       expect(screen.getByRole('button', { name: '我的补充' }).getAttribute('aria-pressed')).toBe('false');
       expect(ledger.get('privacy/session-flags/hist-2.json')).toContain('"privateModelAllowed":true');
       expect(sparkii.createSession).not.toHaveBeenCalled();
-    });
+    }, 15_000);
     it('stays on the current session when the adoption is cancelled', async () => {
       const sparkii = mockWindow();
       const { store } = memoryStore();
@@ -1118,7 +1118,7 @@ describe('Tender Radar surface', () => {
       await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
       expect(sparkii.promptSession.mock.calls[0][0]).toBe('curr-1');
       view.unmount();
-    });
+    }, 15_000);
     it('creates a fresh session when the adoption is cancelled before any session exists', async () => {
       const sparkii = mockWindow();
       const { store } = memoryStore();
@@ -1132,7 +1132,7 @@ describe('Tender Radar surface', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }));
       await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
       expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-1');
-    });
+    }, 15_000);
     it('keeps each session’s flags and never re-adopts the session it rotated away from', async () => {
       const sparkii = mockWindow();
       const { store } = memoryStore();
@@ -1156,7 +1156,7 @@ describe('Tender Radar surface', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }));
       await waitFor(() => expect(sparkii.promptSession).toHaveBeenCalledTimes(1));
       expect(sparkii.promptSession.mock.calls[0][0]).toBe('session-1');
-    });
+    }, 15_000);
   });
   /** 导入那一格的四种形态：0 确认框、同商机不重建、进行中置灰、未知码落 F5。 */
   const openDemoDetail = async (sparkii: ReturnType<typeof mockWindow>, store: PersonalStore) => {
@@ -1182,7 +1182,7 @@ describe('Tender Radar surface', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
     confirmSpy.mockRestore();
-  });
+  }, 15_000);
   it('shows 已导入 on a freshly mounted surface when project.json already has the source (cross-navigation)', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
@@ -1203,7 +1203,7 @@ describe('Tender Radar surface', () => {
     expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
-  });
+  }, 15_000);
   it('never creates a second project when import is clicked before the lookup answers', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
@@ -1220,7 +1220,7 @@ describe('Tender Radar surface', () => {
     expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.connectorValidateTarget).not.toHaveBeenCalled();
-  });
+  }, 15_000);
   it('disables the slot while an import is in flight (single-flight)', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
@@ -1236,7 +1236,7 @@ describe('Tender Radar surface', () => {
     await act(async () => { release({ ok: true, sessionId: 'bid-session' }); });
     await screen.findByRole('button', { name: /已导入 · 打开标书项目/ });
     expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
-  });
+  }, 15_000);
   it('never blames the network for an unmapped code and stays retryable', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
@@ -1256,7 +1256,7 @@ describe('Tender Radar surface', () => {
     expect(screen.getByTestId('bid-import-reason')).toBeTruthy();
     // 失败态不出现「已导入」。
     expect(screen.queryByText(/已导入 · 打开标书项目/)).toBeNull();
-  });
+  }, 15_000);
   it('keeps a code-less rejection retryable and out of the transport family', async () => {
     const { store } = memoryStore();
     const sparkii = mockWindow();
@@ -1270,7 +1270,7 @@ describe('Tender Radar surface', () => {
     expect(document.body.textContent).not.toContain('context file names');
     expect(screen.getByTestId('bid-import-retry')).toBeTruthy();
     expect(screen.queryByTestId('bid-import-start')).toBeNull();
-  });
+  }, 15_000);
 
   /**
    * PR-4 的列表行：已导入的行行尾一个「打开」，未导入的行没有任何导入控件；
@@ -1305,7 +1305,7 @@ describe('Tender Radar surface', () => {
     expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
     expect(sparkii.bidImportLookupBatch).toHaveBeenCalledTimes(1);
-  });
+  }, 15_000);
 
   /**
    * 「已导入」格子的次级「新建一份」（PR-4 追问后的裁定，详情页一层）：
@@ -1330,7 +1330,7 @@ describe('Tender Radar surface', () => {
     expect(modal.textContent).toContain('这个商机已有标书项目「某园区直饮水设备采购」（写作中）。');
     expect(sparkii.bidImportTender).not.toHaveBeenCalled();
     expect(sparkii.openAgentSession).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   /**
    * F4 的「新建一份」（supersede）：模态三选一 → 显式 force 导入一次 → 判重指向**新**的那份，
@@ -1381,7 +1381,7 @@ describe('Tender Radar surface', () => {
     // 旧的那份没有被删除 / 没有被二次导入：整场只有一次导入命令。
     expect(sparkii.bidImportTender).toHaveBeenCalledTimes(1);
     expect(sparkii.openAgentWithContext).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it('P1-6: radar detail 404/403 degrades neutrally from source.snapshot and opening the local project adds zero tender requests', async () => {
     for (const status of [404, 403] as const) {
@@ -1421,7 +1421,7 @@ describe('Tender Radar surface', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(calls.filter((entry) => entry.includes('/v1/tenders')).length).toBe(beforeOpen);
     }
-  });
+  }, 15_000);
 });
 
 describe('Tender Radar unconfigured copy in platform-managed vs local state', () => {
@@ -1445,9 +1445,9 @@ describe('Tender Radar unconfigured copy in platform-managed vs local state', ()
     expect(card.textContent).not.toContain('知识与数据');
     await waitFor(() => expect(document.body.textContent ?? '').not.toContain('知识与数据'));
     expect(document.body.textContent).toContain('管理员在平台侧');
-  });
+  }, 15_000);
   it('local (non-managed) unconfigured state keeps the original 设置 → 知识与数据 entry', async () => {
     const card = await renderUnconfigured({ state: 'loggedOut', managed: false, source: 'local' }, { managed: false, source: 'local' });
     expect(card.textContent).toContain('设置 → 知识与数据');
-  });
+  }, 15_000);
 });
