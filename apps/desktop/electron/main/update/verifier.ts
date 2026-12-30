@@ -8,7 +8,10 @@
 //   签名覆盖原始字节，绝不做 JSON 归一化；kid 计入签名输入，换 kid 即验签失败。
 
 import { createHash, verify } from 'node:crypto';
-import { RELEASE_PUBLIC_KEYS } from './config.js';
+import { RELEASE_PUBLIC_KEYS, type UpdateSourceKind } from './config.js';
+import {
+  buildUpdateRequest, mapHttpAuthStatus, type PlatformUpdateAuth,
+} from './auth.js';
 import { assertMinSupportedVersion, compareVersions } from './decision.js';
 // 版本段判据只有一处（dirs.ts，I-30）；这里曾留着自己的宽正则 `^[0-9A-Za-z.+-]+$`，
 // 它**允许 `..`**，属 R2 · B2 点名的同一类漂移 ⇒ 改为直接调用 choke point。
@@ -148,6 +151,10 @@ export interface VerifyOptions {
   allowDowngradeConfirmed?: boolean;    // allowDowngrade 的二次确认标记
   osBuild?: string;
   freeDiskBytes?: number;
+  /** 更新源类型：platform=登录态鉴权镜像；manual=手填静态源（默认，兼容旧测试）。 */
+  source?: UpdateSourceKind;
+  /** 仅 platform 源使用：取当前平台会话 origin + 票（每次检查取快照）。 */
+  getPlatformAuth?: () => PlatformUpdateAuth | null;
 }
 
 export interface VerifySuccess {
@@ -165,13 +172,30 @@ async function fetchBytes(
   url: string,
   fetchFn: typeof fetch,
   timeoutMs: number,
-): Promise<{ ok: true; bytes: Buffer } | { ok: false; reason: string }> {
+  headers?: Record<string, string>,
+): Promise<{ ok: true; bytes: Buffer } | { ok: false; reason: string; notFound?: boolean }> {
   let res: Response;
   try {
-    // 无 query、无自定义 header、无 UA 注入、无设备 ID；不跟随重定向。
-    res = await fetchFn(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    // 无 query、无 UA 注入、无设备 ID；不跟随重定向（3xx 直接失败，绝不把票带走）。
+    res = await fetchFn(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    });
   } catch {
     return { ok: false, reason: 'NETWORK' };
+  }
+  // 严格鉴权语义：401/403 不看 body（绝不把错误体当清单 JSON 成功）。
+  const authReason = mapHttpAuthStatus(res.status);
+  if (authReason) {
+    try { await res.body?.cancel?.(); } catch { /* best effort */ }
+    return { ok: false, reason: authReason };
+  }
+  // 404 单独标记：调用方据此区分「channel.json 不存在 ⇒ 暂无可用版本」与其它文件 404 失败。
+  if (res.status === 404) {
+    try { await res.body?.cancel?.(); } catch { /* best effort */ }
+    return { ok: false, reason: 'NETWORK', notFound: true };
   }
   // redirect:'manual' 下 3xx 也是非 200 → 直接拒绝（maxRedirects=0 语义）。
   if (res.status !== 200) return { ok: false, reason: 'NETWORK' };
@@ -222,10 +246,23 @@ export async function fetchAndVerify(opts: VerifyOptions): Promise<VerifyOutcome
     return fail('POINTER_INVALID');
   }
 
+  // 登录态走鉴权镜像前缀 + Bearer 票；手填源保持静态路径且绝不带票。
+  const source: UpdateSourceKind = opts.source ?? 'manual';
+  const auth = source === 'platform' ? (opts.getPlatformAuth?.() ?? null) : null;
+  const channelReq = buildUpdateRequest(opts.baseUrl, CHANNEL_JSON, source, auth);
+  if (!channelReq.ok) return fail(channelReq.reason);
+  const channelSigReq = buildUpdateRequest(opts.baseUrl, CHANNEL_SIG, source, auth);
+  if (!channelSigReq.ok) return fail(channelSigReq.reason);
+
   // ①② 取指针及其签名（原始字节）。
-  const channelRes = await fetchBytes(channelUrl.href, fetchFn, timeoutMs);
-  if (!channelRes.ok) return fail(channelRes.reason);
-  const channelSigRes = await fetchBytes(channelSigUrl.href, fetchFn, timeoutMs);
+  const channelRes = await fetchBytes(channelReq.url, fetchFn, timeoutMs, channelReq.headers);
+  if (!channelRes.ok) {
+    // 平台契约 §3：channel.json 404 = 根目录存在但暂无当前版本 ⇒ 桌面按「无更新」安静处理，
+    // 不写验签失败审计、不进入错误退避；其它白名单文件（.sig / release.json / exe）404 才算失败。
+    if (channelRes.notFound) return { ok: false, reason: 'NO_RELEASE' };
+    return fail(channelRes.reason);
+  }
+  const channelSigRes = await fetchBytes(channelSigReq.url, fetchFn, timeoutMs, channelSigReq.headers);
   if (!channelSigRes.ok) return fail(channelSigRes.reason);
   const channelBytes = channelRes.bytes;
   const channelSigText = channelSigRes.bytes.toString('utf8');
@@ -256,9 +293,13 @@ export async function fetchAndVerify(opts: VerifyOptions): Promise<VerifyOutcome
       u.protocol !== base.protocol || u.hostname !== base.hostname || u.port !== base.port)) {
     return fail('POINTER_INVALID');
   }
-  const releaseRes = await fetchBytes(releaseUrl.href, fetchFn, timeoutMs);
+  const releaseReq = buildUpdateRequest(opts.baseUrl, channel.manifestPath, source, auth);
+  if (!releaseReq.ok) return fail(releaseReq.reason);
+  const releaseSigReq = buildUpdateRequest(opts.baseUrl, channel.signaturePath, source, auth);
+  if (!releaseSigReq.ok) return fail(releaseSigReq.reason);
+  const releaseRes = await fetchBytes(releaseReq.url, fetchFn, timeoutMs, releaseReq.headers);
   if (!releaseRes.ok) return fail(releaseRes.reason);
-  const releaseSigRes = await fetchBytes(releaseSigUrl.href, fetchFn, timeoutMs);
+  const releaseSigRes = await fetchBytes(releaseSigReq.url, fetchFn, timeoutMs, releaseSigReq.headers);
   if (!releaseSigRes.ok) return fail(releaseSigRes.reason);
   const releaseBytes = releaseRes.bytes;
   const releaseSigText = releaseSigRes.bytes.toString('utf8');

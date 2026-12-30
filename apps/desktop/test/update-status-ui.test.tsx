@@ -372,3 +372,60 @@ describe('安装确认弹窗（§7.5 · B 关验收①）', () => {
     }
   });
 });
+
+describe('R1 平台鉴权更新文案（需要登录 / 403 接入关闭）', () => {
+  it('未登录（logged_out）：设置页常驻提示「登录平台后检查更新」，徽标为需要登录，检查按钮禁用', async () => {
+    const api = paneApi({
+      getUpdateState: vi.fn().mockResolvedValue(stateOver({
+        phase: 'idle', authState: 'logged_out', errorCode: 'LOGIN_REQUIRED', baseUrl: null,
+      })),
+    });
+    render(<SettingsUpdatePane api={api} />);
+    const notice = await screen.findByTestId('update-login-required');
+    expect(notice.textContent).toContain('登录平台后检查更新');
+    expect(notice.getAttribute('role')).toBe('status');
+    expect((await screen.findByTestId('update-check-now') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.body.textContent).toContain('需要登录');
+    expect(document.querySelector('dialog')).toBe(null);
+  });
+
+  it('已登录但 401（auth_required）：常驻可读错误提示登录平台检查更新', async () => {
+    const api = paneApi({
+      getUpdateState: vi.fn().mockResolvedValue(stateOver({
+        phase: 'error', errorCode: 'AUTH_REQUIRED', authState: 'auth_required',
+      })),
+    });
+    render(<SettingsUpdatePane api={api} />);
+    const alert = await screen.findByTestId('update-auth-required');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('登录平台后检查更新');
+    expect(document.body.textContent).toContain('需要登录');
+    expect((await screen.findByTestId('update-check-now') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('403（access_denied）：提示客户端更新接入已关闭/联系管理员，角色 alert 常驻可读', async () => {
+    const api = paneApi({
+      getUpdateState: vi.fn().mockResolvedValue(stateOver({
+        phase: 'error', errorCode: 'ACCESS_DISABLED', authState: 'access_denied',
+      })),
+    });
+    render(<SettingsUpdatePane api={api} />);
+    const alert = await screen.findByTestId('update-access-disabled');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('客户端更新接入已关闭');
+    expect(alert.textContent).toContain('联系管理员');
+    expect(document.body.textContent).toContain('接入已关闭');
+  });
+
+  it('手动检查返回 AUTH_REQUIRED 时错误文案可读且不弹原生 dialog', async () => {
+    const api = paneApi({
+      getUpdateState: vi.fn().mockResolvedValue(stateOver({ phase: 'idle', authState: 'ok' })),
+      checkForUpdate: vi.fn().mockResolvedValue({ ok: false, reason: 'AUTH_REQUIRED', message: '登录平台后检查更新' }),
+    });
+    render(<SettingsUpdatePane api={api} />);
+    fireEvent.click(await screen.findByTestId('update-check-now'));
+    await waitFor(() => expect(api.checkForUpdate).toHaveBeenCalledWith(true));
+    expect(document.body.textContent).toContain('登录平台后检查更新');
+    expect(document.querySelector('dialog')).toBe(null);
+  });
+});

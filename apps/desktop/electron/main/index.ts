@@ -201,6 +201,8 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
     loadSettings: async () => (await loadSettings(dataDir)) as unknown as AppSettingsLike,
     // 平台登录会话（有票）才是「已登录」：登出后 platform.baseUrl 仍保留作记住地址，不能让旧派生源继续生效。
     isPlatformLoggedIn: () => rt.platform.platformSessionExists(),
+    // R1：只给主进程 updater 的「当前平台票 + origin」；绝不暴露到 renderer/preload。
+    getPlatformUpdateAuth: () => rt.platform.updateAuthContext(),
     saveSettings: async (patch) => {
       // 保留既有 merge 语义（§7.4）：读-改-写都在 settings 队列里完成，
       // 不会把同时落盘的平台/迁移字段整文件抹掉。
@@ -255,6 +257,13 @@ async function setupUpdateService(dataDir: string, logger: Logger): Promise<void
     powerMonitor,
     // 抖动种子只用本地目录 + 版本，永不出网（§6.6）。
     jitterSeed: `${dataDir}|${app.getVersion()}`,
+  });
+
+  // R1：登录 / 换号 / 登出后更新源与票立即跟随；登出停止自动更新，换号后新票/新 origin 直接生效。
+  rt.platform.subscribe(() => {
+    void updateService?.onPlatformSessionChanged().then((changed) => {
+      if (changed && rt.platform.platformSessionExists()) updateScheduling?.tickNow();
+    }).catch(() => undefined);
   });
 }
 

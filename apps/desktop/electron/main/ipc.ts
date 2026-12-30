@@ -7151,6 +7151,7 @@ const MODEL_CAPABILITY_DEFAULTS: Record<string, ModelCapability[]> = {
     choiceRequired: false,
     errorCode: 'DISABLED',
     stateTampered: false,
+    authState: 'ok',
     httpWarning: false,
     pendingApprovals: 0,
     activeSessions: 0,

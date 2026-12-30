@@ -24,6 +24,11 @@ const FAILURE_TEXT: Record<string, string> = {
   ACTIVE_WORK: '当前有任务正在运行，稍后再试',
   DEFERRED: '已推迟本次检查',
   BACKOFF: '刚刚检查过，请稍后再试',
+  LOGIN_REQUIRED: '登录平台后检查更新',
+  AUTH_REQUIRED: '登录平台后检查更新',
+  ACCESS_DISABLED: '客户端更新接入已关闭，请联系管理员',
+  AUTH_SOURCE_MISMATCH: '更新源与登录账号不匹配，请重新登录平台',
+  NO_RELEASE: '暂无可下载的版本',
 };
 
 export function updateFailureText(reason?: string): string | undefined {

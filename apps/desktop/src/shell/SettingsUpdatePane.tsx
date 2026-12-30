@@ -49,6 +49,10 @@ const clampPercent = (p: number): number =>
 
 function phaseBadge(state: UpdateState | null, baseUrl: string): { text: string; tone: string } {
   if (state?.stateTampered) return { text: '状态异常', tone: 'risk' };
+  if (state?.authState === 'access_denied') return { text: '接入已关闭', tone: 'risk' };
+  if (state?.authState === 'auth_required' || state?.authState === 'logged_out') {
+    return { text: '需要登录', tone: 'muted' };
+  }
   // 未打包的开发态不支持自动更新：这是环境限制，不该显示成“更新异常”。
   if (state?.phase === 'error' && state.errorCode === 'NOT_READY') return { text: '仅安装版可用', tone: 'muted' };
   switch (state?.phase) {
@@ -197,6 +201,8 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
   };
 
   const tampered = state?.stateTampered === true;
+  const authBlocked = state?.authState === 'logged_out' || state?.authState === 'auth_required' ||
+    state?.authState === 'access_denied';
   const locked = busy || choice !== null || tampered;
   const baseUrl = settings?.baseUrl ?? state?.baseUrl ?? '';
   const lastSuccessAt = state?.lastSuccessAt ?? null;
@@ -229,6 +235,22 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
 
       {tampered && (
         <div className="settings-update-alert" role="alert">本地 update-state 校验失败，需手动恢复</div>
+      )}
+      {/* R1：未登录不自动检查/不静默回落公开静态源；设置页给出可读、常驻提示（非原生 dialog）。 */}
+      {!tampered && (state?.authState === 'logged_out' || state?.errorCode === 'LOGIN_REQUIRED') && (
+        <div className="settings-update-alert" role="status" data-testid="update-login-required">
+          登录平台后检查更新
+        </div>
+      )}
+      {!tampered && (state?.authState === 'auth_required' || state?.errorCode === 'AUTH_REQUIRED') && (
+        <div className="settings-update-alert" role="alert" data-testid="update-auth-required">
+          需要登录平台：登录平台后检查更新
+        </div>
+      )}
+      {!tampered && (state?.authState === 'access_denied' || state?.errorCode === 'ACCESS_DISABLED') && (
+        <div className="settings-update-alert" role="alert" data-testid="update-access-disabled">
+          客户端更新接入已关闭，请联系管理员
+        </div>
       )}
       {/* §7.5「重启后失败给明确提示 + 重试 / 回滚入口」：只有 Main 侧确认上次安装未收尾才显示。 */}
       {!tampered && state?.phase === 'error' && state.errorCode === 'INSTALL_FAILED' && (
@@ -297,7 +319,8 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
           <button
             type="button"
             className="ui-btn ui-btn--md"
-            disabled={locked || !api?.checkForUpdate}
+            disabled={locked || authBlocked || !api?.checkForUpdate}
+            data-testid="update-check-now"
             onClick={() => void run('检查更新', () => api?.checkForUpdate?.(true))}
           >
             立即检查更新

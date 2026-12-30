@@ -11,6 +11,8 @@ import { compareVersions } from './decision.js';
 export const UPDATE_UPDATES_DIRNAME = 'updates';
 export const UPDATE_STATE_FILENAME = 'update-state.json';
 
+export type PersistedUpdateAuthState = 'logged_out' | 'auth_required' | 'access_denied';
+
 export interface PersistedState {
   lastSeenSequence: number | null;
   sequenceNonce: Record<string, string>;
@@ -21,6 +23,13 @@ export interface PersistedState {
   deferredUntil: number | null;
   failureCount: number;
   installId: string;
+  /**
+   * 鉴权态持久化（R1）：区分「未登录（不检查）」与「已登录但 401 需要登录」/403 接入关闭。
+   * 可选字段仅在有值时追加到 payload 末尾，旧状态文件（无此字段）的 MAC/canonical 字节不变。
+   */
+  authState?: PersistedUpdateAuthState | null;
+  /** 写入该鉴权态时的会话不可逆指纹（非票原文），会话变化即失效。 */
+  authTicketFp?: string | null;
 }
 
 interface PersistedFile { v: 1; payload: PersistedState; mac: string; }
@@ -75,7 +84,7 @@ function normalize(input: Partial<PersistedState>): PersistedState {
   for (const k of Object.keys(input.sequenceNonce ?? {}).sort()) {
     sequenceNonce[k] = String(input.sequenceNonce?.[k] ?? '');
   }
-  return {
+  const out: PersistedState = {
     lastSeenSequence:
       typeof input.lastSeenSequence === 'number' ? input.lastSeenSequence : null,
     sequenceNonce,
@@ -88,6 +97,15 @@ function normalize(input: Partial<PersistedState>): PersistedState {
     failureCount: typeof input.failureCount === 'number' ? input.failureCount : 0,
     installId: typeof input.installId === 'string' ? input.installId : '',
   };
+  const authState = input.authState === 'logged_out' || input.authState === 'auth_required' ||
+    input.authState === 'access_denied' ? input.authState : null;
+  if (authState) {
+    out.authState = authState;
+    if (typeof input.authTicketFp === 'string' && input.authTicketFp) {
+      out.authTicketFp = input.authTicketFp;
+    }
+  }
+  return out;
 }
 
 function canonical(state: PersistedState): string {
@@ -349,7 +367,33 @@ export class UpdateStateStore {
       s.lastCheckedAt = at;
       s.failureCount = 0;
       s.deferredUntil = null;
+      delete s.authState;
+      delete s.authTicketFp;
     });
+  }
+
+  /** 持久化/清除鉴权态（区分未登录 vs 已登录 401/403）；成功检查自动清除。 */
+  async setAuthState(state: PersistedUpdateAuthState | null, ticketFp: string | null = null): Promise<void> {
+    await this.mutate((s) => {
+      if (state == null) {
+        delete s.authState;
+        delete s.authTicketFp;
+      } else {
+        s.authState = state;
+        if (ticketFp) s.authTicketFp = ticketFp;
+        else delete s.authTicketFp;
+      }
+    });
+  }
+
+  authState(): PersistedState['authState'] {
+    this.ensureLoaded();
+    return this.current.authState ?? null;
+  }
+
+  authTicketFp(): string | null {
+    this.ensureLoaded();
+    return this.current.authTicketFp ?? null;
   }
 
   async markCheck(at: number): Promise<void> {

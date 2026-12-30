@@ -41,8 +41,27 @@ export const DEFAULT_UPDATE_URL: string =
 /** 构建期占位默认值（electron-builder 的 publish.url 同一口径）；运行时视为「未设置」。 */
 export const PLACEHOLDER_UPDATE_URL = 'http://localhost/sparkii-updates/';
 
-/** 平台服务器同源静态更新目录（与 RAG 静态托管路径一致）。 */
+/** 平台服务器同源静态更新目录（已登录平台不再走这里；仅保留给旧版本兼容 / 过渡期）。 */
 export const PLATFORM_UPDATE_PATH = '/sparkii-updates/';
+
+/**
+ * R1 鉴权镜像更新端点前缀（PlatformOwner 定稿，无别名）：
+ * `GET {platformOrigin}/api/v1/client-download/update/sparkii-updates/<相对路径>`。
+ * 仅登录态使用；静态 `/sparkii-updates/` 过渡期保留给 0.2.4 及更早版本。
+ */
+export const PLATFORM_UPDATE_AUTH_PREFIX = '/api/v1/client-download/update/sparkii-updates/';
+
+export type UpdateSourceKind = 'manual' | 'platform' | 'none';
+
+/**
+ * 未登录口径集中开关（owner 已拍板）：false/未登录时不允许自动检查/下载，
+ * 也不静默回落公开静态源；保持单点便于将来按产品口径翻转。
+ */
+export const ALLOW_PLATFORM_UPDATE_WHEN_LOGGED_OUT = false;
+
+export function shouldAutoCheckPlatformUpdate(loggedIn: boolean): boolean {
+  return loggedIn || ALLOW_PLATFORM_UPDATE_WHEN_LOGGED_OUT;
+}
 
 /** 历史遗留的 localhost 占位值按「未设置」处理，不参与优先级判定。 */
 export function isPlaceholderUpdateUrl(raw: string): boolean {
@@ -125,6 +144,15 @@ export function isHttpUrl(url: string): boolean {
 export interface ResolvedUpdateSettings extends UpdateSettingsPublic {
   /** 原始（未归一化）baseUrl，留空表示关闭自动检查。 */
   baseUrlRaw: string;
+  /**
+   * 更新源类型（仅主进程内部使用，不暴露给 renderer）：
+   *  - manual：用户显式填写 `settings.update.baseUrl`（开发/应急，不带平台票）；
+   *  - platform：登录平台后由 `platform.baseUrl` 派生（走鉴权镜像端点并带票）；
+   *  - none：未登录且无手填源（按 owner 定稿：不自动检查 / 不下载 / 不回落公开静态源）。
+   */
+  source: UpdateSourceKind;
+  /** 未登录且没有手填源：需要先登录平台才能检查更新（集中开关见 policy）。 */
+  authRequired: boolean;
 }
 
 const positiveInt = (v: unknown, fallback: number): number =>
@@ -149,26 +177,40 @@ export function resolveUpdateSettings(
   const platformRaw = typeof s?.platform?.baseUrl === 'string' ? s.platform.baseUrl.trim() : '';
   const platformLoggedIn = options?.platformLoggedIn ?? Boolean(platformRaw);
   let raw: string;
+  let source: UpdateSourceKind;
+  let authRequired = false;
   if (settingRaw !== undefined && !isPlaceholderUpdateUrl(settingRaw)) {
     // 用户显式填写的更新源（含显式留空 = 关闭自动检查）优先，保留手动覆盖能力。
+    // 手填源只用于开发/应急：不注入平台票，保持现有静态行为。
     raw = settingRaw;
+    source = 'manual';
   } else if (platformLoggedIn) {
     // 已登录平台：由当前登录服务器 origin 派生；非法地址 fail closed。
     raw = derivePlatformUpdateUrl(platformRaw) ?? '';
-  } else {
-    // 未登录平台：退回既有逻辑；构建期默认值若只是 localhost 占位则按未设置处理。
+    source = raw ? 'platform' : 'none';
+  } else if (shouldAutoCheckPlatformUpdate(false)) {
+    // 仅在集中开关被显式打开时才可能回落公共静态源；当前口径下不会走到。
     const fallback = (DEFAULT_UPDATE_URL ?? '').trim();
     raw = isPlaceholderUpdateUrl(fallback) ? '' : fallback;
+    source = raw ? 'manual' : 'none';
+  } else {
+    // owner 已定稿：未登录平台不自动检查/下载，也不静默回落公开静态源。
+    raw = '';
+    source = 'none';
+    authRequired = true;
   }
   let baseUrl = '';
   if (raw) {
     const n = normalizeBaseUrl(raw);
     if (n.ok) baseUrl = n.url;
+    else source = 'none';
   }
   const autoDownload = false as const; // 恒 false，写死
   return {
     baseUrl,
     baseUrlRaw: raw,
+    source: baseUrl ? source : 'none',
+    authRequired,
     autoCheck: bool(u.autoCheck, true),
     checkIntervalHours: positiveInt(u.checkIntervalHours, 24),
     checkOnStartup: bool(u.checkOnStartup, true),

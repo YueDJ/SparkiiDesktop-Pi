@@ -120,30 +120,34 @@ describe('UpdateService 的更新源跟随平台登录服务器', () => {
     expect((await svc.getSettings()).baseUrl).toBe('http://113.46.158.86/sparkii-updates/');
   });
 
-  it('登录后检查更新实际请求 <platform origin>/sparkii-updates/channel.json；登出后不再发旧源请求', async () => {
+  it('登录后检查更新实际请求鉴权前缀并带 Bearer 票；登出后不再发旧源请求', async () => {
     const seen: string[] = [];
     const server = await startServer((url) => seen.push(url));
     try {
       let loggedIn = true;
+      const ticket = 'spk_fixture_ticket';
       const fetchSpy = vi.fn((...args: Parameters<typeof fetch>) => fetch(...args));
       const svc = initUpdateService(baseDeps({
         loadSettings: async () => ({ platform: { baseUrl: server.origin } }) as never,
         isPlatformLoggedIn: () => loggedIn,
+        getPlatformUpdateAuth: () => (loggedIn ? { origin: server.origin, ticket } : null),
         fetchFn: fetchSpy as unknown as typeof fetch,
       }));
 
       await svc.checkForUpdate(true);
-      expect(seen).toEqual(['/sparkii-updates/channel.json']);
+      expect(seen).toEqual(['/api/v1/client-download/update/sparkii-updates/channel.json']);
       expect(fetchSpy).toHaveBeenCalled();
-      const firstUrl = String(fetchSpy.mock.calls[0]![0]);
-      expect(firstUrl).toBe(`${server.origin}/sparkii-updates/channel.json`);
+      const firstCall = fetchSpy.mock.calls[0]!;
+      expect(String(firstCall[0])).toBe(`${server.origin}/api/v1/client-download/update/sparkii-updates/channel.json`);
+      expect((firstCall[1] as RequestInit).headers).toMatchObject({ Authorization: `Bearer ${ticket}` });
+      expect((firstCall[1] as RequestInit).redirect).toBe('manual');
 
-      // 登出：无显式更新源、DEFAULT 为空 ⇒ NO_BASE_URL，不再拿旧派生源去查。
+      // 登出：无显式更新源、DEFAULT 为空 ⇒ 未登录不检查（LOGIN_REQUIRED），不再拿旧派生源去查。
       fetchSpy.mockClear();
       seen.length = 0;
       loggedIn = false;
       const outcome = await svc.checkForUpdate(true);
-      expect(outcome).toMatchObject({ ok: false, reason: 'NO_BASE_URL' });
+      expect(outcome).toMatchObject({ ok: false, reason: 'LOGIN_REQUIRED', message: '登录平台后检查更新' });
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(seen).toEqual([]);
     } finally {

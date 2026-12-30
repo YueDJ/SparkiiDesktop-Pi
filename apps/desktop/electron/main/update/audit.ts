@@ -2,6 +2,7 @@
 // 本模块自包含，避免与 service.ts 形成运行时循环依赖。
 
 import type { AuditLike, LoggerLike } from './types.js';
+import { redactUpdateSecrets } from './auth.js';
 
 /** 设计 §7.9 / 契约 §1.10 的审计事件名（去重）。 */
 export const UPDATE_EVENTS: readonly string[] = [
@@ -73,7 +74,7 @@ export async function logUpdateEvent(
       action,
       resource: 'auto-update',
       decision: action === 'update.verify-failed' ? 'deny' : 'info',
-      payloadSummary: fields ? JSON.stringify(fields) : undefined,
+      payloadSummary: fields ? redactUpdateSecrets(JSON.stringify(fields)) : undefined,
     });
     written = true;
   } catch {

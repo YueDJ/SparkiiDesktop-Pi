@@ -19,6 +19,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { feedDir, latestYmlPath } from './dirs.js';
 import { PART_SUFFIX, ProgressAccumulator, verifyArtifactBytes } from './downloader.js';
 import { logUpdateEvent } from './audit.js';
+import type { UpdateSourceKind } from './config.js';
+import {
+  buildUpdateRequest, mapHttpAuthStatus, relativeUpdatePath, UpdateRequestError,
+  redactUpdateSecrets, type PlatformUpdateAuth,
+} from './auth.js';
 import type {
   AuditLike, LoggerLike, ReleaseJson, UpdateProgress,
 } from './types.js';
@@ -32,6 +37,7 @@ export interface RequestOptions {
   path?: string;
   url?: URL | string;
   headers?: Record<string, string>;
+  timeoutMs?: number;
 }
 
 /**
@@ -54,10 +60,17 @@ export interface DownloadExecutorOptions {
   timeoutMs?: number;
 }
 
+export interface HeadResult {
+  status: number;
+  headers: Record<string, string>;
+}
+
 export interface CustomHttpExecutor {
   maxRedirects: 0;
   request(options: RequestOptions): Promise<Buffer>;
   download(url: URL, destination: string, options: DownloadExecutorOptions): Promise<string>;
+  /** HEAD 取字节数 / ETag（带平台票走鉴权前缀；仅 platform/manual 源按各自规则）。 */
+  head?(url: URL, options?: RequestOptions): Promise<HeadResult>;
 }
 
 /**
@@ -113,6 +126,10 @@ export interface LocalFeedExecutorOptions {
   audit?: AuditLike;
   logger?: LoggerLike;
   requestTimeoutMs?: number;
+  /** 更新源类型：platform=登录态鉴权镜像；manual=显式手填静态源（默认）。 */
+  source?: UpdateSourceKind;
+  /** 仅 platform 源使用：取当前平台会话 origin + 票（每次请求取最新）。 */
+  getPlatformAuth?: () => PlatformUpdateAuth | null;
 }
 
 /**
@@ -128,6 +145,26 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
   const fetchFn = opts.fetchFn ?? fetch;
   const release = opts.release;
   const timeoutMs = opts.requestTimeoutMs ?? 8000;
+  const source: UpdateSourceKind = opts.source ?? 'manual';
+
+  /** 构造下载/HEAD 的实际请求（platform 改写到鉴权前缀并带票；manual 保持静态且不带票）。 */
+  const requestFor = (url: URL): { url: string; headers?: Record<string, string> } => {
+    if (url.protocol !== base.protocol || url.hostname !== base.hostname || url.port !== base.port) {
+      throw new UpdateRequestError('DOWNLOAD_FAILED', 'download executor: url origin mismatch with baseUrl');
+    }
+    if (base.protocol === 'https:' && url.protocol !== 'https:') {
+      throw new UpdateRequestError('DOWNLOAD_FAILED', 'download executor: https->http downgrade rejected');
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new UpdateRequestError('DOWNLOAD_FAILED', 'download executor: unsupported scheme');
+    }
+    const rel = relativeUpdatePath(opts.baseUrl, url.href);
+    if (!rel) throw new UpdateRequestError('DOWNLOAD_FAILED', 'download executor: url path outside baseUrl');
+    const auth = source === 'platform' ? (opts.getPlatformAuth?.() ?? null) : null;
+    const req = buildUpdateRequest(opts.baseUrl, rel, source, auth);
+    if (!req.ok) throw new UpdateRequestError(req.reason, `download executor: ${req.reason}`);
+    return { url: req.url, headers: req.headers };
+  };
 
   const executor: CustomHttpExecutor = {
     maxRedirects: 0,
@@ -162,18 +199,39 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
       return readFileSync(filePath);
     },
 
+    async head(url: URL, options: RequestOptions = {}): Promise<HeadResult> {
+      const target = requestFor(url);
+      let res: Response;
+      try {
+        res = await fetchFn(target.url, {
+          method: 'HEAD',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(options.timeoutMs ?? timeoutMs),
+          ...(target.headers ? { headers: target.headers } : {}),
+        } as RequestInit);
+      } catch {
+        throw new UpdateRequestError('DOWNLOAD_FAILED', 'head executor: network error');
+      }
+      const authReason = mapHttpAuthStatus(res.status);
+      if (authReason) {
+        try { await res.body?.cancel?.(); } catch { /* best effort */ }
+        throw new UpdateRequestError(authReason, `head executor: HTTP ${res.status}`, res.status);
+      }
+      if (res.status !== 200) {
+        throw new UpdateRequestError('DOWNLOAD_FAILED', `head executor: unexpected status ${res.status}`, res.status);
+      }
+      const headers: Record<string, string> = {};
+      for (const name of ['content-length', 'etag', 'cache-control', 'accept-ranges']) {
+        const v = res.headers.get(name);
+        if (v != null) headers[name] = v;
+      }
+      return { status: res.status, headers };
+    },
+
     async download(url: URL, destination: string, options: DownloadExecutorOptions): Promise<string> {
-      // ① 校验 scheme/host/port 与 baseUrl 完全一致。
-      if (url.protocol !== base.protocol || url.hostname !== base.hostname || url.port !== base.port) {
-        throw new Error('download executor: url origin mismatch with baseUrl');
-      }
-      // ② 拒 https → http 降级（scheme 相等时天然成立，这里显式兜底）。
-      if (base.protocol === 'https:' && url.protocol !== 'https:') {
-        throw new Error('download executor: https->http downgrade rejected');
-      }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('download executor: unsupported scheme');
-      }
+      // ①②③ 校验 scheme/host/port、拒降级、构造（可能改写到鉴权镜像的）实际请求。
+      // 任何情况下票只可能出现在 platform 源同源鉴权前缀上；manual 源绝不带票。
+      const target = requestFor(url);
 
       const expectedBytes = options.expectedBytes ?? release.artifact.bytes;
       const expectedSha512 = options.expectedSha512 ?? options.sha512 ?? release.artifact.sha512;
@@ -243,20 +301,44 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
       try {
         await mkdir(dirname(destination), { recursive: true });
         armStall();
-        const res = await fetchFn(url.href, {
+        const reqHeaders: Record<string, string> = { ...(target.headers ?? {}) };
+        if (resumed > 0) reqHeaders.Range = `bytes=${resumed}-`;
+        const res = await fetchFn(target.url, {
           redirect: 'manual',
           signal: controller.signal,
-          headers: resumed > 0 ? { Range: `bytes=${resumed}-` } : undefined,
+          ...(Object.keys(reqHeaders).length > 0 ? { headers: reqHeaders } : {}),
         });
         if (headerTimer) { clearTimeout(headerTimer); headerTimer = null; }
+        // 严格鉴权：401/403 不看 body，直接归类；绝不把错误体当成功。
+        const authReason = mapHttpAuthStatus(res.status);
+        if (authReason) {
+          try { await res.body?.cancel?.(); } catch { /* best effort */ }
+          throw new UpdateRequestError(authReason, `download executor: HTTP ${res.status}`, res.status);
+        }
         // ③ 200 / （带 Range 且）206 之外一律失败；3xx 因 redirect:'manual' 也落到这里。
         if (res.status !== 200 && res.status !== 206) {
-          throw new Error(`download executor: unexpected status ${res.status}`);
+          throw new UpdateRequestError('DOWNLOAD_FAILED', `download executor: unexpected status ${res.status}`, res.status);
         }
         const appendMode = res.status === 206 && resumed > 0;
         if (res.status === 206 && resumed === 0) {
           corrupt = true;
           throw new Error('download executor: 206 without a Range request');
+        }
+        if (res.status === 206) {
+          // Content-Range 与本地偏移 / 已验签包大小不一致 ⇒ 拒收，防拼接错位。
+          const cr = res.headers?.get?.('content-range');
+          if (cr) {
+            const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(cr.trim());
+            if (!m || Number(m[1]) !== resumed || Number(m[2]) < Number(m[1]) ||
+                Number(m[2]) >= expectedBytes ||
+                (m[3] !== '*' && Number(m[3]) !== expectedBytes)) {
+              corrupt = true;
+              throw new Error('download executor: content-range mismatch');
+            }
+          } else {
+            corrupt = true;
+            throw new Error('download executor: 206 missing Content-Range');
+          }
         }
         if (!appendMode && resumed > 0) {
           // 服务端忽略 Range → 整包重写，作废预热哈希与计数。
@@ -326,10 +408,11 @@ export function createLocalFeedExecutor(opts: LocalFeedExecutorOptions): CustomH
         //   其它（404/5xx、连接与停滞超时、用户取消、空响应体）
         //     ⇒ update.failed：只是没下载成，把它写成「验签失败」会制造误告警并稀释真信号。
         const securitySignal = corrupt
-          || /different origin|https->http|206 without a Range/i.test(String(err));
+          || /different origin|https->http|206 without a Range|content-range/i.test(String(err));
         if (!cancelledByToken) {
+          const safeDetail = redactUpdateSecrets(String(err));
           await logUpdateEvent(opts.audit, securitySignal ? 'update.verify-failed' : 'update.failed', {
-            reason: securitySignal ? 'DOWNLOAD_ARTIFACT_INVALID' : 'DOWNLOAD_FAILED', detail: String(err),
+            reason: securitySignal ? 'DOWNLOAD_ARTIFACT_INVALID' : 'DOWNLOAD_FAILED', detail: safeDetail,
           }, opts.logger);
         }
         throw err;

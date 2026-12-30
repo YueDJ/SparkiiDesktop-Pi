@@ -510,6 +510,20 @@ export class PlatformSession {
     return this.stored?.token ?? null;
   }
 
+  /**
+   * 仅主进程自动更新器使用：当前平台会话 origin + 登录票（spk_...）。
+   * 绝不进入 status() / preload / renderer；登出或换号后立即返回新值或 null。
+   */
+  updateAuthContext(): { origin: string; ticket: string } | null {
+    const ticket = this.stored?.token;
+    if (!ticket) return null;
+    const base = this.model?.server.baseUrl ?? this.stored?.baseUrl ?? this.persistedBaseUrl;
+    if (!base) return null;
+    const origin = platformOrigin(base);
+    if (!origin) return null;
+    return { origin, ticket };
+  }
+
   /** 旧连接闸门：平台票在，旧 Key 就取不出来。 */
   platformSessionExists(): boolean {
     return Boolean(this.stored?.token);
