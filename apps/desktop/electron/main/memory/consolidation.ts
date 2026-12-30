@@ -4,7 +4,6 @@ import type { MemoryService } from './service.js';
 import type { InternalSlot, ModelTargetLike } from './extraction.js';
 import type { AddMemoryRequest } from './service.js';
 import { recordMemoryError } from './fts.js';
-import { trigramSimilarity } from './ops.js';
 
 /** 一次整合最多借几次模型（§9）：超出顺延到下一个空闲窗口。 */
 export const CONSOLIDATION_MAX_CALLS = 3;
@@ -12,6 +11,133 @@ export const CONSOLIDATION_MAX_CALLS = 3;
 export const EPISODE_COMPRESS_AFTER_DAYS = 30;
 /** 每阶段最多处理的条目数，避免单次 prompt 过长。 */
 const PHASE_LIMIT = 6;
+
+/** Same normalized trigram set definition as ops.ts trigramSimilarity (kept identical). */
+export function trigramGrams(value: string): Set<string> {
+  const normalized = value.replace(/\s+/g, '').toLowerCase();
+  const out = new Set<string>();
+  for (let i = 0; i + 3 <= normalized.length; i += 1) out.add(normalized.slice(i, i + 3));
+  if (!out.size) out.add(normalized);
+  return out;
+}
+
+export interface SimilarRow {
+  id: string;
+  scope: string;
+  text: string;
+  updated_at: number;
+  file_ref: string;
+}
+
+/**
+ * P1-4 (V2-B5 + grouping) + review B1:
+ * Scan rows in original index order, but only compare members of the same
+ * (scope, file_ref) group. The legacy used/PHASE_LIMIT early stop is applied
+ * immediately on each hit, so candidate memory is bounded by O(limit) and the
+ * output pair sequence stays identical to the legacy global i<j scan. The
+ * cooperative variant keeps time-sliced yields inside the scan.
+ */
+interface GroupMembership {
+  members: number[];
+  position: number;
+}
+
+function buildGroupMembership(rows: readonly SimilarRow[]): GroupMembership[] {
+  const byKey = new Map<string, number[]>();
+  const membership: GroupMembership[] = new Array(rows.length);
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    const key = `${row.scope}\u0000${row.file_ref}`;
+    let members = byKey.get(key);
+    if (!members) {
+      members = [];
+      byKey.set(key, members);
+    }
+    members.push(index);
+    membership[index] = { members, position: members.length - 1 };
+  }
+  return membership;
+}
+
+function isSimilar(ga: Set<string>, gb: Set<string>): boolean {
+  const minSize = Math.min(ga.size, gb.size);
+  const maxSize = Math.max(ga.size, gb.size);
+  // Jaccard = inter/union <= min/max; size ratio >=0.85 is a necessary condition.
+  if (maxSize === 0 || minSize / maxSize < 0.85) return false;
+  let intersection = 0;
+  const [small, large] = ga.size <= gb.size ? [ga, gb] : [gb, ga];
+  for (const gram of small) if (large.has(gram)) intersection += 1;
+  const union = ga.size + gb.size - intersection;
+  return intersection / Math.max(1, union) >= 0.85;
+}
+
+/** Cooperative variant: yields between slices while scanning, with legacy early stop. */
+export async function findSimilarPairIndexesCooperative(
+  rows: readonly SimilarRow[],
+  limit = PHASE_LIMIT,
+  options: { sliceMs?: number; yieldNow?: () => Promise<void> } = {},
+): Promise<Array<[number, number]>> {
+  const yieldNow = options.yieldNow ?? (() => new Promise<void>((resolve) => setImmediate(resolve)));
+  const sliceMs = Math.max(1, options.sliceMs ?? 8);
+  const grams = rows.map((row) => trigramGrams(row.text));
+  const membership = buildGroupMembership(rows);
+  const pairs: Array<[number, number]> = [];
+  const used = new Set<string>();
+  let sliceStart = performance.now();
+  let probes = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const a = rows[i]!;
+    if (used.has(a.id)) continue;
+    const { members, position } = membership[i]!;
+    const ga = grams[i]!;
+    for (let p = position + 1; p < members.length; p += 1) {
+      if ((probes & 255) === 0 && performance.now() - sliceStart > sliceMs) {
+        await yieldNow();
+        sliceStart = performance.now();
+      }
+      probes += 1;
+      const j = members[p]!;
+      const b = rows[j]!;
+      if (used.has(b.id)) continue;
+      if (!isSimilar(ga, grams[j]!)) continue;
+      pairs.push([i, j]);
+      used.add(a.id);
+      used.add(b.id);
+      if (pairs.length >= limit) return pairs;
+      break;
+    }
+    if (performance.now() - sliceStart > sliceMs) {
+      await yieldNow();
+      sliceStart = performance.now();
+    }
+  }
+  return pairs;
+}
+
+export function findSimilarPairIndexes(rows: readonly SimilarRow[], limit = PHASE_LIMIT): Array<[number, number]> {
+  const grams = rows.map((row) => trigramGrams(row.text));
+  const membership = buildGroupMembership(rows);
+  const pairs: Array<[number, number]> = [];
+  const used = new Set<string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const a = rows[i]!;
+    if (used.has(a.id)) continue;
+    const { members, position } = membership[i]!;
+    const ga = grams[i]!;
+    for (let p = position + 1; p < members.length; p += 1) {
+      const j = members[p]!;
+      const b = rows[j]!;
+      if (used.has(b.id)) continue;
+      if (!isSimilar(ga, grams[j]!)) continue;
+      pairs.push([i, j]);
+      used.add(a.id);
+      used.add(b.id);
+      if (pairs.length >= limit) return pairs;
+      break;
+    }
+  }
+  return pairs;
+}
 
 export interface ConsolidationDeps {
   service: MemoryService;
@@ -152,7 +278,7 @@ export class IdleConsolidator {
   /** A：同 scope 高相似 active 记忆 → 合并成一条的提案。 */
   private async mergePhase(ask: (prompt: string) => Promise<string>, canCall: () => boolean): Promise<number> {
     this.assertAvailable();
-    const pairs = this.findSimilarPairs();
+    const pairs = await this.findSimilarPairs();
     if (!pairs.length || !canCall()) return 0;
     const list = pairs
       .map((p, i) => `${i + 1}. A=${p[0].id} 「${p[0].text}」 / B=${p[1].id} 「${p[1].text}」`)
@@ -357,25 +483,12 @@ export class IdleConsolidator {
   }
 
   /** 同 scope 内相似度 ≥0.85 的 active 记忆对（取前 PHASE_LIMIT 组，id 去重）。 */
-  private findSimilarPairs(): Array<[MemoryRow, MemoryRow]> {
+  private async findSimilarPairs(): Promise<Array<[MemoryRow, MemoryRow]>> {
     this.assertAvailable();
     const rows = this.deps.service.store.consolidationSimilarRows();
-    const pairs: Array<[MemoryRow, MemoryRow]> = [];
-    const used = new Set<string>();
-    for (let i = 0; i < rows.length; i += 1) {
-      for (let j = i + 1; j < rows.length; j += 1) {
-        const a = rows[i];
-        const b = rows[j];
-        if (a.scope !== b.scope || a.file_ref !== b.file_ref) continue;
-        if (used.has(a.id) || used.has(b.id)) continue;
-        if (trigramSimilarity(a.text, b.text) < 0.85) continue;
-        pairs.push([a, b]);
-        used.add(a.id);
-        used.add(b.id);
-        if (pairs.length >= PHASE_LIMIT) return pairs;
-      }
-    }
-    return pairs;
+    const indexes = await findSimilarPairIndexesCooperative(rows);
+    this.assertAvailable();
+    return indexes.map(([i, j]) => [rows[i]!, rows[j]!]);
   }
 }
 

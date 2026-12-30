@@ -1,8 +1,8 @@
+import { createHash } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
 import { safeStorage } from "electron";
 import { existsSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { fileURLToPath } from "node:url";
 import { loadProfile } from "@sparkii/config";
 import { ModelRouter, normalizeRouting } from "@sparkii/model-router";
 import { Rbac, type Subject } from "@sparkii/identity";
@@ -11,12 +11,15 @@ import {
   CapabilityGateway,
   ConnectorExecutor,
   AuditStore,
+  HOST_SHELL_BACKEND,
+  HOST_SHELL_LIMITATIONS,
+  HOST_SHELL_UNAVAILABLE,
+  HOST_SHELL_VERSION,
   TaskGrantRegistry,
   type HostShellAdapter,
   type HostShellProbeReport,
   type PlatformProfilePolicy,
   type SecurityAction,
-  type WorkspaceSandboxAdapter,
 } from "@sparkii/approval";
 import { PiRuntimePool, type PiRuntimeClient } from "@sparkii/agent-host";
 import { knowledgeConnector } from "@sparkii/connectors";
@@ -65,7 +68,6 @@ import {
 } from "./security/workspace-executor.js";
 import { normalizeProfilePolicy } from "./security/profile-policy.js";
 import { TaskLifecycle } from "./security/task-lifecycle.js";
-import { createWindowsSandboxAdapter } from "./security/windows-sandbox.js";
 import { createHostShellAdapter, resolveHelperPath } from "./security/host-shell.js";
 import { createTrustedDirStore, type TrustedDirStore } from './security/trusted-dirs.js';
 import {
@@ -75,9 +77,17 @@ import {
 } from './security/approval-memory.js';
 import { loadSettings, loadApiKey, saveApiKey } from "./settings.js";
 import type { Logger } from "./logger.js";
+import { mainDir } from "./path-bases.js";
 import type { TaskAdmissionToken, TaskOwner } from "./security/task-lifecycle.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/** Deterministic radar first-tick offset (60s..180s) derived from dataDir|version; never touches the network. */
+export function radarInitialPeriodicDelayMs(dataDir: string, version: string): number {
+  const digest = createHash('sha256').update(`${dataDir}|${version}`).digest();
+  const min = 60_000;
+  const max = 180_000;
+  return min + (digest.readUInt32BE(0) % (max - min + 1));
+}
 
 export interface ProfileRuntime {
   profile: Awaited<ReturnType<typeof loadProfile>>;
@@ -168,8 +178,6 @@ export interface RuntimeSecurity {
   hostShellReport: HostShellProbeReport;
   trustedDirs: TrustedDirStore;
   approvalMemory: SessionApprovalMemory;
-  /** AppContainer prototype kept for research only; the main path never runs it. */
-  researchSandbox: WorkspaceSandboxAdapter;
   capabilityGateway: CapabilityGateway;
   platformReadyFor(action: SecurityAction): boolean;
 }
@@ -246,10 +254,10 @@ export function createKnowledgeSecretStore(
   };
 }
 
-function resolvePiRuntimeEntry(): string {
+export function resolvePiRuntimeEntry(): string {
   const explicit = process.env.SPARKII_PI_RUNTIME_ENTRY;
   if (explicit && existsSync(explicit)) return explicit;
-  return join(__dirname, "../pi-runtime/utility-entry.js");
+  return join(mainDir, "../pi-runtime/entry.js");
 }
 
 export async function assemble(opts: {
@@ -497,13 +505,109 @@ export async function assemble(opts: {
     secrets: keyring,
     clientVersion: opts.version ?? '0.0.0',
     onSecret: (secret: string) => {
+      const result: { ok: boolean; pending: string[]; failed: string[]; blocked?: boolean } = { ok: true, pending: [], failed: [] };
+      const anyBlocked = (): boolean => {
+        try {
+          const logger = opts.logger as unknown as { hasBlockingPrivacyCorruption?: () => boolean } | undefined;
+          const auditAny = audit as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+          const errorsAny = errors as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+          return Boolean(logger?.hasBlockingPrivacyCorruption?.() || auditAny.hasBlockingPrivacyCorruption?.() || errorsAny.hasBlockingPrivacyCorruption?.());
+        } catch { return true; }
+      };
+      const merge = (store: string, raw: unknown): void => {
+        if (raw && typeof raw === 'object') {
+          const value = raw as { ok?: unknown; pending?: unknown; failed?: unknown };
+          if (Array.isArray(value.pending)) result.pending.push(...value.pending.filter((item): item is string => typeof item === 'string' && item.length > 0));
+          if (Array.isArray(value.failed)) result.failed.push(...value.failed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+          if (value.ok === false && (!Array.isArray(value.failed) || value.failed.length === 0)) result.failed.push(store);
+        } else if (raw === false) {
+          result.failed.push(store);
+        }
+      };
       try {
-        const logger = opts.logger as unknown as { registerSecret?: (texts: string[]) => void } | undefined;
-        logger?.registerSecret?.([secret]);
-      } catch { /* 脱敏登记失败不阻断登录 */ }
-      try { audit.redactTexts([secret]); } catch { /* best effort */ }
-      try { errors.redactTexts([secret]); } catch { /* best effort */ }
-      try { chatSessions.registerRedactions([secret]); } catch { /* best effort */ }
+        const logger = opts.logger as unknown as {
+          registerSecretWithJournal?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] };
+          registerSecret?: (texts: string[]) => void;
+        } | undefined;
+        if (typeof logger?.registerSecretWithJournal === 'function') {
+          merge('logger', logger.registerSecretWithJournal([secret]));
+        } else if (typeof logger?.registerSecret === 'function') {
+          logger.registerSecret([secret]);
+        }
+      } catch { result.failed.push('logger'); }
+      try {
+        const auditAny = audit as unknown as { registerAndBackfill?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] } };
+        if (typeof auditAny.registerAndBackfill === 'function') merge('audit', auditAny.registerAndBackfill([secret]));
+        else audit.redactTexts([secret]);
+      } catch { result.failed.push('audit'); }
+      try {
+        const errorsAny = errors as unknown as { registerAndBackfill?: (texts: string[]) => { ok: boolean; pending?: string[]; failed?: string[] } };
+        if (typeof errorsAny.registerAndBackfill === 'function') merge('errors', errorsAny.registerAndBackfill([secret]));
+        else errors.redactTexts([secret]);
+      } catch { result.failed.push('errors'); }
+      try { chatSessions.registerRedactions([secret]); } catch { result.failed.push('chatSessions'); }
+      if (anyBlocked()) {
+        result.blocked = true;
+        if (!result.failed.length) result.failed.push('privacy');
+      }
+      result.ok = result.failed.length === 0 && !result.blocked;
+      return result;
+    },
+    hasPendingPrivacyWork: () => {
+      try {
+        const logger = opts.logger as unknown as { hasPendingScrub?: () => boolean; hasPendingPrivacyWork?: () => boolean } | undefined;
+        const auditAny = audit as unknown as { hasPendingBackfill?: () => boolean };
+        const errorsAny = errors as unknown as { hasPendingScrub?: () => boolean };
+        return Boolean(logger?.hasPendingScrub?.() || logger?.hasPendingPrivacyWork?.()
+          || auditAny.hasPendingBackfill?.() || errorsAny.hasPendingScrub?.());
+      } catch { return true; }
+    },
+    recoverPendingPrivacy: async () => {
+      const result: { ok: boolean; pending?: string[]; failed?: string[]; blocked?: boolean } = { ok: true, pending: [], failed: [] };
+      const pending = result.pending as string[];
+      const failed = result.failed as string[];
+      try {
+        const loggerBlock = opts.logger as unknown as { hasBlockingPrivacyCorruption?: () => boolean } | undefined;
+        const auditBlock = audit as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+        const errorsBlock = errors as unknown as { hasBlockingPrivacyCorruption?: () => boolean };
+        if (loggerBlock?.hasBlockingPrivacyCorruption?.() || auditBlock.hasBlockingPrivacyCorruption?.() || errorsBlock.hasBlockingPrivacyCorruption?.()) {
+          result.blocked = true;
+          result.ok = false;
+          failed.push('privacy');
+          return result;
+        }
+      } catch {
+        result.blocked = true;
+        result.ok = false;
+        failed.push('privacy');
+        return result;
+      }
+      const logger = opts.logger as unknown as {
+        hasPendingScrub?: () => boolean; flushPendingScrub?: () => Promise<void>; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
+      } | undefined;
+      try {
+        if (logger?.hasPendingScrub?.()) {
+          if (typeof logger.flushPendingScrub === 'function') await logger.flushPendingScrub();
+          else if (typeof logger.recoverPendingScrub === 'function') logger.recoverPendingScrub();
+          if (logger.hasPendingScrub?.()) pending.push('logger');
+        }
+      } catch { failed.push('logger'); }
+      try {
+        const auditAny = audit as unknown as { hasPendingBackfill?: () => boolean; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => Promise<void> };
+        if (auditAny.hasPendingBackfill?.()) {
+          if (typeof auditAny.recoverPendingScrub === 'function') await auditAny.recoverPendingScrub();
+          if (auditAny.hasPendingBackfill?.()) pending.push('audit');
+        }
+      } catch { failed.push('audit'); }
+      try {
+        const errorsAny = errors as unknown as { hasPendingScrub?: () => boolean; recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void };
+        if (errorsAny.hasPendingScrub?.()) {
+          if (typeof errorsAny.recoverPendingScrub === 'function') errorsAny.recoverPendingScrub();
+          if (errorsAny.hasPendingScrub?.()) pending.push('errors');
+        }
+      } catch { failed.push('errors'); }
+      result.ok = failed.length === 0 && !result.blocked;
+      return result;
     },
     ...(opts.logger ? { log: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => { void opts.logger!.log({ level, msg, ctx }); } } : {}),
     onChange: (view) => {
@@ -514,6 +618,7 @@ export async function assemble(opts: {
   const radarSyncCoordinator = new RadarSyncCoordinator({
     lifecycle: radarLifecycle,
     capabilities: radarCapabilities,
+    initialPeriodicDelayMs: radarInitialPeriodicDelayMs(opts.dataDir, opts.version ?? '0.0.0'),
     resolveAccount: () => platformRef.current?.resolveAccount() ?? { state: 'local', accountKey: 'local' },
     request: async (input) => {
       const hub = runtimeRef.current?.externalServices;
@@ -649,7 +754,18 @@ export async function assemble(opts: {
         cwd: process.cwd(),
       }),
     });
-    const hostShellReport = await hostShell.probe();
+    const hostShellReport = (): HostShellProbeReport => {
+      const available = hostShell.canRun();
+      return {
+        backend: HOST_SHELL_BACKEND,
+        status: available ? 'available' : 'unavailable',
+        executionBoundary: 'host',
+        version: HOST_SHELL_VERSION,
+        limitations: available
+          ? [...HOST_SHELL_LIMITATIONS]
+          : [HOST_SHELL_UNAVAILABLE, ...HOST_SHELL_LIMITATIONS],
+      };
+    };
     security = {
       pathProbe,
       protectedRoots,
@@ -672,15 +788,11 @@ export async function assemble(opts: {
       scratchParent: join(opts.dataDir, 'tasks'),
       bashPath: runtimePaths.bashPath,
       hostShell,
-      hostShellReport,
+      get hostShellReport(): HostShellProbeReport {
+        return hostShellReport();
+      },
       trustedDirs,
       approvalMemory,
-      // Research prototype only. Probing or running AppContainer is never a
-      // prerequisite for process.exec any more.
-      researchSandbox: createWindowsSandboxAdapter({
-        runtimeRoot: runtimePaths.portableGitDir,
-        resourcesPath: process.resourcesPath,
-      }),
       platformReadyFor: (action) =>
         action.capability === 'fs.read'
         || action.capability === 'fs.write'
@@ -689,7 +801,7 @@ export async function assemble(opts: {
         || action.capability === 'memory.write'
         || (
           action.capability === 'process.exec'
-          && hostShellReport.status === 'available'
+          && hostShell.canRun()
         ),
     };
   }
@@ -762,4 +874,79 @@ export async function assemble(opts: {
     );
   }
   return runtime;
+}
+
+/**
+ * P0-A 最小隐私恢复调度：首屏空闲后依次恢复各 store 的 pending journal 与旧 registry 一次性迁移；
+ * 失败可见并保留 pending 供下次有界周期重试（单飞防重入）。P1-4 后替换为统一 MaintenanceScheduler。
+ */
+export function schedulePrivacyRecovery(
+  deps: {
+    logger?: unknown;
+    audit?: unknown;
+    errors?: unknown;
+  },
+  opts: { delayMs?: number; retryIntervalMs?: number } = {},
+): () => void {
+  let cancelled = false;
+  let running = false;
+  const report = (store: string, error: unknown): void => {
+    try {
+      const logger = deps.logger as { onWriteError?: (op: 'scrub', err: unknown) => void } | undefined;
+      if (typeof logger?.onWriteError === 'function') {
+        logger.onWriteError('scrub', new Error(`privacy_recovery_failed:${store}`));
+      } else {
+        process.stderr.write(`[privacy-recovery] ${store} failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    } catch { /* best effort */ }
+  };
+  const run = async (): Promise<void> => {
+    if (cancelled || running) return;
+    running = true;
+    try {
+      const logger = deps.logger as {
+        hasPendingScrub?: () => boolean;
+        flushPendingScrub?: () => Promise<void>;
+      } | undefined;
+      try {
+        if (typeof logger?.flushPendingScrub === 'function'
+          && (typeof logger.hasPendingScrub !== 'function' || logger.hasPendingScrub())) {
+          await logger.flushPendingScrub();
+        }
+      } catch (error) { report('logger', error); }
+      try {
+        const audit = deps.audit as {
+          recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => Promise<void> | void;
+          hasPendingBackfill?: () => boolean;
+        } | undefined;
+        if (typeof audit?.recoverPendingScrub === 'function') {
+          if (typeof audit.hasPendingBackfill !== 'function' || audit.hasPendingBackfill()) {
+            await audit.recoverPendingScrub();
+          }
+        }
+      } catch (error) { report('audit', error); }
+      try {
+        const errors = deps.errors as {
+          recoverPendingScrub?: (opts?: { confirmCorrupt?: boolean }) => void;
+          hasPendingScrub?: () => boolean;
+        } | undefined;
+        if (typeof errors?.recoverPendingScrub === 'function') {
+          if (typeof errors.hasPendingScrub !== 'function' || errors.hasPendingScrub()) {
+            errors.recoverPendingScrub();
+          }
+        }
+      } catch (error) { report('errors', error); }
+    } finally {
+      running = false;
+    }
+  };
+  const boot = setTimeout(() => { void run(); }, opts.delayMs ?? 0);
+  boot.unref?.();
+  const interval = setInterval(() => { void run(); }, opts.retryIntervalMs ?? 60_000);
+  interval.unref?.();
+  return () => {
+    cancelled = true;
+    clearTimeout(boot);
+    clearInterval(interval);
+  };
 }

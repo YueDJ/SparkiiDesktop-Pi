@@ -28,6 +28,10 @@ export interface SweepResult { scanned: number; scrubbed: number; failed: ScrubF
 const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
 const DEFAULT_RETRY_DELAYS = [25, 50, 100, 200];
 
+function yieldToMainLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 export interface ScrubFileHandle {
   readFile(options: { encoding: 'utf8' }): Promise<string>;
   write(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesWritten: number }>;
@@ -333,6 +337,8 @@ export class KnowledgeScrubber {
       } else if (one.changed) {
         result.scrubbed += 1;
       }
+      // P1-4: yield between files so a large session tree never blocks the main loop.
+      await yieldToMainLoop();
     }
     if (policyDiagnostics.length > 0) {
       const codes: Record<string, number> = {};

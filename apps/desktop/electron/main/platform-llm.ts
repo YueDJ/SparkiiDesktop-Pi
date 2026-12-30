@@ -66,6 +66,15 @@ const defaultScheduler: PlatformLlmScheduler = {
   },
 };
 
+export interface PlatformLlmSecretResult {
+  ok: boolean;
+  pending?: string[];
+  failed?: string[];
+  blocked?: boolean;
+}
+
+export type PlatformLlmOnSecret = (secret: string) => void | boolean | PlatformLlmSecretResult;
+
 export interface PlatformLlmOptions {
   platform: PlatformLlmSessionLike;
   secrets: PlatformLlmSecretStore;
@@ -75,7 +84,11 @@ export interface PlatformLlmOptions {
   scheduler?: PlatformLlmScheduler;
   log?: (level: 'info' | 'warn' | 'error', msg: string, ctx?: Record<string, unknown>) => void;
   /** 领取到平台 Key 时立即登记到隐私脱敏（logger/audit/error/chat-store）。 */
-  onSecret?: (secret: string) => void;
+  onSecret?: PlatformLlmOnSecret;
+  /** 检查各 store 是否仍有待回填的隐私挂起工作（P0-2 周期/刷新重试）。 */
+  hasPendingPrivacyWork?: () => boolean;
+  /** 单飞恢复 pending 隐私工作；不重复冻结/重写 pending。 */
+  recoverPendingPrivacy?: () => Promise<void | PlatformLlmSecretResult> | void | PlatformLlmSecretResult;
   onChange?: (view: PlatformLlmView) => void;
   requestTimeoutMs?: number;
   pingTimeoutMs?: number;
@@ -194,6 +207,16 @@ export class PlatformLlmController {
   private key: string | null = null;
   /** 当前 config/key 所属的账号代际标识（非秘密）。 */
   private owner: string | undefined;
+  /** 已成功完成 onSecret 登记的 key/owner（仅内存）。 */
+  private registeredKey?: string;
+  private registeredOwner?: string;
+  /** 已成功写入 keyring 的 key/owner（仅内存；两条都成功才匹配）。 */
+  private persistedKey?: string;
+  private persistedOwner?: string;
+  private privacyPending = false;
+  private privacyBlocked = false;
+  private privacyBlockedWarned = false;
+  private pendingPrivacyRetryPromise: Promise<void> | null = null;
   private localMode = false;
   private disconnectId = 0;
   private recoverySeq = 0;
@@ -305,6 +328,14 @@ export class PlatformLlmController {
     this.key = null;
     this.config = null;
     this.owner = undefined;
+    this.registeredKey = undefined;
+    this.registeredOwner = undefined;
+    this.persistedKey = undefined;
+    this.persistedOwner = undefined;
+    this.privacyPending = false;
+    this.privacyBlocked = false;
+    this.privacyBlockedWarned = false;
+    this.pendingPrivacyRetryPromise = null;
     this.localMode = false;
     this.pingFailures = 0;
     this.pingSuccesses = 0;
@@ -508,29 +539,144 @@ export class PlatformLlmController {
   private async deleteStoredKey(): Promise<void> {
     try { await this.options.secrets.delete(PLATFORM_LLM_KEY); } catch { /* best effort */ }
     try { await this.options.secrets.delete(PLATFORM_LLM_KEY_OWNER); } catch { /* best effort */ }
+    this.persistedKey = undefined;
+    this.persistedOwner = undefined;
+    this.registeredKey = undefined;
+    this.registeredOwner = undefined;
+    this.privacyPending = false;
+    this.privacyBlocked = false;
+    this.privacyBlockedWarned = false;
   }
 
-  private registerSecret(key: string): void {
-    if (!key) return;
-    try { this.options.onSecret?.(key); } catch (error) {
-      this.options.log?.('warn', 'platform_llm_secret_register_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+  private normalizeSecretResult(raw: void | boolean | PlatformLlmSecretResult): PlatformLlmSecretResult {
+    if (raw === undefined) return { ok: true, pending: [], failed: [] };
+    if (typeof raw === 'boolean') return { ok: raw, pending: [], failed: raw ? [] : ['onSecret'] };
+    const failed = Array.isArray(raw.failed) ? raw.failed.filter((item): item is string => typeof item === 'string') : [];
+    const pending = Array.isArray(raw.pending) ? raw.pending.filter((item): item is string => typeof item === 'string') : [];
+    const blocked = raw.blocked === true;
+    const ok = raw.ok === true && failed.length === 0 && !blocked;
+    return { ok, pending, failed, ...(blocked ? { blocked: true } : {}) };
+  }
+
+  private warnSecretRegisterFailed(detail?: string): void {
+    this.options.log?.('warn', 'platform_llm_secret_register_failed', {
+      ...(detail ? { error: detail } : {}),
+    });
+  }
+
+  private registerSecret(key: string, owner?: string): PlatformLlmSecretResult {
+    if (!key) return { ok: true, pending: [], failed: [] };
+    try {
+      const result = this.normalizeSecretResult(this.options.onSecret?.(key));
+      if (result.blocked) {
+        this.privacyBlocked = true;
+        this.privacyPending = false;
+        if (!this.privacyBlockedWarned) {
+          this.privacyBlockedWarned = true;
+          this.warnSecretRegisterFailed((result.failed ?? ['privacy']).join(','));
+        }
+        return result;
+      }
+      if (!result.ok || (result.failed && result.failed.length > 0)) {
+        this.warnSecretRegisterFailed((result.failed ?? []).join(','));
+        this.privacyPending = false;
+        return result;
+      }
+      this.privacyBlocked = false;
+      this.privacyBlockedWarned = false;
+      this.registeredKey = key;
+      if (owner !== undefined) this.registeredOwner = owner;
+      this.privacyPending = (result.pending ?? []).length > 0;
+      return result;
+    } catch (error) {
+      this.warnSecretRegisterFailed(error instanceof Error ? error.message : String(error));
+      this.privacyPending = false;
+      return { ok: false, pending: [], failed: ['onSecret'] };
     }
+  }
+
+  private hasPendingPrivacyWork(): boolean {
+    if (this.options.hasPendingPrivacyWork) {
+      try { return Boolean(this.options.hasPendingPrivacyWork()); } catch { return true; }
+    }
+    return this.privacyPending;
+  }
+
+  private async recoverPendingPrivacy(): Promise<void> {
+    if (this.pendingPrivacyRetryPromise) return this.pendingPrivacyRetryPromise;
+    const task = (async () => {
+      try {
+        if (this.options.recoverPendingPrivacy) {
+          const result = this.normalizeSecretResult(await this.options.recoverPendingPrivacy());
+          if (result.blocked) {
+            this.privacyBlocked = true;
+            this.privacyPending = false;
+            if (!this.privacyBlockedWarned) {
+              this.privacyBlockedWarned = true;
+              this.warnSecretRegisterFailed((result.failed ?? ['privacy']).join(','));
+            }
+            return;
+          }
+          if (!result.ok) this.warnSecretRegisterFailed((result.failed ?? []).join(','));
+          this.privacyPending = (result.pending ?? []).length > 0;
+          return;
+        }
+        if (this.privacyPending && this.key) {
+          const result = this.normalizeSecretResult(this.options.onSecret?.(this.key));
+          if (!result.ok) this.warnSecretRegisterFailed((result.failed ?? []).join(','));
+          this.privacyPending = (result.pending ?? []).length > 0;
+        }
+      } catch (error) {
+        this.warnSecretRegisterFailed(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    const wrapped = task.finally(() => {
+      if (this.pendingPrivacyRetryPromise === wrapped) this.pendingPrivacyRetryPromise = null;
+    });
+    this.pendingPrivacyRetryPromise = wrapped;
+    return wrapped;
   }
 
   private async storeKey(key: string, owner: string): Promise<void> {
     this.key = key;
     this.owner = owner;
-    this.registerSecret(key);
-    try {
-      await this.options.secrets.set(PLATFORM_LLM_KEY, key);
-      await this.options.secrets.set(PLATFORM_LLM_KEY_OWNER, owner);
-    } catch (error) {
-      // DPAPI 不可用时只留进程内存，绝不退化为明文落盘。
-      this.options.log?.('warn', 'platform_llm_key_persist_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+    if (this.privacyBlocked) {
+      if (this.hasPendingPrivacyWork()) return;
+      this.privacyBlocked = false;
+      this.privacyBlockedWarned = false;
+    }
+    const registeredMatches = this.registeredKey === key && this.registeredOwner === owner;
+    if (!registeredMatches) {
+      this.registerSecret(key, owner);
+    } else if (this.hasPendingPrivacyWork()) {
+      void this.recoverPendingPrivacy();
+    }
+    const needPersist = !(this.persistedKey === key && this.persistedOwner === owner);
+    if (needPersist) {
+      let allOk = true;
+      try {
+        await this.options.secrets.set(PLATFORM_LLM_KEY, key);
+      } catch (error) {
+        allOk = false;
+        this.options.log?.('warn', 'platform_llm_key_persist_failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      try {
+        await this.options.secrets.set(PLATFORM_LLM_KEY_OWNER, owner);
+      } catch (error) {
+        allOk = false;
+        this.options.log?.('warn', 'platform_llm_key_persist_failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (allOk) {
+        this.persistedKey = key;
+        this.persistedOwner = owner;
+      } else {
+        this.persistedKey = undefined;
+        this.persistedOwner = undefined;
+      }
     }
   }
 
@@ -544,7 +690,12 @@ export class PlatformLlmController {
         await this.deleteStoredKey();
         return null;
       }
-      this.registerSecret(storedKey);
+      if (this.privacyBlocked && this.hasPendingPrivacyWork()) return storedKey;
+      if (this.registeredKey === storedKey && this.registeredOwner === owner) {
+        if (this.hasPendingPrivacyWork()) void this.recoverPendingPrivacy();
+        return storedKey;
+      }
+      this.registerSecret(storedKey, owner);
       return storedKey;
     } catch {
       return null;
@@ -614,6 +765,7 @@ export class PlatformLlmController {
     if (this.maintenancePromise) return this.maintenancePromise;
     this.maintenancePromise = (async () => {
       try {
+        if (this.hasPendingPrivacyWork()) void this.recoverPendingPrivacy();
         const result = await this.options.platform.bootstrap();
         if (result === 'auth' || result === 'no-session') {
           await this.clearForLogout();

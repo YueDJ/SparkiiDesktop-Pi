@@ -1,8 +1,37 @@
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { ResourceScope, SecurityRisk } from './security/types.js';
+import {
+  DEFAULT_MARKERS,
+  findMatches,
+  fingerprintText,
+  redactWithSnapshot,
+  registerTexts,
+  registryFingerprintParts,
+  snapshotFromParts,
+  solveMarker,
+  sortPatterns,
+  type RedactionPattern,
+  type RedactionSnapshot,
+  type RegisterResult,
+} from './redaction-core.js';
+import {
+  finalizeScrubGeneration,
+  inspectScrub,
+  mergePendingData,
+  privacyJournalCorruptError,
+  privacyPendingUnknownError,
+  quarantineResidualFiles,
+  scrubPaths,
+  withPendingGeneration,
+  writePendingSequence,
+  writeScrubState,
+  yieldToMain,
+  type PendingData,
+  type ScrubInspection,
+} from './scrub-state.js';
 
 export interface AuditEvent {
   id: string; ts: number; actor: string; action: string;
@@ -39,10 +68,6 @@ interface AuditRow {
   event_count: number | null; first_ts: number | null; coalesce_key: string | null;
 }
 
-interface RedactionPattern {
-  hash: string;
-  length: number;
-}
 
 /**
  * 一次算好、整条查询复用的脱敏上下文。
@@ -53,13 +78,7 @@ interface RedactionPattern {
  * 每行约 6.9 个非空文本字段 = 585,374 次调用，实测 10.66 秒——打开审计卡死的唯一主因。
  * 现在上下文按实例缓存，一次查询只算一次（同一份 mapping 从 11,642 ms 降到 24 ms）。
  */
-interface RedactionContext {
-  patterns: RedactionPattern[];
-  characters: Set<string>;
-  marker: string;
-}
-
-const DEFAULT_MARKERS = ['[已删除]', '[REDACTED]', '[removed]'] as const;
+type RedactionContext = RedactionSnapshot;
 
 /** 审计主表与配套登记表；主库和归档库共用同一份 schema，归档之后能直接当审计库打开。 */
 const AUDIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS audit (
@@ -185,34 +204,7 @@ const TEXT_COLUMNS = [
 ] as const;
 
 function fingerprint(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-/** Keep Audit/Gate variants aligned with PrivacyRedactions, including each physical-line fragment. */
-function redactionVariants(value: string): string[] {
-  const variants = [value, JSON.stringify(value).slice(1, -1)];
-  if (/[\r\n]/.test(value)) {
-    for (const fragment of value.split(/\r\n|\r|\n/).filter(Boolean)) {
-      variants.push(fragment, JSON.stringify(fragment).slice(1, -1));
-    }
-  }
-  return variants;
-}
-
-function findMatches(text: string, patterns: RedactionPattern[]): Array<{ start: number; length: number }> {
-  const byLength = new Map<number, Set<string>>();
-  for (const pattern of patterns) {
-    const hashes = byLength.get(pattern.length) ?? new Set<string>();
-    hashes.add(pattern.hash);
-    byLength.set(pattern.length, hashes);
-  }
-  const matches: Array<{ start: number; length: number }> = [];
-  for (const [length, hashes] of byLength) {
-    for (let start = 0; start + length <= text.length; start += 1) {
-      if (hashes.has(fingerprint(text.slice(start, start + length)))) matches.push({ start, length });
-    }
-  }
-  return matches.sort((a, b) => b.length - a.length || a.start - b.start);
+  return fingerprintText(value);
 }
 
 /** 本地日桶（YYYY-MM-DD）：聚合窗口按天切，跨日不合并，否则「什么时候读的」就糊了。 */
@@ -225,6 +217,46 @@ function dayBucket(ts: number): string {
 /** 聚合键：同一天、同一会话、同一动作、同一资源 = 同一行。 */
 export function auditCoalesceKey(row: Pick<AuditEvent, 'ts' | 'action'> & { sessionId?: string; resource?: string }): string {
   return `${dayBucket(row.ts)}|${row.sessionId ?? ''}|${row.action}|${row.resource ?? ''}`;
+}
+
+/** Deterministic aggregate row id (V3-B2): sha256(day|session|action|resource) first 32 hex. */
+function coalesceAggregateId(day: string, sessionId: string | null, action: string, resource: string | null): string {
+  const digest = createHash('sha256')
+    .update(`${day}|${sessionId ?? ''}|${action}|${resource ?? ''}`)
+    .digest('hex')
+    .slice(0, 32);
+  return `coalesce-v1-${digest}`;
+}
+
+/** Same ordering as SQLite BINARY MAX(actor) (UTF-8 byte order, not JS UTF-16). */
+function compareUtf8(left: string, right: string): number {
+  return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
+}
+
+function maxUtf8Actor(current: string | null | undefined, candidate: string | null | undefined): string {
+  if (current === null || current === undefined) return candidate ?? '';
+  if (candidate === null || candidate === undefined) return current;
+  return compareUtf8(current, candidate) >= 0 ? current : candidate;
+}
+
+const ARCHIVE_DIR_LOCKS = new Map<string, Promise<unknown>>();
+
+function archiveLockKey(dir: string): string {
+  const abs = resolve(dir);
+  return process.platform === 'win32' ? abs.replace(/\\/g, '/').toLowerCase() : abs;
+}
+
+async function withArchiveDirLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const key = archiveLockKey(dir);
+  const previous = ARCHIVE_DIR_LOCKS.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(fn);
+  const tail = run.catch(() => undefined);
+  ARCHIVE_DIR_LOCKS.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (ARCHIVE_DIR_LOCKS.get(key) === tail) ARCHIVE_DIR_LOCKS.delete(key);
+  }
 }
 
 function mapRow(r: AuditRow): AuditEvent {
@@ -255,8 +287,15 @@ export class AuditStore {
   private registryPatterns: RedactionPattern[] = [];
   private registryCharacters = new Set<string>();
   private blocked = false;
-  /** 脱敏上下文缓存；登记表 / 登记文件变化时由 invalidateRedactions() 置空。 */
-  private redactionCache: RedactionContext | null = null;
+  private readonly scrubBasePath: string;
+  private readonly inMemory: boolean;
+  private memoryCompletedGeneration = 0;
+  private memoryCompletedFingerprint = '';
+  private memoryPending: PendingData | null = null;
+  private lastInspection: ScrubInspection | null = null;
+  private pendingScrubPromise: Promise<void> | null = null;
+  private pendingBackfillPromise: Promise<number> | null = null;
+  private reportedWarningKey = '';
   /**
    * 分面聚合缓存。facets 是**计数器**（下拉里的括号数字），不是行数据；
    * 真机上一次聚合扫描是 84.5k 行 / 118 ms，而翻页、切筛选都会再要一次。
@@ -268,6 +307,8 @@ export class AuditStore {
   constructor(file: string) {
     this.dbPath = file;
     this.registryFile = `${file}.privacy-redactions.json`;
+    this.scrubBasePath = `${file}.scrub`;
+    this.inMemory = file === ':memory:';
     this.loadRegistry();
     this.db = new Database(file);
     this.db.pragma('secure_delete = ON');
@@ -357,63 +398,172 @@ export class AuditStore {
     if (this.blocked) throw new Error('审计隐私写入阻断标记仍生效');
   }
 
+  private reportWarningOnce(error: Error & { code?: string }): void {
+    const key = `${error.code ?? ''}:${error.message}`;
+    if (key === this.reportedWarningKey) return;
+    this.reportedWarningKey = key;
+    try { console.error(`[audit-private] ${error.message}`); } catch { /* best effort */ }
+  }
+
   private persistRegistry(patterns: RedactionPattern[], characters: Set<string>): void {
+    const sortedPatterns = sortPatterns(patterns);
+    const sortedCharacters = [...characters].sort();
     if (this.registryFile === ':memory:.privacy-redactions.json') {
-      this.registryPatterns = patterns;
-      this.registryCharacters = characters;
-      this.invalidateRedactions();
+      this.registryPatterns = sortedPatterns;
+      this.registryCharacters = new Set(sortedCharacters);
+      this.blocked = false;
       return;
     }
     try {
       mkdirSync(dirname(this.registryFile), { recursive: true });
       const temp = join(dirname(this.registryFile), `.audit-${randomUUID()}.tmp`);
       try {
-        writeFileSync(temp, JSON.stringify({ patterns, characters: [...characters] }), { flag: 'wx', mode: 0o600 });
+        writeFileSync(temp, JSON.stringify({ patterns: sortedPatterns, characters: sortedCharacters }), { flag: 'wx', mode: 0o600 });
         renameSync(temp, this.registryFile);
         const info = lstatSync(this.registryFile, { bigint: true });
         if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) throw new Error('审计隐私登记文件不安全');
       } finally {
         rmSync(temp, { force: true });
       }
-      this.registryPatterns = patterns;
-      this.registryCharacters = characters;
-      this.invalidateRedactions();
+      this.registryPatterns = sortedPatterns;
+      this.registryCharacters = new Set(sortedCharacters);
+      this.blocked = false;
     } catch (error) {
       this.blocked = true;
       throw error;
     }
   }
 
-  /**
-   * 
-   * 脱敏上下文的唯一构造点。patterns / characters / marker 三者同源（两张登记表 + 登记文件），
-   * 以前每次调用都重查一遍；现在一次查询只算一次。
-   */
-  private redactions(): RedactionContext {
-    if (this.redactionCache) return this.redactionCache;
-    const patterns = this.loadPatterns();
-    const characters = this.loadCharacters();
-    this.redactionCache = { patterns, characters, marker: this.solveMarker(patterns, characters, DEFAULT_MARKERS) };
-    return this.redactionCache;
+  private loadPersistentPatterns(): RedactionPattern[] {
+    return sortPatterns([
+      ...this.registryPatterns,
+      ...(this.db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all() as RedactionPattern[]),
+    ]);
   }
 
-  private invalidateRedactions(): void {
-    this.redactionCache = null;
-  }
-
-  private loadPatterns(): RedactionPattern[] {
-    this.assertUnblocked();
-    return [...new Map([...this.registryPatterns, ...this.db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all() as RedactionPattern[]]
-      .map((pattern) => [`${pattern.hash}:${pattern.length}`, pattern])).values()]
-      .sort((a, b) => b.length - a.length);
-  }
-
-  private loadCharacters(): Set<string> {
-    this.assertUnblocked();
+  private loadPersistentCharacters(): Set<string> {
     return new Set([
       ...this.registryCharacters,
       ...(this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash),
     ]);
+  }
+
+  private persistentFingerprint(): string {
+    return registryFingerprintParts(this.loadPersistentPatterns(), this.loadPersistentCharacters(), false);
+  }
+
+  private inspectPrivacyState(): {
+    inspection: ScrubInspection;
+    pendingUnknown: boolean;
+    journalCorrupt: boolean;
+    pending: PendingData | null;
+    persistentPatterns: RedactionPattern[];
+    persistentCharacters: Set<string>;
+    persistentFingerprint: string;
+    registryHasPatterns: boolean;
+    completionMarkerMatches: boolean;
+    needsMigration: boolean;
+    liveSnapshot: RedactionSnapshot;
+  } {
+    const persistentPatterns = this.loadPersistentPatterns();
+    const persistentCharacters = this.loadPersistentCharacters();
+    const persistentFingerprint = registryFingerprintParts(persistentPatterns, persistentCharacters, false);
+    const inspection: ScrubInspection = this.inMemory
+      ? {
+        case: 'none',
+        pendingFilesExist: false,
+        completionResidual: false,
+        completionCleanupFailed: false,
+        pendingUnknown: false,
+        journalCorrupt: false,
+        pendingCopyCorrupt: false,
+        markerPresent: false,
+        validCopies: [],
+        stateExists: false,
+        residuals: [],
+        residualFiles: [],
+        maxGeneration: this.memoryCompletedGeneration,
+        nextGeneration: this.memoryCompletedGeneration + 1,
+      }
+      : inspectScrub(this.scrubBasePath, persistentFingerprint, {
+        cleanupCompletionResidual: true,
+        onCleanupError: () => {
+          const error = new Error('隐私脱敏完成残留清理失败') as Error & { code?: string };
+          error.code = 'PRIVACY_SCRUB_CLEANUP_FAILED';
+          this.reportWarningOnce(error);
+        },
+      });
+    this.lastInspection = inspection;
+    let pending = inspection.case === 'B' ? inspection.pending ?? null : null;
+    if (!pending && inspection.case === 'C' && inspection.validCopies.length > 0) {
+      for (const copy of inspection.validCopies) pending = mergePendingData(pending, copy);
+    }
+    if (this.memoryPending) {
+      const hasParts = this.memoryPending.pendingPatterns.length > 0 || this.memoryPending.pendingCharacters.length > 0
+        || this.memoryPending.pendingPhysicalNewline || this.memoryPending.operations.length > 0
+        || this.memoryPending.sessionIdHashes.length > 0;
+      if (hasParts) pending = mergePendingData(pending, this.memoryPending);
+    }
+    if (!pending && this.memoryPending) {
+      const patternKeys = new Set(persistentPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+      const covered = this.memoryPending.pendingPatterns.every((pattern) => patternKeys.has(`${pattern.length}:${pattern.hash}`))
+        && this.memoryPending.pendingCharacters.every((character) => persistentCharacters.has(character))
+        && (!this.memoryPending.pendingPhysicalNewline || false)
+        && this.memoryPending.operations.length === 0;
+      if (covered) this.memoryPending = null;
+    }
+    const pendingUnknown = inspection.pendingUnknown;
+    const journalCorrupt = inspection.journalCorrupt;
+    if (pendingUnknown) this.reportWarningOnce(privacyPendingUnknownError());
+    else if (journalCorrupt) this.reportWarningOnce(privacyJournalCorruptError());
+    const patterns = [...persistentPatterns, ...(pending?.pendingPatterns ?? [])];
+    const characters = new Set<string>([...persistentCharacters, ...(pending?.pendingCharacters ?? [])]);
+    const physicalNewline = pending?.pendingPhysicalNewline ?? false;
+    const liveSnapshot = snapshotFromParts(patterns, characters, physicalNewline, { markerError: '无法生成安全的审计脱敏标记' });
+    const registryHasPatterns = persistentPatterns.length > 0 || persistentCharacters.size > 0;
+    const completionMarkerMatches = !registryHasPatterns || (this.inMemory
+      ? this.memoryCompletedFingerprint === persistentFingerprint
+        && this.memoryCompletedGeneration >= inspection.maxGeneration
+      : Boolean(
+        inspection.state
+        && inspection.state.registryFingerprint === persistentFingerprint
+        && inspection.state.completedGeneration >= inspection.maxGeneration,
+      ));
+    const needsMigration = registryHasPatterns && (inspection.pendingFilesExist || !completionMarkerMatches);
+    return {
+      inspection,
+      pendingUnknown,
+      journalCorrupt,
+      pending,
+      persistentPatterns,
+      persistentCharacters,
+      persistentFingerprint,
+      registryHasPatterns,
+      completionMarkerMatches,
+      needsMigration,
+      liveSnapshot,
+    };
+  }
+
+  /**
+   * 脱敏上下文的唯一构造点：持久化 registry/DB ∪ 有效 pending 副本 ∪ 进程内 pending。
+   */
+  private redactions(): RedactionContext {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    return state.liveSnapshot;
+  }
+
+  private invalidateRedactions(): void {
+    /* 每次读取按需重建 live snapshot，无需显式缓存失效 */
+  }
+
+  private loadPatterns(): RedactionPattern[] {
+    return this.redactions().patterns;
+  }
+
+  private loadCharacters(): Set<string> {
+    return this.redactions().characters;
   }
 
   private patterns(): RedactionPattern[] {
@@ -421,26 +571,14 @@ export class AuditStore {
   }
 
   marker(candidates: readonly string[] = DEFAULT_MARKERS): string {
-    if (candidates === DEFAULT_MARKERS) return this.redactions().marker;
-    return this.solveMarker(this.loadPatterns(), this.loadCharacters(), candidates);
-  }
-
-  private solveMarker(patterns: RedactionPattern[], characters: Set<string>, candidates: readonly string[]): string {
-    const safe = (candidate: string): boolean => candidate.length > 0
-      && Array.from(candidate).every((character) => !characters.has(fingerprint(character)))
-      && findMatches(candidate, patterns).length === 0;
-    const named = candidates.find(safe);
-    if (named) return named;
-    for (let codePoint = 0x25a0; codePoint <= 0x10ffff; codePoint += 1) {
-      if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue;
-      const candidate = String.fromCodePoint(codePoint).repeat(3);
-      if (safe(candidate)) return candidate;
-    }
-    throw new Error('无法生成安全的审计脱敏标记');
+    const ctx = this.redactions();
+    if (candidates === DEFAULT_MARKERS) return ctx.marker;
+    return solveMarker(ctx.patterns, ctx.characters, candidates);
   }
 
   contains(text: string): boolean {
-    return findMatches(text, this.redactions().patterns).length > 0;
+    const ctx = this.redactions();
+    return findMatches(text, ctx.patterns).length > 0;
   }
 
   private containsValueWithPatterns(value: unknown, patterns: RedactionPattern[]): boolean {
@@ -481,24 +619,7 @@ export class AuditStore {
   }
 
   private redact(text: string, ctx: RedactionContext = this.redactions()): string {
-    const { patterns, marker } = ctx;
-    if (!patterns.length || !text) return text;
-    const matches = findMatches(text, patterns);
-    const selected: Array<{ start: number; length: number }> = [];
-    for (const match of matches) {
-      if (selected.some((other) => match.start < other.start + other.length && other.start < match.start + match.length)) continue;
-      selected.push(match);
-    }
-    selected.sort((a, b) => a.start - b.start);
-    let output = '';
-    let cursor = 0;
-    for (const match of selected) {
-      output += text.slice(cursor, match.start) + marker;
-      cursor = match.start + match.length;
-    }
-    output += text.slice(cursor);
-    if (findMatches(output, patterns).length) throw new Error('审计脱敏输出仍包含登记模式');
-    return output;
+    return redactWithSnapshot(ctx, text, ctx.marker, '审计脱敏输出仍包含登记模式');
   }
 
   private mapRow(row: AuditRow, ctx: RedactionContext = this.redactions()): AuditEvent {
@@ -534,6 +655,24 @@ export class AuditStore {
       @sessionId, @taskId, @actionId, @ruleId, @capability, @payloadHash,
       @platform, @sandboxVersion, @risk, @scope, @eventCount, @firstTs, @coalesceKey
     )`;
+
+  /** Idempotent archive write (B8): id conflict overwrites all columns with the current main row. */
+  private static readonly ARCHIVE_UPSERT_SQL = `INSERT INTO audit (
+      id, ts, actor, action, resource, payload_summary, decision, model_route,
+      session_id, task_id, action_id, rule_id, capability, payload_hash,
+      platform, sandbox_version, risk, scope, event_count, first_ts, coalesce_key
+    ) VALUES (
+      @id, @ts, @actor, @action, @resource, @payloadSummary, @decision, @modelRoute,
+      @sessionId, @taskId, @actionId, @ruleId, @capability, @payloadHash,
+      @platform, @sandboxVersion, @risk, @scope, @eventCount, @firstTs, @coalesceKey
+    ) ON CONFLICT(id) DO UPDATE SET
+      ts = excluded.ts, actor = excluded.actor, action = excluded.action, resource = excluded.resource,
+      payload_summary = excluded.payload_summary, decision = excluded.decision, model_route = excluded.model_route,
+      session_id = excluded.session_id, task_id = excluded.task_id, action_id = excluded.action_id,
+      rule_id = excluded.rule_id, capability = excluded.capability, payload_hash = excluded.payload_hash,
+      platform = excluded.platform, sandbox_version = excluded.sandbox_version, risk = excluded.risk,
+      scope = excluded.scope, event_count = excluded.event_count, first_ts = excluded.first_ts,
+      coalesce_key = excluded.coalesce_key`;
 
   private insertParams(full: AuditEvent, coalesceKey: string | null): Record<string, unknown> {
     return {
@@ -755,41 +894,383 @@ export class AuditStore {
     this.facetCache = { at: Date.now(), counts };
     return counts;
   }
-  redactTexts(texts: string[]): number {
-    const values = [...new Set(texts.filter((text) => text.length > 0))];
-    if (!values.length) return 0;
-    const variants = values.flatMap(redactionVariants);
-    const patterns = [...new Map(variants.filter((value) => value.length > 0)
-      .map((value) => [`${fingerprint(value)}:${value.length}`, { hash: fingerprint(value), length: value.length }])).values()]
-      .sort((a, b) => b.length - a.length);
-    const characters = new Set([...this.registryCharacters, ...values.flatMap((value) => Array.from(value)).map(fingerprint)]);
-    this.persistRegistry([...new Map([...this.registryPatterns, ...patterns]
-      .map((pattern) => [`${pattern.hash}:${pattern.length}`, pattern])).values()].sort((a, b) => b.length - a.length), characters);
-    let changed = 0;
+  private buildRegistrationPlan(texts: string[], options: { operation?: string } = {}): {
+    skip: boolean;
+    pending: PendingData | null;
+    generation?: number;
+    snapshot: RedactionSnapshot;
+    expectedFingerprint: string;
+    registration: RegisterResult;
+    hadPendingBefore: boolean;
+  } {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    if (state.journalCorrupt) throw privacyJournalCorruptError();
+    const values = [...new Set(texts.filter((text) => typeof text === 'string' && text.length > 0))];
+    const registration = registerTexts(state.liveSnapshot, values);
+    const effectiveChanged = registration.patternsChanged || registration.charactersChanged;
+    const existingPending = state.pending;
+    const migrationNeeded = state.needsMigration || (state.registryHasPatterns && !state.completionMarkerMatches);
+    if (!effectiveChanged && !existingPending && !migrationNeeded && !this.memoryPending) {
+      return {
+        skip: true,
+        pending: null,
+        snapshot: state.liveSnapshot,
+        expectedFingerprint: state.persistentFingerprint,
+        registration,
+        hadPendingBefore: false,
+      };
+    }
+    const needNewGeneration = effectiveChanged || !existingPending;
+    let pending: PendingData | null;
+    let generation: number | undefined;
+    const proposedSnapshot = registration.snapshot;
+    if (needNewGeneration) {
+      generation = Math.max(
+        state.inspection.nextGeneration,
+        (existingPending?.generation ?? 0) + 1,
+        (state.inspection.state?.completedGeneration ?? 0) + 1,
+        this.memoryCompletedGeneration + 1,
+      );
+      const operation = effectiveChanged ? (options.operation ?? 'secrets') : 'migration';
+      const diskPatternKeys = new Set(state.persistentPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+      const deltaPatterns = proposedSnapshot.patterns.filter((pattern) => !diskPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+      const deltaCharacters = [...proposedSnapshot.characters].filter((character) => !state.persistentCharacters.has(character));
+      pending = withPendingGeneration(existingPending, generation, {
+        operation,
+        patterns: deltaPatterns,
+        characters: deltaCharacters,
+        physicalNewline: proposedSnapshot.physicalNewline,
+        freezeCount: existingPending?.freezeCount ?? 0,
+      });
+      if (!this.inMemory) writePendingSequence(scrubPaths(this.scrubBasePath), pending, existingPending);
+      this.memoryPending = pending;
+    } else {
+      pending = existingPending;
+      generation = pending?.generation;
+    }
+    const allPatterns = sortPatterns([
+      ...state.persistentPatterns,
+      ...(pending?.pendingPatterns ?? []),
+      ...proposedSnapshot.patterns,
+    ]);
+    const allCharacters = new Set<string>([
+      ...state.persistentCharacters,
+      ...(pending?.pendingCharacters ?? []),
+      ...proposedSnapshot.characters,
+    ]);
+    const physicalNewline = pending?.pendingPhysicalNewline ?? proposedSnapshot.physicalNewline;
+    const registryDiffers = registryFingerprintParts(
+      this.registryPatterns, this.registryCharacters, false,
+    ) !== registryFingerprintParts(allPatterns, allCharacters, false);
+    if (registryDiffers) this.persistRegistry(allPatterns, allCharacters);
+    const dbPatterns = this.db.prepare('SELECT hash, length FROM audit_redactions').all() as RedactionPattern[];
+    const dbChars = new Set((this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash));
+    const dbPatternKeys = new Set(dbPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+    const missingPatterns = allPatterns.filter((pattern) => !dbPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+    const missingCharacters = [...allCharacters].filter((character) => !dbChars.has(character));
+    if (missingPatterns.length || missingCharacters.length) {
+      this.db.transaction(() => {
+        const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
+        const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
+        for (const pattern of missingPatterns) insert.run(pattern.hash, pattern.length);
+        for (const character of missingCharacters) insertCharacter.run(character);
+      })();
+    }
+    const expectedFingerprint = registryFingerprintParts(allPatterns, allCharacters, false);
+    const snapshot = snapshotFromParts(allPatterns, allCharacters, physicalNewline, { markerError: '无法生成安全的审计脱敏标记' });
+    return {
+      skip: false,
+      pending: pending ?? null,
+      ...(generation !== undefined ? { generation } : {}),
+      snapshot,
+      expectedFingerprint,
+      registration,
+      hadPendingBefore: Boolean(existingPending),
+    };
+  }
+
+  private updateAuditColumnChunk(column: typeof TEXT_COLUMNS[number], rows: Array<{ __rid: number; id: string; value: string }>, snapshot: RedactionSnapshot, stats: { changed: number; chunks?: number }): void {
+    const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
     this.db.transaction(() => {
-      const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
-      const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
-      for (const pattern of patterns) insert.run(pattern.hash, pattern.length);
-      for (const character of values.flatMap((value) => Array.from(value))) insertCharacter.run(fingerprint(character));
-      // 登记表刚变过，上下文必须重算（否则回填和后续读取还是用旧的模式集）。
-      this.invalidateRedactions();
-      const ctx = this.redactions();
-      const columns = TEXT_COLUMNS;
-      for (const column of columns) {
-        const rows = this.db.prepare(`SELECT id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL`).all() as Array<{ id: string; value: string }>;
-        const update = this.db.prepare(`UPDATE audit SET ${column} = ? WHERE id = ?`);
-        for (const row of rows) {
-          const value = this.redact(row.value, ctx);
-          if (value !== row.value) {
-            update.run(value, row.id);
-            changed += 1;
-          }
+      for (const row of rows) {
+        const value = redactWithSnapshot(snapshot, row.value, snapshot.marker, '审计脱敏输出仍包含登记模式');
+        if (value !== row.value) {
+          update.run(value, row.id);
+          stats.changed += 1;
         }
       }
     })();
-    this.invalidateRedactions();
-    this.compact();
+    const ids = rows.map((row) => row.__rid);
+    const placeholders = ids.map(() => '?').join(',');
+    const verify = this.db.prepare(`SELECT rowid AS __rid, ${column} AS value FROM audit WHERE rowid IN (${placeholders})`).all(...ids) as Array<{ __rid: number; value: string | null }>;
+    for (const row of verify) {
+      if (typeof row.value === 'string' && findMatches(row.value, snapshot.patterns).length > 0) {
+        throw new Error('审计脱敏输出校验失败');
+      }
+    }
+  }
+
+  private backfillAuditSync(snapshot: RedactionSnapshot): number {
+    const stats = { changed: 0 };
+    for (const column of TEXT_COLUMNS) {
+      let lastRowId: number | null = null;
+      for (;;) {
+        const rows = (lastRowId === null
+          ? this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL ORDER BY rowid LIMIT 500`).all()
+          : this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 500`).all(lastRowId)) as Array<{ __rid: number; id: string; value: string }>;
+        if (!rows.length) break;
+        this.updateAuditColumnChunk(column, rows, snapshot, stats);
+        lastRowId = rows[rows.length - 1]!.__rid;
+      }
+    }
+    return stats.changed;
+  }
+
+  private async backfillAuditCooperative(snapshot: RedactionSnapshot): Promise<number> {
+    const stats: { changed: number; chunks: number } = { changed: 0, chunks: 0 };
+    for (const column of TEXT_COLUMNS) {
+      let lastRowId: number | null = null;
+      for (;;) {
+        const rows = (lastRowId === null
+          ? this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL ORDER BY rowid LIMIT 100`).all()
+          : this.db.prepare(`SELECT rowid AS __rid, id, ${column} AS value FROM audit WHERE ${column} IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 100`).all(lastRowId)) as Array<{ __rid: number; id: string; value: string }>;
+        if (!rows.length) break;
+        this.updateAuditColumnChunk(column, rows, snapshot, stats);
+        stats.chunks += 1;
+        if (stats.chunks % 8 === 0) {
+          try { this.db.pragma('wal_checkpoint(PASSIVE)'); } catch { /* checkpoint is best-effort in cooperative path */ }
+        }
+        lastRowId = rows[rows.length - 1]!.__rid;
+        await yieldToMain();
+      }
+    }
+    return stats.changed;
+  }
+
+  private checkpointAfterCooperative(): void {
+    try { this.db.pragma('wal_checkpoint(PASSIVE)'); } catch { /* ignore checkpoint errors in cooperative path */ }
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* busy must not fail cooperative backfill */ }
+  }
+
+  private compactAfterBackfill(changed: number, forceVacuum = false): void {
+    const freelist = Number(this.db.pragma('freelist_count', { simple: true }) ?? 0);
+    if (changed > 0 || freelist > 0 || forceVacuum) {
+      this.compact();
+      return;
+    }
+    const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
+    if (checkpoint.some((result) => result.busy !== 0)) throw new Error('审计数据库 WAL 清理被占用');
+  }
+
+  private completePlanFinalize(plan: { generation?: number; expectedFingerprint: string; hadPendingBefore?: boolean }): boolean {
+    if (plan.generation === undefined) return true;
+    if (this.inMemory) {
+      this.memoryCompletedGeneration = Math.max(this.memoryCompletedGeneration, plan.generation);
+      this.memoryCompletedFingerprint = plan.expectedFingerprint;
+      if (this.memoryPending && this.memoryPending.generation <= plan.generation) this.memoryPending = null;
+      this.lastInspection = null;
+      return true;
+    }
+    const finalized = finalizeScrubGeneration(
+      this.scrubBasePath,
+      plan.generation,
+      plan.expectedFingerprint,
+      () => this.persistentFingerprint() === plan.expectedFingerprint,
+    );
+    if (finalized) {
+      if (this.memoryPending && this.memoryPending.generation <= plan.generation) this.memoryPending = null;
+      this.lastInspection = null;
+    }
+    return finalized;
+  }
+
+  redactTexts(texts: string[], opts?: { sync?: boolean }): number {
+    void opts;
+    const plan = this.buildRegistrationPlan(texts);
+    if (plan.skip) return 0;
+    const changed = this.backfillAuditSync(plan.snapshot);
+    this.compactAfterBackfill(changed, Boolean(plan.hadPendingBefore));
+    const finalized = this.completePlanFinalize(plan);
+    if (!finalized) {
+      if (!this.hasPendingBackfill()) return changed;
+      throw new Error('审计隐私回填期间出现新登记，请重试');
+    }
     return changed;
+  }
+
+  async redactTextsCooperative(texts: string[]): Promise<number> {
+    const plan = this.buildRegistrationPlan(texts);
+    if (plan.skip) return 0;
+    const total = await this.runCooperativePlan(plan);
+    return total;
+  }
+
+  private async runCooperativePlan(plan: { skip: boolean; generation?: number; snapshot: RedactionSnapshot; expectedFingerprint: string; hadPendingBefore?: boolean }): Promise<number> {
+    if (plan.skip) return 0;
+    const changed = await this.backfillAuditCooperative(plan.snapshot);
+    this.checkpointAfterCooperative();
+    this.completePlanFinalize(plan);
+    let total = changed;
+    let guard = 0;
+    while (this.hasPendingBackfill() && guard < 8) {
+      guard += 1;
+      const next = this.buildRegistrationPlan([]);
+      if (next.skip) break;
+      total += await this.backfillAuditCooperative(next.snapshot);
+      this.checkpointAfterCooperative();
+      this.completePlanFinalize(next);
+    }
+    return total;
+  }
+
+  registerAndBackfill(texts: string[]): { ok: boolean; pending?: string[]; failed?: string[] } {
+    try {
+      const plan = this.buildRegistrationPlan(texts);
+      if (plan.skip) return { ok: true, pending: [], failed: [] };
+      void this.startCooperativeBackfill(plan).catch((error) => {
+        const wrapped = error instanceof Error ? error : new Error(String(error));
+        this.reportWarningOnce(wrapped as Error & { code?: string });
+      });
+      return { ok: true, pending: ['audit'], failed: [] };
+    } catch (error) {
+      const wrapped = error instanceof Error ? error : new Error(String(error));
+      this.reportWarningOnce(wrapped as Error & { code?: string });
+      return { ok: false, failed: ['audit'] };
+    }
+  }
+
+  private startCooperativeBackfill(plan: { skip: boolean; generation?: number; snapshot: RedactionSnapshot; expectedFingerprint: string; hadPendingBefore?: boolean }): Promise<number> {
+    const task = async (): Promise<number> => this.runCooperativePlan(plan);
+    if (this.pendingBackfillPromise) {
+      const previous = this.pendingBackfillPromise.catch(() => 0);
+      const chained = previous.then(() => task()).finally(() => {
+        if (this.pendingBackfillPromise === chained) this.pendingBackfillPromise = null;
+      });
+      this.pendingBackfillPromise = chained;
+      return chained;
+    }
+    const chained = task().finally(() => {
+      if (this.pendingBackfillPromise === chained) this.pendingBackfillPromise = null;
+    });
+    this.pendingBackfillPromise = chained;
+    return chained;
+  }
+
+  async flushPendingBackfill(): Promise<void> {
+    let guard = 0;
+    while ((this.pendingBackfillPromise || this.hasPendingBackfill()) && guard < 8) {
+      guard += 1;
+      if (this.pendingBackfillPromise) {
+        await this.pendingBackfillPromise.catch(() => undefined);
+        continue;
+      }
+      const plan = this.buildRegistrationPlan([]);
+      if (plan.skip) break;
+      await this.startCooperativeBackfill(plan).catch(() => undefined);
+    }
+  }
+
+  hasBlockingPrivacyCorruption(): boolean {
+    try {
+      const state = this.inspectPrivacyState();
+      return state.pendingUnknown || state.journalCorrupt;
+    } catch {
+      return true;
+    }
+  }
+
+  hasPendingBackfill(): boolean {
+    try {
+      const state = this.inspectPrivacyState();
+      return state.pendingUnknown
+        || state.journalCorrupt
+        || state.inspection.case === 'B'
+        || state.inspection.pendingFilesExist
+        || state.needsMigration
+        || Boolean(this.memoryPending)
+        || Boolean(this.pendingBackfillPromise);
+    } catch {
+      return true;
+    }
+  }
+
+  recoverPendingScrub(opts: { confirmCorrupt?: boolean } = {}): Promise<void> {
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown || state.journalCorrupt) {
+      if (opts.confirmCorrupt !== true) {
+        throw state.pendingUnknown ? privacyPendingUnknownError() : privacyJournalCorruptError();
+      }
+      this.recoverCorruptSync(state.inspection, state.liveSnapshot);
+      return Promise.resolve();
+    }
+    if (!state.pending && !state.inspection.pendingFilesExist && !state.needsMigration) return Promise.resolve();
+    const plan = this.buildRegistrationPlan([]);
+    if (plan.skip) return Promise.resolve();
+    return this.startCooperativeBackfill(plan).then(() => undefined);
+  }
+
+  private recoverCorruptSync(inspection: ScrubInspection, cleanSnapshot?: RedactionSnapshot): void {
+    const persistentPatterns = this.loadPersistentPatterns();
+    const persistentCharacters = this.loadPersistentCharacters();
+    const knownSnapshot = cleanSnapshot ?? snapshotFromParts(persistentPatterns, persistentCharacters, false, { markerError: '无法生成安全的审计脱敏标记' });
+    const mergedPatterns = sortPatterns([...persistentPatterns, ...knownSnapshot.patterns]);
+    const mergedCharacters = new Set<string>([...persistentCharacters, ...knownSnapshot.characters]);
+    const snapshot = snapshotFromParts(mergedPatterns, mergedCharacters, knownSnapshot.physicalNewline, {
+      markerError: '无法生成安全的审计脱敏标记',
+    });
+    if (registryFingerprintParts(this.registryPatterns, this.registryCharacters, false)
+      !== registryFingerprintParts(mergedPatterns, mergedCharacters, false)) {
+      this.persistRegistry(mergedPatterns, mergedCharacters);
+    }
+    const dbPatterns = this.db.prepare('SELECT hash, length FROM audit_redactions').all() as RedactionPattern[];
+    const dbPatternKeys = new Set(dbPatterns.map((pattern) => `${pattern.length}:${pattern.hash}`));
+    const dbChars = new Set((this.db.prepare('SELECT hash FROM audit_redaction_characters').all() as Array<{ hash: string }>).map((row) => row.hash));
+    const missingPatterns = mergedPatterns.filter((pattern) => !dbPatternKeys.has(`${pattern.length}:${pattern.hash}`));
+    const missingCharacters = [...mergedCharacters].filter((character) => !dbChars.has(character));
+    if (missingPatterns.length || missingCharacters.length) {
+      this.db.transaction(() => {
+        const insert = this.db.prepare('INSERT OR IGNORE INTO audit_redactions(hash, length) VALUES (?, ?)');
+        const insertCharacter = this.db.prepare('INSERT OR IGNORE INTO audit_redaction_characters(hash) VALUES (?)');
+        for (const pattern of missingPatterns) insert.run(pattern.hash, pattern.length);
+        for (const character of missingCharacters) insertCharacter.run(character);
+      })();
+    }
+    const mergedFingerprint = registryFingerprintParts(mergedPatterns, mergedCharacters, false);
+    const changed = this.backfillAuditSync(snapshot);
+    this.compactAfterBackfill(changed, true);
+    const completedGeneration = Math.max(
+      inspection.state?.completedGeneration ?? 0,
+      inspection.marker?.generation ?? 0,
+      ...inspection.residuals
+        .filter((residual) => residual.parseableWithGeneration && residual.generation !== undefined)
+        .map((residual) => residual.generation!),
+      0,
+    );
+    const warnings = [
+      '丢失 pending patterns（挂起脱敏模式登记）',
+      '丢失 pending session 删除（待删除会话登记）',
+    ];
+    console.error(`[audit-private] ${warnings.join('；')}`);
+    if (!this.inMemory) {
+      writeScrubState(scrubPaths(this.scrubBasePath), {
+        v: 2,
+        completedGeneration,
+        registryFingerprint: mergedFingerprint,
+        completedAt: Date.now(),
+        corruptRecovery: true,
+      });
+      quarantineResidualFiles(scrubPaths(this.scrubBasePath), inspection.residualFiles, {
+        warnings: [
+          { type: 'lost_pending_patterns', message: warnings[0]! },
+          { type: 'lost_pending_sessions', message: warnings[1]! },
+        ],
+      });
+    } else {
+      this.memoryCompletedGeneration = Math.max(this.memoryCompletedGeneration, completedGeneration);
+    }
+    this.memoryPending = null;
+    this.lastInspection = null;
   }
 
   /**
@@ -806,7 +1287,16 @@ export class AuditStore {
   }
 
   async exportJsonl(): Promise<string> {
-    const ctx = this.redactions();
+    const state = this.inspectPrivacyState();
+    if (state.pendingUnknown) throw privacyPendingUnknownError();
+    if (state.journalCorrupt) throw privacyJournalCorruptError();
+    if ((state.needsMigration || (state.registryHasPatterns && !state.completionMarkerMatches))
+      && !state.pending) {
+      const error = new Error('PRIVACY_MIGRATION_PENDING: 审计隐私迁移尚未完成，导出已阻断') as Error & { code?: string };
+      error.code = 'PRIVACY_MIGRATION_PENDING';
+      throw error;
+    }
+    const ctx = state.liveSnapshot;
     const rows = this.db.prepare('SELECT * FROM audit ORDER BY ts ASC').all() as AuditRow[];
     return rows.map((row) => JSON.stringify(this.mapRow(row, ctx))).join('\n');
   }
@@ -821,142 +1311,540 @@ export class AuditStore {
    *   3. 不在这里跑 VACUUM（见 compact() 的注释）。
    */
   async archive(options: {
-    retentionDays?: number; maxRows?: number; archiveDir?: string; now?: number;
+    retentionDays?: number; maxRows?: number; archiveDir?: string; now?: number; archiveBatchSize?: number;
+    yieldImpl?: () => Promise<void>;
   } = {}): Promise<AuditArchiveResult> {
-    const retentionDays = options.retentionDays ?? AUDIT_RETENTION_DAYS;
-    const maxRows = options.maxRows ?? AUDIT_MAX_ROWS;
-    const now = options.now ?? Date.now();
-    const cutoffTs = now - retentionDays * 24 * 60 * 60 * 1000;
-    const total = await this.count();
-    const excess = Math.max(total - maxRows, 0);
-    // 待搬走的行放进临时表，不要用 id IN (?,?,...)：真机上要搬三万多个 id，
-    // SQLite 的变量上限是 32766，一把梭会直接“too many SQL variables”。
-    this.db.exec('CREATE TEMP TABLE IF NOT EXISTS audit_doomed (id TEXT PRIMARY KEY)');
-    this.db.exec('DELETE FROM audit_doomed');
-    this.db.prepare('INSERT OR IGNORE INTO audit_doomed (id) SELECT id FROM audit WHERE ts < @cutoff')
-      .run({ cutoff: cutoffTs });
-    // 行数上限：超出 maxRows 的部分从最旧的开始搬（与时间窗口是并集，谁先到算谁）。
-    this.db.prepare('INSERT OR IGNORE INTO audit_doomed (id) SELECT id FROM audit ORDER BY ts ASC, id ASC LIMIT @excess')
-      .run({ excess });
-    const doomed = this.db.prepare('SELECT count(*) AS c FROM audit_doomed').get() as { c: number };
-    if (!doomed.c) {
-      this.db.exec('DROP TABLE IF EXISTS audit_doomed');
-      return { archived: 0, remaining: total, files: [], cutoffTs };
-    }
-    const rows = this.db.prepare(`SELECT * FROM audit
-      WHERE id IN (SELECT id FROM audit_doomed) ORDER BY ts ASC, id ASC`).all() as AuditRow[];
-    if (rows.length !== doomed.c) throw new Error('审计归档行数不一致，放弃归档');
-
-    const byMonth = new Map<string, AuditRow[]>();
-    for (const row of rows) {
-      const month = dayBucket(row.ts).slice(0, 7);
-      const bucket = byMonth.get(month) ?? [];
-      bucket.push(row);
-      byMonth.set(month, bucket);
-    }
     const archiveDir = options.archiveDir ?? join(dirname(this.dbPath), 'archive');
-    mkdirSync(archiveDir, { recursive: true });
-    const files: string[] = [];
-    for (const [month, bucket] of byMonth) {
-      const file = join(archiveDir, `audit-archive-${month}.db`);
-      const archive = new Database(file);
+    // Module-level canonical-path single-writer lock (B8): concurrent archive writes to the same
+    // archive directory serialize; a failed run leaves the main DB untouched and is retryable.
+    return withArchiveDirLock(archiveDir, async () => {
+      const savedAutocheckpoint = Number(this.db.pragma('wal_autocheckpoint', { simple: true }));
+      this.db.pragma('wal_autocheckpoint = 0');
+      const yieldNow = options.yieldImpl ?? yieldToMain;
       try {
+      const privacyState = this.inspectPrivacyState();
+      if (privacyState.pendingUnknown) throw privacyPendingUnknownError();
+      if (privacyState.journalCorrupt) throw privacyJournalCorruptError();
+      if (privacyState.inspection.case === 'B' || privacyState.needsMigration
+        || privacyState.inspection.pendingFilesExist) {
+        const error = new Error('审计隐私迁移或回填未完成，归档已阻断') as Error & { code?: string };
+        error.code = 'PRIVACY_MIGRATION_PENDING';
+        throw error;
+      }
+      const retentionDays = options.retentionDays ?? AUDIT_RETENTION_DAYS;
+      const maxRows = options.maxRows ?? AUDIT_MAX_ROWS;
+      const now = options.now ?? Date.now();
+      const writeBatch = Math.max(1, Math.min(200, Math.trunc(options.archiveBatchSize ?? 200)));
+      const scanBatch = Math.max(writeBatch, 500);
+      const cutoffTs = now - retentionDays * 24 * 60 * 60 * 1000;
+      const total = await this.count();
+      const excess = Math.max(total - maxRows, 0);
+
+      // Doomed rows live in a temp table (variable limit safe for tens of thousands of ids).
+      // Populate in cursor-paged chunks so no single SELECT/INSERT blocks the event loop.
+      this.db.exec('CREATE TEMP TABLE IF NOT EXISTS audit_doomed (id TEXT PRIMARY KEY)');
+      this.db.exec('DELETE FROM audit_doomed');
+      const insertDoomed = this.db.prepare('INSERT OR IGNORE INTO audit_doomed(id) VALUES (?)');
+      let cursorTs = Number.MIN_SAFE_INTEGER;
+      let cursorId = '';
+      for (;;) {
+        const rows = this.db.prepare(`SELECT id, ts FROM audit
+          WHERE ts < @cutoff AND (ts > @cursorTs OR (ts = @cursorTs AND id > @cursorId))
+          ORDER BY ts ASC, id ASC LIMIT @limit`).all({
+          cutoff: cutoffTs, cursorTs, cursorId, limit: scanBatch,
+        }) as Array<{ id: string; ts: number }>;
+        if (!rows.length) break;
+        for (const row of rows) insertDoomed.run(row.id);
+        cursorTs = Number(rows[rows.length - 1]!.ts);
+        cursorId = rows[rows.length - 1]!.id;
+        await yieldNow();
+      }
+      if (excess > 0) {
+        let scanned = 0;
+        cursorTs = Number.MIN_SAFE_INTEGER;
+        cursorId = '';
+        while (scanned < excess) {
+          const limit = Math.min(scanBatch, excess - scanned);
+          const rows = this.db.prepare(`SELECT id, ts FROM audit
+            WHERE (ts > @cursorTs OR (ts = @cursorTs AND id > @cursorId))
+            ORDER BY ts ASC, id ASC LIMIT @limit`).all({ cursorTs, cursorId, limit }) as Array<{ id: string; ts: number }>;
+          if (!rows.length) break;
+          for (const row of rows) insertDoomed.run(row.id);
+          cursorTs = Number(rows[rows.length - 1]!.ts);
+          cursorId = rows[rows.length - 1]!.id;
+          scanned += rows.length;
+          await yieldNow();
+        }
+      }
+      const doomed = this.db.prepare('SELECT count(*) AS c FROM audit_doomed').get() as { c: number };
+      if (!doomed.c) {
+        this.db.exec('DROP TABLE IF EXISTS audit_doomed');
+        return { archived: 0, remaining: total, files: [], cutoffTs };
+      }
+
+      mkdirSync(archiveDir, { recursive: true });
+      const archiveHandles = new Map<string, {
+        db: Database.Database; file: string; upsert: { run: (params: Record<string, unknown>) => unknown }; ids: string[];
+        written: number; checkpointed: number;
+      }>();
+      const ensureArchive = (month: string) => {
+        let handle = archiveHandles.get(month);
+        if (handle) return handle;
+        const file = join(archiveDir, `audit-archive-${month}.db`);
+        const archive = new Database(file);
+        archive.pragma('busy_timeout = 5000');
         archive.pragma('secure_delete = ON');
+        archive.pragma('journal_mode = WAL');
+        archive.pragma('synchronous = NORMAL');
+        archive.pragma('wal_autocheckpoint = 0');
         archive.exec(AUDIT_TABLE_SQL);
-        ensureAuditV2Columns(archive); // 旧 19 列归档库在此幂等补 risk/scope，再 prepare INSERT_SQL
+        ensureAuditV2Columns(archive); // old 19-column archive DBs get risk/scope before upsert
         archive.exec(AUDIT_INDEX_SQL);
-        const insert = archive.prepare(AuditStore.INSERT_SQL);
-        archive.transaction(() => {
-          for (const row of bucket) {
-            insert.run({
-              id: row.id, ts: row.ts, actor: row.actor, action: row.action,
-              resource: row.resource, payloadSummary: row.payload_summary,
-              decision: row.decision, modelRoute: row.model_route, sessionId: row.session_id,
-              taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
-              capability: row.capability, payloadHash: row.payload_hash,
-              platform: row.platform, sandboxVersion: row.sandbox_version,
-              risk: row.risk ?? null, scope: row.scope ?? null,
-              eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
+        handle = { db: archive, file, upsert: archive.prepare(AuditStore.ARCHIVE_UPSERT_SQL), ids: [], written: 0, checkpointed: 0 };
+        archiveHandles.set(month, handle);
+        files.push(file);
+        return handle;
+      };
+      const files: string[] = [];
+      let archivedRows = 0;
+      try {
+        // Stream doomed rows ordered by (ts,id) in small chunks; write to per-month archive DBs.
+        let lastTs = Number.MIN_SAFE_INTEGER;
+        let lastId = '';
+        for (;;) {
+          const chunk = this.db.prepare(`SELECT a.* FROM audit a
+            JOIN audit_doomed d ON d.id = a.id
+            WHERE a.ts > @lastTs OR (a.ts = @lastTs AND a.id > @lastId)
+            ORDER BY a.ts ASC, a.id ASC LIMIT @limit`).all({
+            lastTs, lastId, limit: writeBatch,
+          }) as AuditRow[];
+          if (!chunk.length) break;
+          const byMonth = new Map<string, AuditRow[]>();
+          for (const row of chunk) {
+            const month = dayBucket(row.ts).slice(0, 7);
+            const bucket = byMonth.get(month) ?? [];
+            bucket.push(row);
+            byMonth.set(month, bucket);
+          }
+          for (const [month, bucket] of byMonth) {
+            const handle = ensureArchive(month);
+            handle.db.transaction(() => {
+              for (const row of bucket) {
+                handle.upsert.run({
+                  id: row.id, ts: row.ts, actor: row.actor, action: row.action,
+                  resource: row.resource, payloadSummary: row.payload_summary,
+                  decision: row.decision, modelRoute: row.model_route, sessionId: row.session_id,
+                  taskId: row.task_id, actionId: row.action_id, ruleId: row.rule_id,
+                  capability: row.capability, payloadHash: row.payload_hash,
+                  platform: row.platform, sandboxVersion: row.sandbox_version,
+                  risk: row.risk ?? null, scope: row.scope ?? null,
+                  eventCount: row.event_count ?? 1, firstTs: row.first_ts, coalesceKey: row.coalesce_key,
+                });
+                handle.ids.push(row.id);
+                archivedRows += 1;
+              }
+            })();
+            handle.written += bucket.length;
+            if (handle.written - handle.checkpointed >= 4_000) {
+              handle.db.pragma('wal_checkpoint(PASSIVE)');
+              handle.checkpointed = handle.written;
+              await yieldNow();
+            }
+          }
+          lastTs = Number(chunk[chunk.length - 1]!.ts);
+          lastId = chunk[chunk.length - 1]!.id;
+          await yieldNow();
+        }
+        if (archivedRows !== doomed.c) {
+          throw new Error('审计归档行数不一致，放弃归档');
+        }
+        // Verify every doomed id is present in its archive DB before touching the main DB.
+        for (const [month, handle] of archiveHandles) {
+          for (let i = 0; i < handle.ids.length; i += writeBatch) {
+            const ids = handle.ids.slice(i, i + writeBatch);
+            const placeholders = ids.map(() => '?').join(', ');
+            const found = handle.db.prepare(`SELECT count(*) AS c FROM audit WHERE id IN (${placeholders})`)
+              .get(...ids) as { c: number };
+            if (found.c !== ids.length) {
+              throw new Error(`审计归档校验失败：${month} 缺 ${ids.length - found.c} 行`);
+            }
+            await yieldNow();
+          }
+        }
+      } finally {
+        for (const handle of archiveHandles.values()) {
+          try {
+            // Durability gate before main delete: sync WAL under FULL and fold into the archive DB file.
+            handle.db.pragma('synchronous = FULL');
+            handle.db.pragma('wal_checkpoint(TRUNCATE)');
+          } catch { /* keep close best-effort */ }
+          try { handle.db.close(); } catch { /* ignore close error */ }
+        }
+      }
+      // All archive files written, verified and checkpointed: delete main rows in bounded chunks.
+      // Crash mid-delete is safe: remaining rows are re-uploaded idempotently by upsert on retry.
+      const deleteBatch = 2_000;
+      for (;;) {
+        const ids = (this.db.prepare('SELECT id FROM audit_doomed LIMIT ?').all(deleteBatch) as Array<{ id: string }>)
+          .map((row) => row.id);
+        if (!ids.length) break;
+        const placeholders = ids.map(() => '?').join(', ');
+        this.runMaintenanceTransaction(() => {
+          this.db.prepare(`DELETE FROM audit WHERE id IN (${placeholders})`).run(...ids);
+          this.db.prepare(`DELETE FROM audit_doomed WHERE id IN (${placeholders})`).run(...ids);
+        });
+        await yieldNow();
+      }
+      this.db.exec('DROP TABLE IF EXISTS audit_doomed');
+      this.facetCache = null;
+      const remaining = await this.count();
+      await this.append({
+        actor: 'system',
+        action: 'audit.archived',
+        resource: 'audit.db',
+        decision: 'allowed',
+        payloadSummary: `审计归档：搬走 ${archivedRows} 行到 ${files.length} 个归档库（保留 ${retentionDays} 天 / ${maxRows} 行，剩余 ${remaining} 行）`,
+      }).catch(() => undefined);
+      return { archived: archivedRows, remaining, files, cutoffTs };
+      } finally {
+        this.db.pragma(`wal_autocheckpoint = ${savedAutocheckpoint}`);
+      }
+    });
+  }
+
+  /** Maintenance-only transaction: WAL NORMAL avoids per-commit fsync spikes; restores FULL before yielding. */
+  private runMaintenanceTransaction<T>(fn: () => T): T {
+    const original = Number(this.db.pragma('synchronous', { simple: true }));
+    if (original === 2) {
+      this.db.pragma('synchronous = NORMAL');
+      try {
+        return this.db.transaction(fn)();
+      } finally {
+        this.db.pragma('synchronous = FULL');
+      }
+    }
+    return this.db.transaction(fn)();
+  }
+
+  private ensureCoalesceTables(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS audit_coalesce_progress (
+        day TEXT PRIMARY KEY, state TEXT NOT NULL, snapshot_upper INTEGER, updated_at INTEGER);
+      CREATE TABLE IF NOT EXISTS audit_coalesce_stage (
+        day TEXT, dedupe_key TEXT, session_id TEXT, action TEXT, resource TEXT, actor TEXT,
+        n INTEGER, first_ts INTEGER, last_ts INTEGER, payload_summary TEXT,
+        PRIMARY KEY(day, dedupe_key));
+      CREATE TABLE IF NOT EXISTS audit_coalesce_stage_source (
+        day TEXT, source_id TEXT, PRIMARY KEY(day, source_id));
+      CREATE TABLE IF NOT EXISTS audit_coalesce_aggregate_ids (
+        id TEXT PRIMARY KEY, day TEXT, dedupe_key TEXT);
+    `);
+  }
+
+  private upsertCoalesceAggregate(delta: {
+    id: string; day: string; sessionId: string | null; action: string; resource: string | null;
+    actor: string; n: number; firstTs: number; lastTs: number;
+  }): void {
+    const existing = this.db.prepare(`SELECT a.*, m.id AS __tracked
+      FROM audit a LEFT JOIN audit_coalesce_aggregate_ids m ON m.id = a.id WHERE a.id = ?`)
+      .get(delta.id) as (AuditRow & { __tracked?: string | null }) | undefined;
+    const tracked = existing?.__tracked;
+    if (existing && !tracked) {
+      // External/manual row occupies the deterministic id: never overwrite; keep raw rows & fail migration.
+      throw new Error(`审计聚合外部 id 冲突（未跟踪行占用）: ${delta.id}`);
+    }
+    if (!existing) {
+      this.db.prepare(AuditStore.INSERT_SQL).run({
+        id: delta.id, ts: delta.lastTs, actor: delta.actor, action: delta.action, resource: delta.resource,
+        payloadSummary: `${delta.action} × ${delta.n}（${delta.day}，按会话与文件聚合）`,
+        decision: 'allowed', modelRoute: null, sessionId: delta.sessionId,
+        taskId: null, actionId: null, ruleId: null, capability: null, payloadHash: null,
+        platform: null, sandboxVersion: null, risk: null, scope: null,
+        eventCount: delta.n, firstTs: delta.firstTs,
+        coalesceKey: `${delta.day}|${delta.sessionId ?? ''}|${delta.action}|${delta.resource ?? ''}`,
+      });
+      this.db.prepare('INSERT OR IGNORE INTO audit_coalesce_aggregate_ids(id, day, dedupe_key) VALUES (?, ?, ?)')
+        .run(delta.id, delta.day, delta.id);
+      return;
+    }
+    // Weighted merge (V3-B2/V4-B2): existing aggregate weight + incoming source weight.
+    const newCount = (existing.event_count ?? 1) + delta.n;
+    const firstTs = Math.min(existing.first_ts ?? existing.ts, delta.firstTs);
+    const lastTs = Math.max(existing.ts, delta.lastTs);
+    const actor = maxUtf8Actor(existing.actor, delta.actor);
+    this.db.prepare(`UPDATE audit SET ts = @ts, actor = @actor, event_count = @eventCount,
+        first_ts = @firstTs, payload_summary = @payloadSummary, coalesce_key = @coalesceKey WHERE id = @id`).run({
+      id: delta.id,
+      ts: lastTs,
+      actor,
+      eventCount: newCount,
+      firstTs,
+      payloadSummary: `${delta.action} × ${newCount}（${delta.day}，按会话与文件聚合）`,
+      coalesceKey: `${delta.day}|${delta.sessionId ?? ''}|${delta.action}|${delta.resource ?? ''}`,
+    });
+  }
+
+  private compactDayPrimary(day: string, actions: string[], placeholders: string): { weight: number; groups: number } {
+    let weight = 0;
+    let groups = 0;
+    this.db.exec('CREATE TEMP TABLE IF NOT EXISTS audit_coalesce_current_sources (id TEXT PRIMARY KEY)');
+    this.runMaintenanceTransaction(() => {
+      const selected = this.db.prepare(`SELECT id FROM audit
+        WHERE date(ts / 1000, 'unixepoch', 'localtime') = ?
+          AND action IN (${placeholders})
+          AND id NOT IN (SELECT id FROM audit_coalesce_aggregate_ids)`).all(day, ...actions) as Array<{ id: string }>;
+      this.db.exec('DELETE FROM audit_coalesce_current_sources');
+      const insertId = this.db.prepare('INSERT OR IGNORE INTO audit_coalesce_current_sources(id) VALUES (?)');
+      for (const row of selected) insertId.run(row.id);
+      const groupRows = this.db.prepare(`SELECT
+          session_id AS sessionId, action AS action, resource AS resource,
+          MAX(actor) AS actor, SUM(COALESCE(event_count, 1)) AS n,
+          MIN(COALESCE(first_ts, ts)) AS firstTs, MAX(ts) AS lastTs
+        FROM audit WHERE id IN (SELECT id FROM audit_coalesce_current_sources)
+        GROUP BY session_id, action, resource`).all() as Array<{
+        sessionId: string | null; action: string; resource: string | null;
+        actor: string | null; n: number; firstTs: number; lastTs: number;
+      }>;
+      for (const group of groupRows) {
+        const id = coalesceAggregateId(day, group.sessionId, group.action, group.resource);
+        this.upsertCoalesceAggregate({
+          id, day, sessionId: group.sessionId, action: group.action, resource: group.resource,
+          actor: group.actor ?? '', n: Number(group.n), firstTs: Number(group.firstTs), lastTs: Number(group.lastTs),
+        });
+        weight += Number(group.n);
+        groups += 1;
+      }
+      // Delete ONLY the exact raw row ids selected in this transaction (never action+day).
+      this.db.prepare('DELETE FROM audit WHERE id IN (SELECT id FROM audit_coalesce_current_sources)').run();
+      this.db.prepare(`INSERT OR REPLACE INTO audit_coalesce_progress(day, state, snapshot_upper, updated_at)
+        VALUES (?, 'done', (SELECT COALESCE(MAX(rowid), 0) FROM audit), ?)`).run(day, Date.now());
+    });
+    this.db.exec('DROP TABLE IF EXISTS temp.audit_coalesce_current_sources');
+    return { weight, groups };
+  }
+
+  private async compactDayFallback(
+    day: string, actions: string[], placeholders: string, batchSize: number, yieldNow: () => Promise<void>,
+  ): Promise<{ weight: number; groups: number }> {
+    const progress = this.db.prepare('SELECT state FROM audit_coalesce_progress WHERE day = ?').get(day) as
+      { state: string } | undefined;
+    if (!progress || progress.state !== 'staged') {
+      // Stage A start: always reset this day's staging snapshot (half-crash retry cannot mix snapshots).
+      let snapshotUpper = 0;
+      this.runMaintenanceTransaction(() => {
+        this.db.prepare('DELETE FROM audit_coalesce_stage WHERE day = ?').run(day);
+        this.db.prepare('DELETE FROM audit_coalesce_stage_source WHERE day = ?').run(day);
+        const maxRow = this.db.prepare('SELECT COALESCE(MAX(rowid), 0) AS upper FROM audit').get() as { upper: number };
+        snapshotUpper = Number(maxRow.upper);
+        this.db.prepare(`INSERT OR REPLACE INTO audit_coalesce_progress(day, state, snapshot_upper, updated_at)
+          VALUES (?, 'staging', ?, ?)`).run(day, snapshotUpper, Date.now());
+      });
+      let cursor = 0;
+      const insertSourceStatement = this.db.prepare('INSERT OR IGNORE INTO audit_coalesce_stage_source(day, source_id) VALUES (?, ?)');
+      const upsertStageStatement = this.db.prepare(`INSERT INTO audit_coalesce_stage
+          (day, dedupe_key, session_id, action, resource, actor, n, first_ts, last_ts, payload_summary)
+        VALUES (@day, @dedupeKey, @sessionId, @action, @resource, @actor, @n, @firstTs, @lastTs, NULL)
+        ON CONFLICT(day, dedupe_key) DO UPDATE SET
+          n = audit_coalesce_stage.n + excluded.n,
+          first_ts = MIN(audit_coalesce_stage.first_ts, excluded.first_ts),
+          last_ts = MAX(audit_coalesce_stage.last_ts, excluded.last_ts),
+          actor = CASE
+            WHEN audit_coalesce_stage.actor IS NULL THEN excluded.actor
+            WHEN excluded.actor IS NULL THEN audit_coalesce_stage.actor
+            WHEN excluded.actor > audit_coalesce_stage.actor THEN excluded.actor
+            ELSE audit_coalesce_stage.actor END`);
+      for (;;) {
+        const rows = this.db.prepare(`SELECT rowid AS __rid, id, ts, actor, action, resource, session_id, event_count, first_ts
+          FROM audit WHERE rowid > ? AND rowid <= ?
+            AND date(ts / 1000, 'unixepoch', 'localtime') = ?
+            AND action IN (${placeholders})
+            AND id NOT IN (SELECT id FROM audit_coalesce_aggregate_ids)
+          ORDER BY rowid LIMIT ?`).all(cursor, snapshotUpper, day, ...actions, batchSize) as Array<{
+          __rid: number; id: string; ts: number; actor: string | null; action: string; resource: string | null;
+          session_id: string | null; event_count: number | null; first_ts: number | null;
+        }>;
+        if (!rows.length) break;
+        this.runMaintenanceTransaction(() => {
+          for (const row of rows) {
+            const inserted = insertSourceStatement.run(day, row.id);
+            if (inserted.changes === 0) continue;
+            const dedupeKey = coalesceAggregateId(day, row.session_id, row.action, row.resource);
+            const deltaN = Number(row.event_count ?? 1);
+            const deltaFirst = Math.min(Number(row.first_ts ?? row.ts), Number(row.ts));
+            const deltaLast = Number(row.ts);
+            const deltaActor = row.actor ?? '';
+            upsertStageStatement.run({
+              day, dedupeKey, sessionId: row.session_id, action: row.action, resource: row.resource,
+              actor: deltaActor, n: deltaN, firstTs: deltaFirst, lastTs: deltaLast,
             });
           }
-        })();
-      } finally {
-        archive.close();
+        });
+        cursor = Number(rows[rows.length - 1]!.__rid);
+        await yieldNow();
       }
-      files.push(file);
+      this.runMaintenanceTransaction(() => {
+        this.db.prepare(`UPDATE audit_coalesce_progress SET state = 'staged', updated_at = ? WHERE day = ?`)
+          .run(Date.now(), day);
+      });
     }
-    // 只有全部归档文件都写成功了才动主库：宁可留冗余，不可留空洞。
-    this.db.transaction(() => {
-      this.db.exec('DELETE FROM audit WHERE id IN (SELECT id FROM audit_doomed)');
-    })();
-    this.db.exec('DROP TABLE IF EXISTS audit_doomed');
-    this.facetCache = null;
-    const remaining = await this.count();
-    await this.append({
-      actor: 'system',
-      action: 'audit.archived',
-      resource: 'audit.db',
-      decision: 'allowed',
-      payloadSummary: `审计归档：搬走 ${rows.length} 行到 ${files.length} 个归档库（保留 ${retentionDays} 天 / ${maxRows} 行，剩余 ${remaining} 行）`,
-    }).catch(() => undefined);
-    return { archived: rows.length, remaining, files, cutoffTs };
+    // Stage B: stream stage_source rows in small id chunks (JOIN live audit rows), re-weight
+    // each group's delta from current audit rows, merge upsert, delete exact source ids in the
+    // same transaction. Crashing mid-way only leaves the remaining stage_source rows.
+    let weight = 0;
+    const processedGroups = new Set<string>();
+    let lastRid = -1;
+    for (;;) {
+      const batch = this.db.prepare(`SELECT ss.source_id AS sourceId, ss.rowid AS __rid,
+          a.id AS auditId, a.ts AS ts, a.actor AS actor, a.event_count AS event_count,
+          a.first_ts AS first_ts, a.session_id AS session_id, a.action AS action, a.resource AS resource
+        FROM audit_coalesce_stage_source ss
+        LEFT JOIN audit a ON a.id = ss.source_id AND a.id NOT IN (SELECT id FROM audit_coalesce_aggregate_ids)
+        WHERE ss.rowid > ? AND +ss.day = ?
+        ORDER BY ss.rowid LIMIT ?`).all(lastRid, day, batchSize) as Array<{
+        sourceId: string; __rid: number; auditId: string | null; ts: number | null; actor: string | null;
+        event_count: number | null; first_ts: number | null; session_id: string | null;
+        action: string | null; resource: string | null;
+      }>;
+      if (!batch.length) break;
+      lastRid = Number(batch[batch.length - 1]!.__rid);
+      this.runMaintenanceTransaction(() => {
+        const groups = new Map<string, {
+          sessionId: string | null; action: string; resource: string | null;
+          n: number; firstTs: number; lastTs: number; actor: string;
+        }>();
+        const rawIds: string[] = [];
+        for (const row of batch) {
+          if (!row.auditId || row.ts === null || row.action === null) continue;
+          const key = `${row.session_id ?? ''}\u0000${row.action}\u0000${row.resource ?? ''}`;
+          let group = groups.get(key);
+          if (!group) {
+            group = {
+              sessionId: row.session_id, action: row.action, resource: row.resource,
+              n: 0, firstTs: Number.POSITIVE_INFINITY, lastTs: Number.NEGATIVE_INFINITY, actor: '',
+            };
+            groups.set(key, group);
+          }
+          const deltaN = Number(row.event_count ?? 1);
+          group.n += deltaN;
+          const first = Number(row.first_ts ?? row.ts);
+          if (first < group.firstTs) group.firstTs = first;
+          if (Number(row.ts) > group.lastTs) group.lastTs = Number(row.ts);
+          group.actor = rawIds.length === 0 ? (row.actor ?? '') : maxUtf8Actor(group.actor, row.actor ?? '');
+          rawIds.push(row.auditId);
+        }
+        for (const group of groups.values()) {
+          if (!Number.isFinite(group.firstTs) || !Number.isFinite(group.lastTs)) continue;
+          const id = coalesceAggregateId(day, group.sessionId, group.action, group.resource);
+          this.upsertCoalesceAggregate({
+            id, day, sessionId: group.sessionId, action: group.action, resource: group.resource,
+            actor: group.actor, n: group.n, firstTs: group.firstTs, lastTs: group.lastTs,
+          });
+          weight += group.n;
+          processedGroups.add(id);
+        }
+        // Delete only the exact raw ids accounted for in this batch (never action+day).
+        if (rawIds.length) {
+          const placeholders = rawIds.map(() => '?').join(', ');
+          this.db.prepare(`DELETE FROM audit WHERE id IN (${placeholders})
+            AND id NOT IN (SELECT id FROM audit_coalesce_aggregate_ids)`).run(...rawIds);
+        }
+        const sourceIds = batch.map((row) => row.sourceId);
+        const placeholders = sourceIds.map(() => '?').join(', ');
+        this.db.prepare(`DELETE FROM audit_coalesce_stage_source WHERE day = ? AND source_id IN (${placeholders})`)
+          .run(day, ...sourceIds);
+      });
+      await yieldNow();
+    }
+    this.runMaintenanceTransaction(() => {
+      const remaining = this.db.prepare('SELECT count(*) AS c FROM audit_coalesce_stage_source WHERE day = ?')
+        .get(day) as { c: number };
+      if (remaining.c === 0) {
+        this.db.prepare(`UPDATE audit_coalesce_progress SET state = 'done', updated_at = ? WHERE day = ?`)
+          .run(Date.now(), day);
+      }
+    });
+    return { weight, groups: processedGroups.size };
   }
 
   /**
-   * 历史降噪（一次性、幂等）：把库里存量的高频读事件按 (本地日, 会话, action, 资源)
-   * 折成聚合行，与新的写入路径同一个聚合键。改动前真机 78,490 条读事件 → 1,976 条（39.7 倍）。
-   *
-   * 这是**破坏性迁移**（逐条副本被聚合行取代），所以：只在没有迁移记录时跑一次；
-   * 全程一个事务；跑完写一条自身审计说明折了多少。不跑 VACUUM。
+   * 历史降噪（一次性、幂等，P1-4）：确定性聚合 id + progress 表 + 加权 delta。
+   * - primary：按本地日单个短事务，SQL GROUP BY 计算 SUM(COALESCE(event_count,1)) /
+   *   MIN(COALESCE(first_ts,ts)) / MAX(ts) / MAX(actor)，只删本事务选出的精确原始 id。
+   * - fallback（T0 单日 >100ms 才启用）：Stage A 每日重置 staging 快照，Stage B 按
+   *   stage_source 精确 source_id 分片重算 delta 并删除，事务内合并+删除幂等可重试。
+   * 所有日完成后先写迁移标记再做 audit.coalesced 告知（沿用既有语义），最后清理
+   * progress/stage/stage_source，保留 audit_coalesce_aggregate_ids 防二次聚合。
    */
-  async compactReadHistory(): Promise<{ coalesced: number; groups: number } | null> {
+  async compactReadHistory(opts: {
+    fallback?: boolean; batchSize?: number; yieldImpl?: () => Promise<void>;
+  } = {}): Promise<{ coalesced: number; groups: number } | null> {
     const migration = 'coalesce-read-history-v1';
     if (this.migrationApplied(migration)) return null;
+    const savedAutocheckpoint = Number(this.db.pragma('wal_autocheckpoint', { simple: true }));
+    this.db.pragma('wal_autocheckpoint = 0');
+    const yieldNow = opts.yieldImpl ?? yieldToMain;
+    try {
+    this.ensureCoalesceTables();
     const actions = [...AUDIT_COALESCED_ACTIONS];
     const placeholders = actions.map(() => '?').join(', ');
-    const groups = this.db.prepare(`SELECT
-        date(ts / 1000, 'unixepoch', 'localtime') AS day,
-        session_id AS sessionId, action AS action, resource AS resource,
-        max(actor) AS actor, count(*) AS n, min(ts) AS firstTs, max(ts) AS lastTs
-      FROM audit WHERE action IN (${placeholders})
-      GROUP BY day, session_id, action, resource`).all(...actions) as Array<{
-        day: string; sessionId: string | null; action: string; resource: string | null;
-        actor: string; n: number; firstTs: number; lastTs: number }>;
-    const before = this.db.prepare(`SELECT count(*) AS c FROM audit WHERE action IN (${placeholders})`)
-      .get(...actions) as { c: number };
-    if (!groups.length || before.c === groups.length) {
-      this.markMigration(migration);
-      return null;
-    }
-    this.db.transaction(() => {
-      const insert = this.db.prepare(AuditStore.INSERT_SQL);
-      const remove = this.db.prepare(`DELETE FROM audit WHERE action IN (${placeholders})`);
-      // 先删再插，同一个事务：中间状态外部看不到（better-sqlite3 单连接同步执行）。
-      remove.run(...actions);
-      for (const group of groups) {
-        insert.run({
-          id: randomUUID(), ts: group.lastTs, firstTs: group.firstTs, eventCount: group.n,
-          actor: group.actor, action: group.action, resource: group.resource,
-          payloadSummary: `${group.action} × ${group.n}（${group.day}，按会话与文件聚合）`,
-          decision: 'allowed', modelRoute: null, sessionId: group.sessionId,
-          taskId: null, actionId: null, ruleId: null, capability: null, payloadHash: null,
-          platform: null, sandboxVersion: null, risk: null, scope: null,
-          coalesceKey: auditCoalesceKey({
-            ts: group.lastTs, action: group.action, sessionId: group.sessionId ?? undefined, resource: group.resource ?? undefined,
-          }),
-        });
+    const explicitFallback = opts.fallback === true || process.env.SPARKII_AUDIT_COALESCE_FALLBACK === '1';
+    const forcePrimary = opts.fallback === false;
+    const autoFallbackRows = 4000;
+    const batchSize = Math.max(1, Math.min(200, Math.trunc(opts.batchSize ?? 200)));
+    // Chunked row-by-row scan avoids a single full-table date() GROUP BY sync block (>100ms on 50k rows).
+    const dayCounts = new Map<string, number>();
+    const aggregateIds = new Set((this.db.prepare('SELECT id FROM audit_coalesce_aggregate_ids').all() as Array<{ id: string }>).map((row) => row.id));
+    const actionSet = new Set(actions);
+    let scanCursor = 0;
+    for (;;) {
+      const rows = this.db.prepare('SELECT rowid AS __rid, id, ts, action FROM audit WHERE rowid > ? ORDER BY rowid LIMIT 2000')
+        .all(scanCursor) as Array<{ __rid: number; id: string; ts: number; action: string }>;
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (!actionSet.has(row.action) || aggregateIds.has(row.id)) continue;
+        const day = dayBucket(Number(row.ts));
+        dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1);
       }
-    })();
+      scanCursor = Number(rows[rows.length - 1]!.__rid);
+      await yieldToMain();
+    }
+    const dayStats = [...dayCounts.entries()].sort(([left], [right]) => left.localeCompare(right))
+      .map(([day, rawRows]) => ({ day, rawRows }));
+    let totalWeight = 0;
+    let totalGroups = 0;
+    for (const { day, rawRows } of dayStats) {
+      const progress = this.db.prepare('SELECT state FROM audit_coalesce_progress WHERE day = ?').get(day) as
+        { state: string } | undefined;
+      if (progress?.state === 'done') continue;
+      const useFallback = explicitFallback || (!forcePrimary && Number(rawRows) > autoFallbackRows);
+      const result = useFallback
+        ? await this.compactDayFallback(day, actions, placeholders, batchSize, yieldNow)
+        : this.compactDayPrimary(day, actions, placeholders);
+      totalWeight += result.weight;
+      totalGroups += result.groups;
+      await yieldNow();
+    }
     this.markMigration(migration);
     this.facetCache = null;
-    await this.append({
-      actor: 'system',
-      action: 'audit.coalesced',
-      resource: 'audit.db',
-      decision: 'allowed',
-      payloadSummary: `审计降噪：${before.c} 条高频读事件折成 ${groups.length} 条聚合行（按会话/日/文件）`,
-    }).catch(() => undefined);
-    return { coalesced: before.c, groups: groups.length };
+    if (totalWeight > 0) {
+      await this.append({
+        actor: 'system',
+        action: 'audit.coalesced',
+        resource: 'audit.db',
+        decision: 'allowed',
+        payloadSummary: `审计降噪：${totalWeight} 条高频读事件折成 ${totalGroups} 条聚合行（按会话/日/文件）`,
+      }).catch(() => undefined);
+    }
+    // Cleanup is best-effort; aggregate_ids is retained permanently to prevent double aggregation.
+    try {
+      this.db.exec(`DROP TABLE IF EXISTS audit_coalesce_stage;
+        DROP TABLE IF EXISTS audit_coalesce_stage_source;
+        DROP TABLE IF EXISTS audit_coalesce_progress;`);
+    } catch { /* best-effort cleanup after migration marker is durable */ }
+    return totalWeight > 0 ? { coalesced: totalWeight, groups: totalGroups } : null;
+    } finally {
+      this.db.pragma(`wal_autocheckpoint = ${savedAutocheckpoint}`);
+    }
   }
   close(): void { this.db.close(); }
 }

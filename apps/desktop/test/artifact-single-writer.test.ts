@@ -68,9 +68,11 @@ function stripComments(source: string): string {
 export function withoutRenderDiagramHandler(source: string): string {
   const start = source.indexOf("ipcMain.handle('sparkii:renderDiagram'");
   if (start < 0) return source;
-  const close = source.indexOf('\n  });', start);
-  if (close < 0) return source;
-  return `${source.slice(0, start)}\n${source.slice(close + '\n  });'.length)}`;
+  for (const marker of ['\n  });', '\n    });', '\n        });']) {
+    const close = source.indexOf(marker, start);
+    if (close >= 0) return `${source.slice(0, start)}\n${source.slice(close + marker.length)}`;
+  }
+  return source;
 }
 
 /**
@@ -119,7 +121,7 @@ function detect(files?: string[]): Detected[] {
     const file = relative(repoRoot, absolute).replace(/\\/g, '/');
     // 定义处：平台能力的 handler 按调用方路径写盘，不是图产物写者。
     const source = stripComments(readFileSync(absolute, 'utf8'));
-    const code = file === 'apps/desktop/electron/main/ipc.ts'
+    const code = (file === 'apps/desktop/electron/main/ipc.ts' || file.startsWith('apps/desktop/electron/main/ipc/'))
       ? withoutRenderDiagramHandler(source)
       : source;
     if (file.startsWith(AGENT_ROOT) && renderDiagramRuntimeUses(source) > 0) {

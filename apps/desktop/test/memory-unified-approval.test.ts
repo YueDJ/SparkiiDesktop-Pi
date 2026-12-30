@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -209,7 +210,7 @@ describe('P0b-A11 memory unified approval', () => {
   });
 
   it('memory tools route through action router on win32 main path; empty hits skip requireApproval with zero action.allowed', async () => {
-    const ipcSrc = readFileSync(join(__dirname, '..', 'electron', 'main', 'ipc.ts'), 'utf8');
+    const ipcSrc = readIpcSource();
     expect(ipcSrc).toContain("action.capability === 'memory.read' || action.capability === 'memory.write'");
     expect(ipcSrc).toContain('executeMemoryToolAction(action');
     expect(ipcSrc).not.toContain('handleMemoryToolAction');

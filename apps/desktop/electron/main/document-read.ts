@@ -417,7 +417,7 @@ async function runVision(
   const needsRender = deps.needsRenderRuntime ?? (() => needsDocumentParseRenderDefault());
   if (needsRender()) {
     try {
-      await (deps.ensureDocumentParse ?? (() => ensureDocumentParseDefault()))();
+      await (deps.ensureDocumentParse ?? (() => ensureDocumentParseDefault(process.env, { resourcesPath: process.resourcesPath })))();
     } catch {
       // fall through to explicit render runtime error
     }
@@ -540,7 +540,7 @@ export async function executeDocumentRead(
     ?? ((job: DocumentParseJob) => getDocumentParseSupervisor().enqueueParse(job));
   const diskFreeBytes = deps?.diskFreeBytes ?? (() => diskFreeBytesDefault());
   const needs = deps?.needsDocumentParse ?? (() => needsDocumentParseDefault());
-  const ensure = deps?.ensureDocumentParse ?? (() => ensureDocumentParseDefault());
+  const ensure = deps?.ensureDocumentParse ?? (() => ensureDocumentParseDefault(process.env, { resourcesPath: process.resourcesPath }));
   const probePdf = deps?.probePdf ?? probePdfDefault;
   const lowQualityThreshold = deps?.lowQualityThreshold ?? DEFAULT_LOW_QUALITY_THRESHOLD;
 

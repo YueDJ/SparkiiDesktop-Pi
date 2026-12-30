@@ -14,7 +14,7 @@ vi.mock('electron', () => ({
 }));
 
 import { loadProfile } from '@sparkii/config';
-import { assemble, type Runtime } from '../electron/main/runtime.js';
+import { assemble, radarInitialPeriodicDelayMs, type Runtime } from '../electron/main/runtime.js';
 import { tenderRadarRemoteExecutor } from '../electron/main/external-service-registration.js';
 import { buildAgentSaddle } from '../electron/main/saddle.js';
 
@@ -340,6 +340,20 @@ describe('assemble', () => {
       rt?.radarLifecycle?.close();
     }
   }, 15_000);
+});
+
+describe('radar production timer offset', () => {
+  it('derives a deterministic 60s..180s first-beat offset that never collides with the 300s platform cycle', () => {
+    const a = radarInitialPeriodicDelayMs('C:/data/one', '0.2.4');
+    const b = radarInitialPeriodicDelayMs('C:/data/one', '0.2.4');
+    expect(a).toBe(b);
+    expect(a).toBeGreaterThanOrEqual(60_000);
+    expect(a).toBeLessThanOrEqual(180_000);
+    expect(a).not.toBe(300_000);
+    const values = new Set<string>();
+    for (let i = 0; i < 8; i += 1) values.add(String(radarInitialPeriodicDelayMs(`C:/data/${i}`, '0.2.4')));
+    expect(values.size).toBeGreaterThan(1);
+  });
 });
 
 describe('assemble security wiring', () => {

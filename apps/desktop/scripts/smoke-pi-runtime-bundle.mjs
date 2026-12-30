@@ -6,8 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const runtimeDir = join(desktopRoot, 'dist-electron', 'pi-runtime');
-const forkEntry = join(runtimeDir, 'fork-entry.js');
-const utilityEntry = join(runtimeDir, 'utility-entry.js');
+const entry = join(runtimeDir, 'entry.js');
 const tempDir = mkdtempSync(join(tmpdir(), 'sparkii-pi-bundle-smoke-'));
 const childEnv = {
   ...process.env,
@@ -39,7 +38,7 @@ function sendToFork(child, messages, id, command) {
 }
 
 async function smokeForkEntry() {
-  const child = fork(forkEntry, [], {
+  const child = fork(entry, [], {
     env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
@@ -89,7 +88,7 @@ async function smokeUtilityEntry() {
     value: parentPort,
   });
 
-  await import(`${pathToFileURL(utilityEntry).href}?smoke=${Date.now()}`);
+  await import(`${pathToFileURL(entry).href}?smoke=${Date.now()}`);
   await waitFor(
     () => messages.some((message) => message?.direction === 'runtime-to-main' && message.ready === true),
     'utility ready',

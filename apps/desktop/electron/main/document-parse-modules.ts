@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
-import { resolveDocumentParsePaths } from './document-parse-layout.js';
+import { repoRoot } from './path-bases.js';
+import {
+  DOCUMENT_PARSE_NOT_READY,
+  ensureDocumentParse,
+  needsDocumentParse,
+  resolveDocumentParsePaths,
+  resolveResourcesPath,
+} from './document-parse-layout.js';
 
 export const DOWNLOAD_UNREACHABLE = '网络不可达，请改用导入离线包。';
 export const IMPORT_UNRECOGNIZED = '无法识别该离线包。';
@@ -35,13 +41,31 @@ export type DocumentParseModuleInfo = DocumentParseModuleDef & {
 export type DocumentParseModulesOpts = {
   catalog?: DocumentParseModuleDef[];
   catalogPath?: string;
+  /** Packaged resources root; defaults to SPARKII_RESOURCES_PATH / process.resourcesPath. */
+  resourcesPath?: string;
   modelsDir?: string;
   extraAllowedHosts?: string[];
   fetchImpl?: typeof fetch;
 };
 
-export function defaultModulesCatalogPath(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), '../../runtime/document-parse/modules.json');
+function repoModulesCatalogCandidates(): string[] {
+  return [
+    join(repoRoot, 'runtime/document-parse/modules.json'),
+    join(process.cwd(), 'apps/desktop/runtime/document-parse/modules.json'),
+    join(process.cwd(), 'runtime/document-parse/modules.json'),
+  ];
+}
+
+export function defaultModulesCatalogPath(resourcesPath?: string): string {
+  const resolvedResources = resolveResourcesPath(process.env, resourcesPath);
+  const candidates = [
+    resolvedResources ? join(resolvedResources, 'runtime', 'document-parse', 'modules.json') : undefined,
+    ...repoModulesCatalogCandidates(),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return candidates.find((candidate): candidate is string => Boolean(candidate)) ?? repoModulesCatalogCandidates()[0]!;
 }
 
 export function moduleCanDownload(mod: DocumentParseModuleDef): boolean {
@@ -78,7 +102,7 @@ export function assertDownloadHostAllowed(url: string, extraAllowedHosts: string
 
 export async function loadModulesCatalog(opts: DocumentParseModulesOpts = {}): Promise<DocumentParseModuleDef[]> {
   if (opts.catalog) return opts.catalog;
-  const path = opts.catalogPath ?? defaultModulesCatalogPath();
+  const path = opts.catalogPath ?? defaultModulesCatalogPath(opts.resourcesPath);
   try {
     const raw = JSON.parse(await readFile(path, 'utf8')) as { modules?: DocumentParseModuleDef[] };
     return Array.isArray(raw.modules) ? raw.modules : [];
@@ -113,6 +137,13 @@ function optionalDir(modelsDir: string, id: string): string {
   return join(modelsDir, 'optional', id);
 }
 
+async function ensureModelsReadyForWrite(opts: DocumentParseModulesOpts): Promise<void> {
+  // Explicit modelsDir callers (unit tests / injected stores) manage their own fixture root.
+  if (opts.modelsDir) return;
+  await ensureDocumentParse(process.env, { resourcesPath: opts.resourcesPath });
+  if (needsDocumentParse(process.env)) throw new Error(DOCUMENT_PARSE_NOT_READY);
+}
+
 async function placePayload(modelsDir: string, id: string, sourcePath: string): Promise<void> {
   const destDir = optionalDir(modelsDir, id);
   await mkdir(destDir, { recursive: true });
@@ -134,6 +165,7 @@ export async function downloadDocumentParseModule(
     throw new Error(DOWNLOAD_UNREACHABLE);
   }
   assertDownloadHostAllowed(mod.url, opts.extraAllowedHosts);
+  await ensureModelsReadyForWrite(opts);
   const modelsDir = opts.modelsDir ?? resolveDocumentParsePaths().models;
   const fetchImpl = opts.fetchImpl ?? fetch;
   const tmpRoot = join(modelsDir, '.download-tmp', `${id}-${Date.now()}`);
@@ -215,6 +247,7 @@ export async function importDocumentParseModule(
   if (!info.isDirectory && info.size < minBytes) {
     throw new Error(IMPORT_UNRECOGNIZED);
   }
+  await ensureModelsReadyForWrite(opts);
   const modelsDir = opts.modelsDir ?? resolveDocumentParsePaths().models;
   await placePayload(modelsDir, mod.id, filePath);
   return { ok: true, id: mod.id, destDir: optionalDir(modelsDir, mod.id) };

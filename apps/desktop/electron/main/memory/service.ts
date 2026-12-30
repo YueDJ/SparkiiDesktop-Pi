@@ -130,7 +130,10 @@ export class MemoryService {
     });
     this.recoveryWarnings.push(...truthRecoveryWarnings);
     if (truthRecoveryWarnings.length && !this.privacyJournalFailure) this.resumePendingPrivacyCarriers();
-    try { this.deps.logger?.redactMemoryPromptLogs(); } catch (error) {
+    try {
+      const logger = this.deps.logger as unknown as { scheduleMemoryPromptLogCleanup?: () => void } | undefined;
+      if (typeof logger?.scheduleMemoryPromptLogCleanup === 'function') logger.scheduleMemoryPromptLogCleanup();
+    } catch (error) {
       this.recoveryWarnings.push(`旧记忆提示日志清理失败：${error instanceof Error ? error.message : String(error)}`);
     }
     assertTruthAvailable(deps.dataDir, deps.probeAttributes);

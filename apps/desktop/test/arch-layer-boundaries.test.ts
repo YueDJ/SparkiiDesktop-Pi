@@ -21,6 +21,7 @@
  * 不是模块依赖，不在管辖范围内——例如 `electron/main/security/docx-compile-profile.ts`
  * 里那句注释提到的 `agents/bid-writing/surface/requirements-store.ts` 只是"同一个文件名口径"。
  */
+import { readIpcSource } from './ipc-source-helper.js';
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix, relative, resolve } from 'node:path';
@@ -190,11 +191,11 @@ describe('分层守卫：main / shared / packages 不许 import agents', () => {
   });
 
   it('导出链路的起点在 shared/figures（搬家后的形状，防止悄悄搬回 agents）', () => {
-    const ipc = readFileSync(join(repoRoot, 'apps/desktop/electron/main/ipc.ts'), 'utf8');
+    const ipc = readIpcSource();
     // 占位图渲染（P1 起）在管线编排层，仍然从 shared/figures 取，不从 agents 取。
     const pipeline = readFileSync(join(repoRoot, 'apps/desktop/electron/main/artifacts/pipeline.ts'), 'utf8');
     expect(pipeline).toContain("from '../../../shared/figures/figure-placeholder.js'");
-    expect(ipc).toContain("from '../../shared/figures/pending-figures.js'");
+    expect(ipc).toContain("from '../../../shared/figures/pending-figures.js'");
     expect(ipc).not.toMatch(/from\s+['"][^'"]*agents\//);
   });
 

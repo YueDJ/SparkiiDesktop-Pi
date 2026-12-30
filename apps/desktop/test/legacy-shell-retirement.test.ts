@@ -1,3 +1,4 @@
+import { readIpcSource } from './ipc-source-helper.js';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -53,7 +54,7 @@ describe('legacy direct-spawn shell path is retired', () => {
   });
 
   it('runs process.exec only through the host adapter in the main path', () => {
-    const ipc = source('apps/desktop/electron/main/ipc.ts');
+    const ipc = readIpcSource();
     expect(ipc).toContain('hostShell.run(');
     expect(ipc).not.toMatch(/security\.sandbox\.run|researchSandbox\.run/);
     expect(ipc).not.toMatch(/sandboxReport/);
@@ -65,9 +66,15 @@ describe('legacy direct-spawn shell path is retired', () => {
 
   it('keeps the AppContainer prototype out of the platform readiness decision', () => {
     const runtime = source('apps/desktop/electron/main/runtime.ts');
-    expect(runtime).toMatch(/process\.exec'?\s*&&\s*hostShellReport\.status === 'available'/);
-    expect(source('apps/desktop/electron/main/ipc.ts'))
-      .not.toContain('sandboxCapabilityDecision');
+    // Runtime readiness for process.exec must be the live adapter predicate, not a probe-time snapshot.
+    expect(runtime).toMatch(/process\.exec'?\s*&&\s*hostShell\.canRun\(\)/);
+    expect(runtime).toMatch(/get hostShellReport\(\): HostShellProbeReport/);
+    expect(runtime).not.toMatch(/researchSandbox.*status|sandboxCapabilityDecision/);
+    const ipc = readIpcSource();
+    expect(ipc).toContain('allowShellExecution: () =>');
+    expect(ipc).toMatch(/hostShell\.canRun\(\)\s*===\s*true/);
+    expect(ipc).not.toContain('sandboxCapabilityDecision');
+    expect(ipc).not.toMatch(/allowShellExecution:\s*rt\.security\.hostShellReport\.status === 'available'/);
   });
 });
 

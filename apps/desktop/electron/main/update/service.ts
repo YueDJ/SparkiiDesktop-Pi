@@ -205,8 +205,10 @@ export interface UpdateService {
   saveSettings(partial: UpdateSettingsPatch): Promise<UpdateActionResult>;
   /** §6.6 设置页三入口之一：重置本地 installId（只影响本机抖动/分桶散布，永不出网）。 */
   resetInstallId(): Promise<UpdateActionResult>;
-  /** 启动时本地扫描 pending/ + 自检安装结果；零网络。 */
+  /** 启动时本地扫描 pending/ + 自检安装结果；零网络。同进程单飞。 */
   startupScan(): Promise<void>;
+  /** 首次后台扫描 settle/abort/异常/未启动后确定 resolve；之后调用立即 resolve。 */
+  whenReady(): Promise<void>;
   /** 平台登录/登出/换号时由主进程通知：更新源与票立即跟随（换号用新票/新 origin，登出停止自动更新）。 */
   onPlatformSessionChanged(): Promise<boolean>;
   /** 关机协议（B 关）：A 关恒返回 true（不阻止退出）。 */
@@ -398,7 +400,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     );
   };
 
-  const scanOpts = (st: UpdateStateStore): ScanOptions => ({
+  const scanOpts = (st: UpdateStateStore, signal?: AbortSignal): ScanOptions => ({
     currentVersion: deps.currentVersion,
     keys: deps.keys,
     lastSeenSequence: st.isTampered() ? Number.MAX_SAFE_INTEGER : st.lastSeenSequence(),
@@ -406,6 +408,22 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     now: () => deps.now(),
     audit: auditLike,
     logger: loggerLike,
+    ...(signal ? { signal } : {}),
+  });
+
+  const scanAbort = new AbortController();
+  let startupScanPromise: Promise<void> | null = null;
+  let readyResolved = false;
+  let resolveReady!: () => void;
+  const readyPromise = new Promise<void>((resolve) => { resolveReady = resolve; });
+  const resolveReadyOnce = (): void => {
+    if (readyResolved) return;
+    readyResolved = true;
+    resolveReady();
+  };
+  // Existing unit callers that never call startupScan must not hang behind whenReady().
+  queueMicrotask(() => {
+    if (!startupScanPromise) resolveReadyOnce();
   });
 
   const verifyOpts = async (signal?: AbortSignal): Promise<VerifyOptions> => {
@@ -517,33 +535,39 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
    *    被删档之后静默继续更新，正是 §6.3.4 禁止的「回退到默认状态」。
    *  - 状态文件 MAC 合法但序号低于镜像 ⇒ 旧文件被恢复 ⇒ 用镜像强制抬高下限，不拒绝。
    */
-  const mirrorSaysStateWasDestroyed = async (st: UpdateStateStore): Promise<boolean> => {
+  const mirrorSaysStateWasDestroyed = async (st: UpdateStateStore, isAborted?: () => boolean): Promise<boolean> => {
+    if (isAborted?.()) return false;
     if (!deps.seqMirror) return false;
     const m = await deps.seqMirror.read();
+    if (isAborted?.()) return false;
     if (!m || typeof m.sequence !== 'number' || m.sequence < 0) return false;
     const status = st.fileStatus();
     if (status === 'absent') {
       // 重建：把镜像当作下限写回，并记录一条安全事件（不谎称已放行）。
       // R4 · Minor-3：重建本身是写盘，写失败（只读目录 / EACCES / 磁盘满）绝不能把异常抛出调用方——
       // 那会让 startupScan 整体抛错、装配被打断。写不回去就等于锚点不可信 ⇒ 同样按拒绝处置。
+      if (isAborted?.()) return false;
       try {
         await st.enforceFloorFromMirror(m);
       } catch (err) {
+        if (isAborted?.()) return false;
         await logUpdateEvent(auditLike, 'update.verify-failed', {
           reason: 'STATE_TAMPERED', subreason: 'STATE_REBUILD_FAILED', detail: `state rebuild failed: ${String(err)}`,
         }, loggerLike);
         return true;
       }
-      tamperLatched = true;
+      if (isAborted?.()) return false;
       await logUpdateEvent(auditLike, 'update.verify-failed', {
         reason: 'STATE_TAMPERED', subreason: 'STATE_FILE_DELETED', detail: 'state file absent but DPAPI sequence mirror exists',
       }, loggerLike);
       return true;
     }
     if (status === 'ok') {
+      if (isAborted?.()) return false;
       try {
         await st.enforceFloorFromMirror(m);
       } catch (err) {
+        if (isAborted?.()) return false;
         // 抬不动下限就无从挡住旧清单 ⇒ 本次运行拒绝，而不是带着旧下限继续。
         await logUpdateEvent(auditLike, 'update.verify-failed', {
           reason: 'STATE_TAMPERED', subreason: 'FLOOR_RAISE_FAILED', detail: `floor raise failed: ${String(err)}`,
@@ -790,10 +814,12 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
 
   const service: UpdateService = {
     async getAppVersion() {
+      await readyPromise;
       return deps.currentVersion;
     },
 
     async getState() {
+      await readyPromise;
       const s = await settings();
       const st = await store();
       await refreshTiming(st);
@@ -808,6 +834,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async getSettings() {
+      await readyPromise;
       const s = await settings();
       // autoDownload 恒 false 的显式断言。
       if (s.autoDownload !== false) throw new Error('autoDownload must stay false');
@@ -828,6 +855,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async saveSettings(partial) {
+      await readyPromise;
       const current = await deps.loadSettings();
       const existing = (current.update ?? {}) as Record<string, unknown>;
       const next: Record<string, unknown> = { ...existing };
@@ -884,6 +912,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async resetInstallId() {
+      await readyPromise;
       const st = await store();
       if (st.isTampered()) return bad('STATE_TAMPERED', '本地状态损坏，自动更新已停用');
       let next: string;
@@ -904,6 +933,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async checkForUpdate(force, trigger) {
+      await readyPromise;
       const generation = sessionGeneration;
       // R7 · N-3：闩锁一旦立起，本次运行的**检查**本身也不得出网、也不得再报「发现新版本」。
       // 缺这一条时，删档被检出并按镜像重建之后，同一次运行里的调度器补检 / 用户手动检查会恢复出网，
@@ -1121,6 +1151,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async downloadUpdate({ version }) {
+      await readyPromise;
       const generation = sessionGeneration;
       // 拒绝要一致（I-46）：本次运行已因锚点不可用而停用自动更新时，手动点「下载」不得绕过这道门。
       if (tamperLatched) return bad('STATE_TAMPERED', '本地防回退锚点不可用，本次运行已停用自动更新');
@@ -1299,6 +1330,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async cancelDownload() {
+      await readyPromise;
       // R22 · Maj-2 的第六个出口：第三态下连 .part 也不动，且不许把早退设的
       // STATE_WRITE_FAILED 洗成 available。与其余出口同口径，统一早退。
       const stUnreadable = (await store()).unreadableCode();
@@ -1318,6 +1350,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async installUpdate({ version }) {
+      await readyPromise;
       // 同 I-46：锚点不可信的本次运行里，安装入口也不放行（磁盘上的旧包仍在，重启后可再试）。
       if (tamperLatched) return bad('STATE_TAMPERED', '本地防回退锚点不可用，本次运行已停用自动更新');
       if (typeof version !== 'string' || !isSafeVersion(version)) {
@@ -1393,6 +1426,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async clearDownloaded({ version }) {
+      await readyPromise;
       // R22 · Maj-2：第三态的「不删包」必须覆盖到这个出口。它不调 store()、不进事务，
       // 却是全门面唯一会删 pending/<version> 整目录的动作；原先四处早退没把它收编，
       // 于是在第三态里删包、写链写库，还在 :1155 把 refuseUnreadableState 刚设的
@@ -1435,6 +1469,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async deferUpdate() {
+      await readyPromise;
       const st = await store();
       const s = await settings();
       try {
@@ -1445,6 +1480,7 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async skipUpdate({ version }) {
+      await readyPromise;
       const st = await store();
       try {
         await st.skip(version);
@@ -1455,111 +1491,145 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
       return ok();
     },
 
-    async startupScan() {
-      // 未打包开发态没有更新能力：直接按 NOT_READY 口径退出，不读/不判本地 update-state，
-      // 也不写 update.verify-failed 审计（否则 dev 启动会被误报成 STATE_TAMPERED 并镜像进 errors）。
-      if (deps.isPackaged === false) {
-        setPhase('error', 'NOT_READY');
-        return;
-      }
-      // 零网络：仅扫描 pending/ 伴生清单 + 自检安装结果，绝不发任何网络请求。
-      // §7.9 客户端审计链的**运行时消费方**（R13 指出 `verifyAuditChain` 此前只有测试在调，
-      // 于是"同用户进程抹痕迹可被检出"只是纸面能力）。这里在任何提前返回之前核一次链：
-      // 断链只留一条审计 + 一条日志，**不改变更新判定** —— 链覆盖的是本机审计历史，
-      // 而"整段截断/替换"防不住（那需要服务端锚点，§8.3 / P2），本机没有第二个可比副本，
-      // 把它升级成拒绝更新等于把一个可观测的取证信号换成一个无法自证的门。
-      try {
-        const chain = await verifyAuditChain(deps.dataDir);
-        if (!chain.ok) {
-          await logUpdateEvent(auditLike, 'update.verify-failed', {
-            reason: 'AUDIT_CHAIN_BROKEN', subreason: 'AUDIT_CHAIN_BROKEN',
-            brokenAtSeq: chain.brokenAtSeq ?? null, count: chain.count,
-            detail: chain.message ?? chain.reason,
-          }, loggerLike);
+    startupScan(): Promise<void> {
+      if (startupScanPromise) return startupScanPromise;
+      const run = (async () => {
+        const scanGeneration = sessionGeneration;
+        // B1: a platform session change invalidates this scan's snapshot too (logout/account switch);
+        // old-session auth/baseUrl/local/phase must never overwrite the new session state.
+        const isAborted = (): boolean => scanAbort.signal.aborted || scanGeneration !== sessionGeneration;
+        // 未打包开发态没有更新能力：直接按 NOT_READY 口径退出，不读/不判本地 update-state，
+        // 也不写 update.verify-failed 审计（否则 dev 启动会被误报成 STATE_TAMPERED 并镜像进 errors）。
+        if (deps.isPackaged === false) {
+          if (isAborted()) return;
+          setPhase('error', 'NOT_READY');
+          return;
         }
-      } catch (err) {
-        // startupScan 在 index.ts 的装配链上：任何异常都不许把启动打断（R4 · Minor-3 同一条约束）。
-        deps.logger.warn(`[update] 审计链自检异常（忽略，不影响装配）：${String(err)}`);
-      }
-      const st = await store();
-      // 先判「下限是否被人抹掉」，再决定要不要拿它去删坏包：
-      // 下限不可信时 scanPending 会把合法包判成坏包删掉，那是二次伤害。
-      const destroyed = await mirrorSaysStateWasDestroyed(st);
-      const p = await st.read();
-      // R16 · Major-3：**下限不可信有两种现场**——文件被删（destroyed）与文件被改字节（isTampered）。
-      // 原先只在 destroyed 时跳过扫描，于是 mac 被改一格的那次启动里 `scanOpts` 把下限顶到
-      // MAX_SAFE_INTEGER ⇒ 已下载且验签通过的合法包被判成 SEQUENCE_REGRESSION 并**被 rm 掉**。
-      // 那与我自己在上一行写的"二次伤害"直接矛盾，且是产品级数据丢失（用户只剩"重新下载"这一条路）。
-      const floorUntrusted = destroyed || st.isTampered() || st.unreadableCode() != null;
-      const locals = floorUntrusted ? [] : await scanPending(deps.dataDir, scanOpts(st));
-      // 只有"被人动过"那两类现场抬 tamper 闩锁；读不动（EISDIR/EPERM…）是磁盘 / 权限现场，
-      // 抬闩锁会把它误报成"状态不可信"并让整次运行停用（R18 · Major-1 / R19 · Major-1 明令区分）。
-      if (destroyed || st.isTampered()) tamperLatched = true;
-      // 启动扫描是本进程里 MAC 破坏的第一个现场；不在这里落痕，运维就只能等第一次检查出网才看到。
-      if (st.isTampered()) {
-        await logTamperSite(tamperSubreasonOf(st), st.unreadableCode()
-          ? `state path is not a readable file at startup scan: ${st.unreadableCode()}`
-          : 'state file fails MAC / shape check at startup scan');
-      }
-      state.stateTampered = tamperLatched;
-      state.lastCheckedAt = p.lastCheckedAt;
-      state.lastSuccessAt = p.lastSuccessAt;
-      state.currentVersion = deps.currentVersion;
-      state.local = pickBestLocal(locals, deps.currentVersion);
-      state.remote = null;
-      state.choiceRequired = false;
-      const s = await settings();
-      const liveAuth = await resolveLiveAuthState(st, s);
-      state.authState = liveAuth.authState;
-      state.baseUrl = s.baseUrl || null;
-      state.autoCheck = s.autoCheck;
-      state.httpWarning = s.isHttp;
-      // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
-      // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger 传进去。
-      // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒
-      // §7.7 / §7.9 要求的 `update.completed`、保留策略的 `update.cleanup` 在生产里**一条都不进 AuditStore**，
-      // 而既有那条"写 update.completed 与 update.cleanup 审计"的用例走的是 `verifyStartupWith(..., {audit})` 这条缝
-      // ⇒ 测试断的是缝、生产走的是包装器，全仓看不出差别。
-      const verdict = await verifyStartupWith(deps.dataDir, deps.currentVersion, {
-        audit: auditLike, logger: loggerLike,
-      });
-      if (state.stateTampered) {
-        setPhase('error', 'STATE_TAMPERED');
-        return;
-      }
-      // R19 · 差异 (c)：状态位置读不动时这次启动不做任何更新动作，也**不能安静地走过去**
-      // （原先这一格是 phase=idle + 零留痕，运维事后完全看不出发生过什么）。
-      if (st.unreadableCode()) {
-        // I-81：与 check / download / install 共用同一出口，避免四个入口各自抄一份判据和留痕字段。
-        await refuseUnreadableState('startupScan', st.unreadableCode()!);
-        return;
-      }
-      // §7.5「重启后：成功不打扰；失败给明确提示 + 重试入口」。
-      // 判据只认 installer.ts 的 verdict.pending / verdict.ok，不在这里重新推断现场。
-      if (verdict.pending === true && verdict.ok !== true) {
-        state.remote = null;
-        setPhase('error', 'INSTALL_FAILED');
-        // R19 · 差异 (c)：上次安装失败（含"结果文件读不动 / 不属于本事务"这一格）原先只改界面上的 phase，
-        // 库里零留痕 ⇒ 运维只能从设置页的红色文字反推，事故后拿不到时间线。
-        // 这是本地因果事件（服务端喂不出来），所以同时进链，不受库侧「类型 + 天」限流影响。
-        await logUpdateEvent(auditLike, 'update.failed', {
-          reason: 'INSTALL_FAILED', subreason: verdict.reason ? String(verdict.reason).replace(/[^A-Z0-9_]/g, '').slice(0, 24) || 'INSTALL_FAILED' : 'INSTALL_FAILED',
-          txnId: verdict.txnId, targetVersion: verdict.targetVersion, detail: verdict.message ?? '',
-        }, loggerLike);
-        await chainQuiet({
-          action: 'update.failed', reason: 'INSTALL_FAILED', txnId: verdict.txnId,
-          targetVersion: verdict.targetVersion,
+        if (isAborted()) return;
+        // 零网络：仅扫描 pending/ 伴生清单 + 自检安装结果，绝不发任何网络请求。
+        // §7.9 客户端审计链的**运行时消费方**（R13 指出 `verifyAuditChain` 此前只有测试在调，
+        // 于是"同用户进程抹痕迹可被检出"只是纸面能力）。这里在任何提前返回之前核一次链：
+        // 断链只留一条审计 + 一条日志，**不改变更新判定** —— 链覆盖的是本机审计历史，
+        // 而"整段截断/替换"防不住（那需要服务端锚点，§8.3 / P2），本机没有第二个可比副本，
+        // 把它升级成拒绝更新等于把一个可观测的取证信号换成一个无法自证的门。
+        try {
+          const chain = await verifyAuditChain(deps.dataDir);
+          if (isAborted()) return;
+          if (!chain.ok) {
+            await logUpdateEvent(auditLike, 'update.verify-failed', {
+              reason: 'AUDIT_CHAIN_BROKEN', subreason: 'AUDIT_CHAIN_BROKEN',
+              brokenAtSeq: chain.brokenAtSeq ?? null, count: chain.count,
+              detail: chain.message ?? chain.reason,
+            }, loggerLike);
+          }
+        } catch (err) {
+          if (isAborted()) return;
+          // startupScan 在 index.ts 的装配链上：任何异常都不许把启动打断（R4 · Minor-3 同一条约束）。
+          deps.logger.warn(`[update] 审计链自检异常（忽略，不影响装配）：${String(err)}`);
+        }
+        if (isAborted()) return;
+        const st = await store();
+        if (isAborted()) return;
+        // 先判「下限是否被人抹掉」，再决定要不要拿它去删坏包：
+        // 下限不可信时 scanPending 会把合法包判成坏包删掉，那是二次伤害。
+        const destroyed = await mirrorSaysStateWasDestroyed(st, isAborted);
+        if (isAborted()) return;
+        const p = await st.read();
+        if (isAborted()) return;
+        // R16 · Major-3：**下限不可信有两种现场**——文件被删（destroyed）与文件被改字节（isTampered）。
+        // 原先只在 destroyed 时跳过扫描，于是 mac 被改一格的那次启动里 `scanOpts` 把下限顶到
+        // MAX_SAFE_INTEGER ⇒ 已下载且验签通过的合法包被判成 SEQUENCE_REGRESSION 并**被 rm 掉**。
+        // 那与我自己在上一行写的"二次伤害"直接矛盾，且是产品级数据丢失（用户只剩"重新下载"这一条路）。
+        const floorUntrusted = destroyed || st.isTampered() || st.unreadableCode() != null;
+        const locals = floorUntrusted
+          ? []
+          : await scanPending(deps.dataDir, scanOpts(st, scanAbort.signal));
+        if (isAborted()) return;
+        const nextTamperedLatch = tamperLatched || destroyed || st.isTampered();
+        const s = await settings();
+        if (isAborted()) return;
+        const liveAuth = await resolveLiveAuthState(st, s);
+        if (isAborted()) return;
+        // B 关 installer.ts：读哨兵 + install-result + 当前版本，判上次安装是否成功。
+        // ⚠ R16 · Major-2：必须走 `verifyStartupWith` 并把 audit / logger / signal 传进去。
+        // 之前用的是 arity-2 的生产包装 `verifyStartup(...)`，它写死 `opts = {}` ⇒
+        // §7.7 / §7.9 要求的 `update.completed`、保留策略的 `update.cleanup` 在生产里**一条都不进 AuditStore**，
+        // 而既有那条"写 update.completed 与 update.cleanup 审计"的用例走的是 `verifyStartupWith(..., {audit})` 这条缝
+        // ⇒ 测试断的是缝、生产走的是包装器，全仓看不出差别。
+        if (isAborted()) return;
+        const verdict = await verifyStartupWith(deps.dataDir, deps.currentVersion, {
+          audit: auditLike, logger: loggerLike, signal: scanAbort.signal,
         });
-        return;
-      }
-      if (verdict.pending === true && verdict.ok === true) {
-        // 安装事务刚收尾（成功）：不打扰用户，但要让保留策略有明确的当前版本。
-        setPhase('completed');
-        return;
-      }
-      if (state.authState === 'auth_required') { setPhase('error', 'AUTH_REQUIRED'); return; }
-      if (state.authState === 'access_denied') { setPhase('error', 'ACCESS_DISABLED'); return; }
-      setPhase(state.local ? 'readyToInstall' : 'idle');
+        if (isAborted() || verdict.reason === 'ABORTED' || verdict.aborted === true) return;
+        // 启动扫描是本进程里 MAC 破坏的第一个现场；不在这里落痕，运维就只能等第一次检查出网才看到。
+        if (st.isTampered()) {
+          if (isAborted()) return;
+          await logTamperSite(tamperSubreasonOf(st), st.unreadableCode()
+            ? `state path is not a readable file at startup scan: ${st.unreadableCode()}`
+            : 'state file fails MAC / shape check at startup scan');
+          if (isAborted()) return;
+        }
+        // Commit shared state atomically only after verifyStartupWith completed without abort.
+        tamperLatched = nextTamperedLatch;
+        state.stateTampered = tamperLatched;
+        state.lastCheckedAt = p.lastCheckedAt;
+        state.lastSuccessAt = p.lastSuccessAt;
+        state.currentVersion = deps.currentVersion;
+        state.local = pickBestLocal(locals, deps.currentVersion);
+        state.remote = null;
+        state.choiceRequired = false;
+        state.authState = liveAuth.authState;
+        state.baseUrl = s.baseUrl || null;
+        state.autoCheck = s.autoCheck;
+        state.httpWarning = s.isHttp;
+        if (state.stateTampered) {
+          setPhase('error', 'STATE_TAMPERED');
+          return;
+        }
+        // R19 · 差异 (c)：状态位置读不动时这次启动不做任何更新动作，也**不能安静地走过去**
+        // （原先这一格是 phase=idle + 零留痕，运维事后完全看不出发生过什么）。
+        if (st.unreadableCode()) {
+          if (isAborted()) return;
+          // I-81：与 check / download / install 共用同一出口，避免四个入口各自抄一份判据和留痕字段。
+          await refuseUnreadableState('startupScan', st.unreadableCode()!);
+          return;
+        }
+        // §7.5「重启后：成功不打扰；失败给明确提示 + 重试入口」。
+        // 判据只认 installer.ts 的 verdict.pending / verdict.ok，不在这里重新推断现场。
+        if (verdict.pending === true && verdict.ok !== true) {
+          if (isAborted()) return;
+          state.remote = null;
+          setPhase('error', 'INSTALL_FAILED');
+          // R19 · 差异 (c)：上次安装失败（含"结果文件读不动 / 不属于本事务"这一格）原先只改界面上的 phase，
+          // 库里零留痕 ⇒ 运维只能从设置页的红色文字反推，事故后拿不到时间线。
+          // 这是本地因果事件（服务端喂不出来），所以同时进链，不受库侧「类型 + 天」限流影响。
+          await logUpdateEvent(auditLike, 'update.failed', {
+            reason: 'INSTALL_FAILED', subreason: verdict.reason ? String(verdict.reason).replace(/[^A-Z0-9_]/g, '').slice(0, 24) || 'INSTALL_FAILED' : 'INSTALL_FAILED',
+            txnId: verdict.txnId, targetVersion: verdict.targetVersion, detail: verdict.message ?? '',
+          }, loggerLike);
+          if (isAborted()) return;
+          await chainQuiet({
+            action: 'update.failed', reason: 'INSTALL_FAILED', txnId: verdict.txnId,
+            targetVersion: verdict.targetVersion,
+          });
+          return;
+        }
+        if (verdict.pending === true && verdict.ok === true) {
+          // 安装事务刚收尾（成功）：不打扰用户，但要让保留策略有明确的当前版本。
+          if (isAborted()) return;
+          setPhase('completed');
+          return;
+        }
+        if (state.authState === 'auth_required') { setPhase('error', 'AUTH_REQUIRED'); return; }
+        if (state.authState === 'access_denied') { setPhase('error', 'ACCESS_DISABLED'); return; }
+        setPhase(state.local ? 'readyToInstall' : 'idle');
+      })().finally(() => { resolveReadyOnce(); });
+      startupScanPromise = run;
+      return run;
+    },
+
+    async whenReady(): Promise<void> {
+      return readyPromise;
     },
 
     async onPlatformSessionChanged(): Promise<boolean> {
@@ -1615,6 +1685,17 @@ export function initUpdateService(deps: UpdateDeps): UpdateService {
     },
 
     async shutdown() {
+      // Abort any in-flight startup scan and wait (bounded) for it to settle before
+      // tearing down updater listeners. Next process gets a fresh full rescan.
+      scanAbort.abort();
+      const settleBound = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2_000);
+        timer.unref?.();
+      });
+      if (startupScanPromise) {
+        await Promise.race([startupScanPromise.then(() => undefined, () => undefined), settleBound]);
+      }
+      resolveReadyOnce();
       if (scheduleTimer) {
         clearTimeout(scheduleTimer);
         scheduleTimer = null;

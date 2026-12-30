@@ -33,6 +33,8 @@ export interface HostShellRunResult {
 
 export interface HostShellAdapter {
   probe(): Promise<HostShellProbeReport>;
+  /** Synchronous live readiness check (re-evaluated on every call; never cached). */
+  canRun(): boolean;
   run(request: HostShellRunRequest): Promise<HostShellRunResult>;
   terminate(taskId: string): Promise<void>;
 }

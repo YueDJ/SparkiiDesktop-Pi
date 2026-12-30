@@ -136,6 +136,11 @@ export interface RadarDeltaPageInput {
   syncToken: string | null;
   nextCursor?: string | null;
   now?: number;
+  /**
+   * When true, events are returned in `events` (shallow array copy) instead of being
+   * emitted synchronously. Default/false keeps the exact legacy behavior/return shape.
+   */
+  deferEvents?: boolean;
 }
 
 export interface RadarDeltaPageResult {
@@ -147,6 +152,8 @@ export interface RadarDeltaPageResult {
   diagnostics: string[];
   committed: boolean;
   lastSyncedAt: number | null;
+  /** Present only when input.deferEvents === true. */
+  events?: Array<Omit<RadarCacheChangedEvent, 'type'>>;
 }
 
 export interface RadarSyncHttpResult {
@@ -1492,61 +1499,164 @@ export class RadarLifecycleService {
     const knownRemoved = new Set(['deleted', 'excluded', 'archived', 'unarchived', 'band_reject', 'unknown']);
     const rawReason = (value: unknown): string => typeof value === 'string' && value.length > 0 ? value : 'unknown';
 
+    // Pure field normalization before the DB transaction (no DB access, no state decisions).
+    type PreparedItem =
+      | { kind: 'invalid'; diagnostic: string }
+      | {
+          kind: 'item';
+          id: string;
+          cols: ReturnType<RadarLifecycleService['tenderColumns']>;
+          attachmentIds?: string[];
+        };
+    const preparedItems: PreparedItem[] = [];
+    for (const rawItem of input.items ?? []) {
+      const tender = object(rawItem);
+      if (!tender) { preparedItems.push({ kind: 'invalid', diagnostic: 'invalid-item' }); continue; }
+      const id = tender.id;
+      if (typeof id !== 'string' || !id || id.length > 200) {
+        preparedItems.push({ kind: 'invalid', diagnostic: 'invalid-item-id' });
+        continue;
+      }
+      let cols: ReturnType<RadarLifecycleService['tenderColumns']>;
+      try { cols = this.tenderColumns(tender); }
+      catch {
+        preparedItems.push({ kind: 'invalid', diagnostic: 'invalid-item-revision' });
+        continue;
+      }
+      const attachmentIds = Array.isArray(tender.attachments)
+        ? tender.attachments
+          .map((entry) => object(entry)?.id)
+          .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : undefined;
+      preparedItems.push({
+        kind: 'item', id, cols,
+        ...(attachmentIds ? { attachmentIds } : {}),
+      });
+    }
+
+    type PreparedRemoved =
+      | { kind: 'invalid-id' }
+      | { kind: 'invalid-revision' }
+      | { kind: 'entry'; id: string; revision: number; reason: string };
+    const preparedRemoved: PreparedRemoved[] = (input.removed ?? []).map((entry) => {
+      if (typeof entry.id !== 'string' || !entry.id || entry.id.length > 200) return { kind: 'invalid-id' };
+      if (!Number.isSafeInteger(entry.revision) || entry.revision < 0) return { kind: 'invalid-revision' };
+      const reasonRaw = rawReason(entry.reason);
+      return {
+        kind: 'entry',
+        id: entry.id,
+        revision: entry.revision,
+        reason: knownRemoved.has(reasonRaw) ? reasonRaw : 'unknown',
+      };
+    });
+
+    // Prepare all statements once per call, outside the transaction.
+    const tombstoneStmt = this.database.prepare(`
+      SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
+             removed_at AS removedAt, acknowledged
+      FROM radar_tender_removed WHERE account_key = ? AND id = ?
+    `);
+    const tenderStmt = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?');
+    const upsertTenderStmt = this.database.prepare(`
+      INSERT INTO radar_tender(
+        account_key, id, revision, detail_revision, content_version, attachments_version,
+        archive_state, archived_at, archive_reason, title, buyer, deadline, updated_at,
+        payload_json, fetched_at, hidden, hidden_reason, generation
+      ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
+      ON CONFLICT(account_key, id) DO UPDATE SET
+        revision = excluded.revision,
+        detail_revision = NULL,
+        content_version = excluded.content_version,
+        attachments_version = excluded.attachments_version,
+        archive_state = excluded.archive_state,
+        archived_at = excluded.archived_at,
+        archive_reason = excluded.archive_reason,
+        title = excluded.title,
+        buyer = excluded.buyer,
+        deadline = excluded.deadline,
+        updated_at = excluded.updated_at,
+        payload_json = excluded.payload_json,
+        fetched_at = excluded.fetched_at,
+        hidden = 0,
+        hidden_reason = NULL,
+        generation = excluded.generation
+      WHERE excluded.revision >= radar_tender.revision
+    `);
+    const deleteTombstoneStmt = this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?');
+    const upsertRemovedStmt = this.database.prepare(`
+      INSERT INTO radar_tender_removed(account_key, id, reason, revision, last_title, removed_at, acknowledged)
+      VALUES (?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(account_key, id) DO UPDATE SET
+        reason = excluded.reason, revision = excluded.revision, last_title = excluded.last_title,
+        removed_at = excluded.removed_at, acknowledged = 0
+      WHERE excluded.revision >= radar_tender_removed.revision
+    `);
+    const deleteTenderStmt = this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?');
+    const deleteAnnotationCacheStmt = this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?');
+    const deleteAnnotationStateStmt = this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?');
+    const updateArchiveStateStmt = this.database.prepare('UPDATE radar_tender SET archive_state = ? WHERE account_key = ? AND id = ?');
+    const updateHiddenStmt = this.database.prepare('UPDATE radar_tender SET hidden = 1, hidden_reason = ? WHERE account_key = ? AND id = ?');
+    const updateSyncStateStmt = this.database.prepare(`
+      UPDATE radar_sync_state
+      SET sync_token = ?, last_synced_at = ?, last_full_sync_at = ?, rebuilding = 0,
+          stage_cursor = NULL, last_error_code = NULL, last_error_at = NULL
+      WHERE account_key = ? AND archive_state = 'all' AND include_reject = 0 AND generation = ?
+    `);
+    const selectPayloadStmt = this.database.prepare('SELECT payload_json AS payloadJson FROM radar_tender WHERE account_key = ? AND id = ?');
+    const updatePayloadStmt = this.database.prepare('UPDATE radar_tender SET payload_json = ?, fetched_at = ? WHERE account_key = ? AND id = ?');
+    const attachmentRowsStmt = this.database.prepare(`
+      SELECT account_key AS accountKey, tender_id AS tenderId, attachment_id AS attachmentId,
+             attachments_version AS attachmentsVersion, path, name, content_type AS contentType,
+             size_bytes AS sizeBytes, downloaded_at AS downloadedAt, last_access_at AS lastAccessAt,
+             superseded, archived_owner AS archivedOwner
+      FROM radar_attachment_cache WHERE account_key = ? AND tender_id = ?
+    `);
+    const updateAttachmentFlagsStmt = this.database.prepare(`
+      UPDATE radar_attachment_cache SET superseded = ?, archived_owner = ?
+      WHERE account_key = ? AND tender_id = ? AND attachment_id = ? AND attachments_version = ?
+    `);
+
+    const syncAttachmentFlagsInTx = (
+      targetAccountKey: string,
+      tenderId: string,
+      flags: { attachments?: string[]; archiveState?: string },
+    ): void => {
+      const rows = attachmentRowsStmt.all(targetAccountKey, tenderId) as RadarAttachmentIndexRow[];
+      if (!rows.length) return;
+      const listed = flags.attachments ? new Set(flags.attachments) : undefined;
+      for (const row of rows) {
+        let superseded = row.superseded;
+        let archivedOwner = row.archivedOwner;
+        if (flags.archiveState === 'archived') archivedOwner = 1;
+        else if (flags.archiveState === 'active') archivedOwner = 0;
+        if (listed) superseded = listed.has(row.attachmentId) ? 0 : 1;
+        if (superseded === row.superseded && archivedOwner === row.archivedOwner) continue;
+        updateAttachmentFlagsStmt.run(
+          superseded, archivedOwner, targetAccountKey, row.tenderId, row.attachmentId, row.attachmentsVersion,
+        );
+      }
+    };
+
+    const patchPayloadArchiveStateInTx = (targetAccountKey: string, id: string, archiveState: 'active' | 'archived'): void => {
+      const row = selectPayloadStmt.get(targetAccountKey, id) as { payloadJson: string } | undefined;
+      if (!row) return;
+      try {
+        const payload = object(JSON.parse(row.payloadJson));
+        if (!payload) return;
+        payload.archiveState = archiveState;
+        updatePayloadStmt.run(JSON.stringify(payload), now, targetAccountKey, id);
+      } catch { /* leave payload untouched when unparseable */ }
+    };
+
     const run = this.database.transaction(() => {
       const state = this.getSyncState(accountKey);
       if (!state || state.generation !== input.generation) return;
       applied = true;
       lastSyncedAt = state.lastSyncedAt;
 
-      const tombstoneStmt = this.database.prepare(`
-        SELECT account_key AS accountKey, id, reason, revision, last_title AS lastTitle,
-               removed_at AS removedAt, acknowledged
-        FROM radar_tender_removed WHERE account_key = ? AND id = ?
-      `);
-      const tenderStmt = this.database.prepare('SELECT revision, title FROM radar_tender WHERE account_key = ? AND id = ?');
-      const upsertTenderStmt = this.database.prepare(`
-        INSERT INTO radar_tender(
-          account_key, id, revision, detail_revision, content_version, attachments_version,
-          archive_state, archived_at, archive_reason, title, buyer, deadline, updated_at,
-          payload_json, fetched_at, hidden, hidden_reason, generation
-        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
-        ON CONFLICT(account_key, id) DO UPDATE SET
-          revision = excluded.revision,
-          detail_revision = NULL,
-          content_version = excluded.content_version,
-          attachments_version = excluded.attachments_version,
-          archive_state = excluded.archive_state,
-          archived_at = excluded.archived_at,
-          archive_reason = excluded.archive_reason,
-          title = excluded.title,
-          buyer = excluded.buyer,
-          deadline = excluded.deadline,
-          updated_at = excluded.updated_at,
-          payload_json = excluded.payload_json,
-          fetched_at = excluded.fetched_at,
-          hidden = 0,
-          hidden_reason = NULL,
-          generation = excluded.generation
-        WHERE excluded.revision >= radar_tender.revision
-      `);
-      const deleteTombstoneStmt = this.database.prepare('DELETE FROM radar_tender_removed WHERE account_key = ? AND id = ?');
-      const upsertRemovedStmt = this.database.prepare(`
-        INSERT INTO radar_tender_removed(account_key, id, reason, revision, last_title, removed_at, acknowledged)
-        VALUES (?, ?, ?, ?, ?, ?, 0)
-        ON CONFLICT(account_key, id) DO UPDATE SET
-          reason = excluded.reason, revision = excluded.revision, last_title = excluded.last_title,
-          removed_at = excluded.removed_at, acknowledged = 0
-        WHERE excluded.revision >= radar_tender_removed.revision
-      `);
-
-      for (const rawItem of input.items ?? []) {
-        const tender = object(rawItem);
-        if (!tender) { diagnostics.push('invalid-item'); continue; }
-        const id = tender.id;
-        if (typeof id !== 'string' || !id || id.length > 200) { diagnostics.push('invalid-item-id'); continue; }
-        let cols: ReturnType<RadarLifecycleService['tenderColumns']>;
-        try { cols = this.tenderColumns(tender); }
-        catch { diagnostics.push('invalid-item-revision'); continue; }
+      for (const prepared of preparedItems) {
+        if (prepared.kind === 'invalid') { diagnostics.push(prepared.diagnostic); continue; }
+        const { id, cols, attachmentIds } = prepared;
         const tombstone = tombstoneStmt.get(accountKey, id) as { revision: number } | undefined;
         if (tombstone && cols.revision < tombstone.revision) { diagnostics.push('stale-item-blocked-by-tombstone'); continue; }
         const info = upsertTenderStmt.run(
@@ -1557,16 +1667,9 @@ export class RadarLifecycleService {
         if (info.changes > 0) {
           itemsAccepted += 1;
           deleteTombstoneStmt.run(accountKey, id);
-          const attachmentIds = Array.isArray(tender.attachments)
-            ? tender.attachments
-              .map((entry) => object(entry)?.id)
-              .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
-            : undefined;
-          this.syncAttachmentFlags(accountKey, id, {
+          syncAttachmentFlagsInTx(accountKey, id, {
             ...(attachmentIds ? { attachments: attachmentIds } : {}),
             archiveState: cols.archiveState,
-            ...(cols.contentVersion !== null ? { version: cols.contentVersion } : {}),
-            ...(cols.attachmentsVersion !== null ? { attachmentsVersion: cols.attachmentsVersion } : { attachmentsVersion: null }),
           });
           events.push({ reason: 'tender-upserted', tenderId: id, revision: cols.revision, detailRevision: null });
         } else {
@@ -1574,75 +1677,72 @@ export class RadarLifecycleService {
         }
       }
 
-      const handleRemoved = (entry: RadarDeltaRemovedEntry): void => {
-        if (typeof entry.id !== 'string' || !entry.id || entry.id.length > 200) { removedIgnored += 1; return; }
-        if (!Number.isSafeInteger(entry.revision) || entry.revision < 0) { removedIgnored += 1; diagnostics.push('invalid-removed-revision'); return; }
+      const handleRemoved = (entry: PreparedRemoved): void => {
+        if (entry.kind === 'invalid-id') { removedIgnored += 1; return; }
+        if (entry.kind === 'invalid-revision') {
+          removedIgnored += 1;
+          diagnostics.push('invalid-removed-revision');
+          return;
+        }
         if (input.full) { removedIgnored += 1; return; }
-        const reasonRaw = rawReason(entry.reason);
-        const reason = knownRemoved.has(reasonRaw) ? reasonRaw : 'unknown';
-        const tender = tenderStmt.get(accountKey, entry.id) as { revision: number; title: string } | undefined;
-        const existing = tombstoneStmt.get(accountKey, entry.id) as { revision: number; lastTitle: string | null } | undefined;
+        const { id, revision, reason } = entry;
+        const tender = tenderStmt.get(accountKey, id) as { revision: number; title: string } | undefined;
+        const existing = tombstoneStmt.get(accountKey, id) as { revision: number; lastTitle: string | null } | undefined;
         if (!tender && !existing) { removedIgnored += 1; return; }
-        if (tender && entry.revision < tender.revision) { removedIgnored += 1; return; }
-        if (existing && entry.revision < existing.revision) { removedIgnored += 1; return; }
+        if (tender && revision < tender.revision) { removedIgnored += 1; return; }
+        if (existing && revision < existing.revision) { removedIgnored += 1; return; }
         const lastTitle = tender?.title ?? existing?.lastTitle ?? null;
         if (reason === 'deleted' || reason === 'excluded') {
-          if (tender) this.database.prepare('DELETE FROM radar_tender WHERE account_key = ? AND id = ?').run(accountKey, entry.id);
-          upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
-          this.database.prepare('DELETE FROM radar_annotation_cache WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
-          this.database.prepare('DELETE FROM radar_annotation_state WHERE account_key = ? AND tender_id = ?').run(accountKey, entry.id);
-          cleanupTenders.push(entry.id);
+          if (tender) deleteTenderStmt.run(accountKey, id);
+          upsertRemovedStmt.run(accountKey, id, reason, revision, lastTitle, now);
+          deleteAnnotationCacheStmt.run(accountKey, id);
+          deleteAnnotationStateStmt.run(accountKey, id);
+          cleanupTenders.push(id);
           removedApplied += 1;
-          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          events.push({ reason: 'tender-removed', tenderId: id, revision });
           return;
         }
         if (reason === 'archived') {
           if (tender) {
-            this.database.prepare("UPDATE radar_tender SET archive_state = 'archived' WHERE account_key = ? AND id = ?").run(accountKey, entry.id);
-            this.patchPayloadArchiveState(accountKey, entry.id, 'archived', now);
-            this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'archived' });
+            updateArchiveStateStmt.run('archived', accountKey, id);
+            patchPayloadArchiveStateInTx(accountKey, id, 'archived');
+            syncAttachmentFlagsInTx(accountKey, id, { archiveState: 'archived' });
           }
-          upsertRemovedStmt.run(accountKey, entry.id, 'archived', entry.revision, lastTitle, now);
+          upsertRemovedStmt.run(accountKey, id, 'archived', revision, lastTitle, now);
           removedApplied += 1;
-          events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+          events.push({ reason: 'tender-removed', tenderId: id, revision });
           return;
         }
         if (reason === 'unarchived') {
           if (tender) {
-            this.database.prepare("UPDATE radar_tender SET archive_state = 'active' WHERE account_key = ? AND id = ?").run(accountKey, entry.id);
-            this.patchPayloadArchiveState(accountKey, entry.id, 'active', now);
-            this.syncAttachmentFlags(accountKey, entry.id, { archiveState: 'active' });
+            updateArchiveStateStmt.run('active', accountKey, id);
+            patchPayloadArchiveStateInTx(accountKey, id, 'active');
+            syncAttachmentFlagsInTx(accountKey, id, { archiveState: 'active' });
           }
-          deleteTombstoneStmt.run(accountKey, entry.id);
+          deleteTombstoneStmt.run(accountKey, id);
           removedApplied += 1;
-          events.push({ reason: 'tender-unremoved', tenderId: entry.id, revision: entry.revision });
+          events.push({ reason: 'tender-unremoved', tenderId: id, revision });
           return;
         }
         // band_reject / unknown: hide from default list, keep payload, write tombstone, keep attachments.
-        if (tender) {
-          this.database.prepare('UPDATE radar_tender SET hidden = 1, hidden_reason = ? WHERE account_key = ? AND id = ?')
-            .run(reason, accountKey, entry.id);
-        }
-        upsertRemovedStmt.run(accountKey, entry.id, reason, entry.revision, lastTitle, now);
+        if (tender) updateHiddenStmt.run(reason, accountKey, id);
+        upsertRemovedStmt.run(accountKey, id, reason, revision, lastTitle, now);
         removedApplied += 1;
-        events.push({ reason: 'tender-removed', tenderId: entry.id, revision: entry.revision });
+        events.push({ reason: 'tender-removed', tenderId: id, revision });
       };
 
       if (input.full && (input.removed?.length ?? 0) > 0) {
         diagnostics.push('full-sync-removed-ignored');
         removedIgnored += input.removed.length;
       } else {
-        for (const entry of input.removed ?? []) handleRemoved(entry);
+        for (const entry of preparedRemoved) handleRemoved(entry);
       }
 
       if (!input.hasMore) {
         const fullSyncAt = input.full ? now : state.lastFullSyncAt;
-        const info = this.database.prepare(`
-          UPDATE radar_sync_state
-          SET sync_token = ?, last_synced_at = ?, last_full_sync_at = ?, rebuilding = 0,
-              stage_cursor = NULL, last_error_code = NULL, last_error_at = NULL
-          WHERE account_key = ? AND archive_state = 'all' AND include_reject = 0 AND generation = ?
-        `).run(input.syncToken ?? null, now, fullSyncAt, accountKey, input.generation);
+        const info = updateSyncStateStmt.run(
+          input.syncToken ?? null, now, fullSyncAt, accountKey, input.generation,
+        );
         committed = info.changes > 0;
         if (committed) lastSyncedAt = now;
       }
@@ -1654,10 +1754,15 @@ export class RadarLifecycleService {
         void this.scheduleAttachmentCleanup(accountKey, tenderId, 'tender-removed');
       }
     }
-    if (applied) {
+    const deferEvents = input.deferEvents === true;
+    if (applied && !deferEvents) {
       for (const event of events) this.emitCacheChanged(event);
     }
-    return { applied, itemsAccepted, removedApplied, removedIgnored, diagnostics, committed, lastSyncedAt };
+    const result: RadarDeltaPageResult = {
+      applied, itemsAccepted, removedApplied, removedIgnored, diagnostics, committed, lastSyncedAt,
+    };
+    if (deferEvents) result.events = events.map((event) => ({ ...event }));
+    return result;
   }
 
   private metadataCacheRowCount(accountKey: string): number {
