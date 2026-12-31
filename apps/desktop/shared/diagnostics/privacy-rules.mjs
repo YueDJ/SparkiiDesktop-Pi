@@ -38,6 +38,8 @@ export function scrubCredentialShapes(text, marker = '<REDACTED>') {
   return output;
 }
 
+const ALREADY_REDACTED_RE = /(?:[:=]\s*)?(?:<REDACTED>|<[A-Z]+>|\[已删除\]|\[REDACTED\]|\[removed\])$/;
+
 export function findCredentialMatches(text) {
   const source = String(text ?? '');
   const hits = [];
@@ -45,7 +47,7 @@ export function findCredentialMatches(text) {
     const re = new RegExp(shape.regex.source, shape.regex.flags);
     let match;
     while ((match = re.exec(source))) {
-      hits.push({ shape: shape.id, match: match[0] });
+      if (!ALREADY_REDACTED_RE.test(match[0])) hits.push({ shape: shape.id, match: match[0] });
       if (match[0].length === 0) re.lastIndex += 1;
     }
   }

@@ -91,6 +91,16 @@ const chunkCount = mainOutputs.filter((out) => out.file.includes('/chunks/')).le
 console.log(`main chunks: ${chunkCount}; metafile: dist-electron/meta.json`);
 
 await build({
+  ...esm,
+  // Diagnostics worker: externalize native/CJS deps (loaded via createRequire/default import).
+  external: ['electron', 'better-sqlite3', 'jszip', 'pdfjs-dist'],
+  entryPoints: ['electron/main/diagnostics/diagnostics-worker.ts'],
+  outfile: 'dist-electron/main/diagnostics-worker.js',
+  logLevel: 'silent',
+});
+console.log('bundled dist-electron/main/diagnostics-worker.js');
+
+await build({
   entryPoints: ['electron/preload/index.ts'],
   bundle: true,
   platform: 'node',
