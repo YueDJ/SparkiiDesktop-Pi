@@ -106,7 +106,8 @@ html, body { margin: 0; height: 100%; overflow-x: hidden; }
 .settings-update-advanced summary { color: var(--color-textMuted); font-size: var(--font-size-xs); cursor: pointer; }
 .settings-update-advanced-body { display: flex; flex-direction: column; gap: var(--spacing-xs); padding-top: var(--spacing-xs); }
 .settings-update-alert { display: flex; flex-direction: column; gap: var(--spacing-xs); margin-bottom: var(--spacing-md); padding: var(--spacing-sm); border: 1px solid var(--color-riskBorder); border-radius: var(--radius-control); background: var(--color-riskBg); color: var(--color-risk); font-size: var(--font-size-sm); }
-.settings-diagnostic-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-xs) 0; flex-wrap: wrap; }
+.settings-diagnostic-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-xs) 0; flex-wrap: wrap; min-width: 0; }
+.settings-diagnostic-row > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .settings-conn { font-size: var(--font-size-sm); }
 .settings-conn-muted { color: var(--color-textMuted); }
 .settings-subtitle { margin: var(--spacing-md) 0 var(--spacing-xs); color: var(--color-textSecondary); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
@@ -503,7 +504,7 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
   box-shadow: var(--shadow-card);
 }
 .ui-error-title { margin: 0 0 var(--spacing-xs); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
-.ui-error-detail { margin: 0 0 var(--spacing-sm); color: var(--color-textSecondary); font-size: var(--font-size-sm); }
+.ui-error-detail { margin: 0 0 var(--spacing-sm); color: var(--color-textSecondary); font-size: var(--font-size-sm); min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .ui-error-diagnostic { overflow-wrap: anywhere; font-family: var(--font-mono); }
 .ui-error-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); margin-top: var(--spacing-md); }
 
@@ -733,14 +734,33 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .chat-error-banner-actions { display: flex; gap: 6px; flex: none; }
 
 /* W6 diagnostics export dialog */
-.diagnostics-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 420px; max-width: 620px; }
-.diagnostics-dialog-section { display: flex; flex-direction: column; gap: 6px; }
+/* 对话框自身是有界 flex 列：内部滚动区 + 固定底部操作栏；不再用固定 min-width 撑破模态框。 */
+.ui-modal--diagnostics { width: min(620px, calc(100vw - 32px)); }
+.ui-modal--diagnostics .ui-modal-body { display: flex; flex-direction: column; overflow: hidden; padding: var(--spacing-sm) var(--spacing-md); }
+.diagnostics-dialog { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; max-width: 100%; }
+.diagnostics-dialog-scroll { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-right: 4px; }
+.diagnostics-dialog-scroll > * { min-width: 0; }
+.diagnostics-dialog-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .diagnostics-dialog-label { font-weight: 600; }
-.diagnostics-dialog-ranges { display: flex; flex-wrap: wrap; gap: 12px; }
-.diagnostics-dialog-radio, .diagnostics-dialog-check { display: inline-flex; align-items: center; gap: 6px; }
-.diagnostics-dialog-check { display: flex; }
-.diagnostics-dialog-inline-error, .diagnostics-dialog-failure { color: var(--color-risk); border: 1px solid var(--color-riskBorder); background: var(--color-riskBg); border-radius: var(--radius-control); padding: 8px 10px; }
+.diagnostics-dialog-ranges { display: flex; flex-wrap: wrap; gap: 12px; min-width: 0; }
+.diagnostics-dialog-radio, .diagnostics-dialog-check { display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.diagnostics-dialog-radio input, .diagnostics-dialog-check input { flex: none; margin-top: 3px; }
+.diagnostics-dialog-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.diagnostics-dialog-field .ui-field { width: 100%; min-width: 0; }
+.diagnostics-dialog-inline-error, .diagnostics-dialog-failure { color: var(--color-risk); border: 1px solid var(--color-riskBorder); background: var(--color-riskBg); border-radius: var(--radius-control); padding: 8px 10px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.diagnostics-dialog-inline-error code, .diagnostics-dialog-failure code { overflow-wrap: anywhere; word-break: break-all; }
 .diagnostics-dialog-failure { display: flex; flex-direction: column; gap: 6px; }
-.diagnostics-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.settings-diagnostics-history { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.diagnostics-dialog-preview, .diagnostics-dialog-result { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.diagnostics-dialog-meta { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.diagnostics-dialog-meta code { font-family: var(--font-mono, monospace); overflow-wrap: anywhere; word-break: break-all; }
+.diagnostics-dialog-problems { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+/* 会话选择区有界高度并内部滚动：勾选/列出任意数量都不会把对话框撑出视口。 */
+.diagnostics-dialog-sessions {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0; max-height: 220px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  padding: 8px; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-controlBg);
+}
+.diagnostics-dialog-sessions .diagnostics-dialog-check { width: 100%; }
+.diagnostics-dialog-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 0; padding-top: 8px; border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.settings-diagnostics-history { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; min-width: 0; }
 .settings-logs-error { color: var(--color-risk); }

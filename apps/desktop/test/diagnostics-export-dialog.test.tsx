@@ -168,6 +168,28 @@ describe('W6 DiagnosticsExportDialog', () => {
     expect(screen.getByTestId('diagnostics-export-problem-code').textContent).toBe('E-DDDDDDDDDDDD');
   });
 
+  it('keeps scrollable content separate from fixed footer and renders long result path without truncation', async () => {
+    const longPath = `C:\\Users\\Alice\\${'very-long-folder-name\\'.repeat(20)}Sparkii-diagnostics-${'b'.repeat(120)}.zip`;
+    const api = makeApi({
+      diagnosticsExport: vi.fn(async () => ({ ok: true, bundleId: `bundle-${'c'.repeat(160)}`, filePath: longPath, bytes: 4096 })),
+    });
+    render(<DiagnosticsExportDialog open api={api} onClose={() => {}} />);
+    const configScroll = screen.getByTestId('diagnostics-dialog-scroll');
+    const configActions = screen.getByTestId('diagnostics-dialog-actions');
+    expect(configScroll.contains(configActions)).toBe(false);
+    expect(configScroll.textContent).toContain('只读排除声明');
+    expect(configActions.textContent).toContain('取消');
+
+    fireEvent.click(screen.getByRole('button', { name: '导出诊断包' }));
+    const result = await screen.findByTestId('diagnostics-export-result');
+    expect(result.textContent).toContain(longPath);
+    const resultScroll = screen.getByTestId('diagnostics-dialog-scroll');
+    const resultActions = screen.getByTestId('diagnostics-dialog-actions');
+    expect(resultScroll.contains(result)).toBe(true);
+    expect(resultScroll.contains(resultActions)).toBe(false);
+    expect(resultActions.textContent).toContain('在文件夹中显示');
+  });
+
   it('preview blocking disables export and surfaces error; result and cancel callbacks behave', async () => {
     const api = makeApi({
       diagnosticsPreview: vi.fn(async () => preview({ previewToken: '', blocking: { code: 'DIAG_SESSION_NOT_FOUND', message: '所选会话不存在或不可读取' } })),
