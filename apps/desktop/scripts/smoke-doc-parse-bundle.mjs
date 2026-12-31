@@ -10,19 +10,20 @@
  *   3. Launch the real packaged app smoke (smoke-doc-parse-packaged.mjs) in an
  *      isolated data dir/user-data dir unless --skip-ipc is explicitly passed.
  *
- * Usage (from apps/desktop, after packaging):
- *   node scripts/smoke-doc-parse-bundle.mjs --app-out out/win-unpacked
- *   node scripts/smoke-doc-parse-bundle.mjs --app-asar out/win-unpacked/resources/app.asar --exe out/win-unpacked/Sparkii.exe
- *   node scripts/smoke-doc-parse-bundle.mjs --app-out out/win-unpacked --skip-ipc
+ * Usage (from repo root or apps/desktop, after packaging; relative CLI paths are
+ * resolved against the current working directory, omitted --app-out defaults to
+ * apps/desktop/out/win-unpacked):
+ *   node apps/desktop/scripts/smoke-doc-parse-bundle.mjs --app-out apps/desktop/out/win-unpacked
+ *   node apps/desktop/scripts/smoke-doc-parse-bundle.mjs --app-asar apps/desktop/out/win-unpacked/resources/app.asar --exe apps/desktop/out/win-unpacked/Sparkii.exe
+ *   node scripts/smoke-doc-parse-bundle.mjs --skip-ipc
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+import { pathToFileURL } from 'node:url';
+import { desktopRoot, resolveAppOutDir, resolveCliPath } from './smoke-cli-paths.mjs';
 
 function parseArgs(argv) {
   const opts = {};
@@ -57,9 +58,9 @@ function normalize(value) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const appOutDir = opts.appOut ? (opts.appOut.startsWith('.') || !/^[A-Za-z]:/.test(opts.appOut) ? join(desktopRoot, opts.appOut) : opts.appOut) : join(desktopRoot, 'out', 'win-unpacked');
+  const appOutDir = resolveAppOutDir(opts.appOut);
   const asarPath = opts.appAsar
-    ? (/^[A-Za-z]:/.test(opts.appAsar) || opts.appAsar.startsWith('/') ? opts.appAsar : join(desktopRoot, opts.appAsar))
+    ? resolveCliPath(opts.appAsar)
     : join(appOutDir, 'resources', 'app.asar');
   if (!existsSync(asarPath)) throw new Error(`app.asar not found: ${asarPath}`);
 
@@ -130,10 +131,8 @@ async function main() {
     return;
   }
 
-  let exe = opts.exe;
-  if (exe) {
-    exe = /^[A-Za-z]:/.test(exe) || exe.startsWith('/') ? exe : join(desktopRoot, exe);
-  } else {
+  let exe = resolveCliPath(opts.exe);
+  if (!exe) {
     const candidates = [join(appOutDir, 'Sparkii.exe'), join(appOutDir, 'sparkii-desktop.exe')];
     exe = candidates.find((candidate) => existsSync(candidate));
   }

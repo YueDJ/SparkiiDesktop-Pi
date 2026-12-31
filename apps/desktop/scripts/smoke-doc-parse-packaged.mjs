@@ -19,10 +19,9 @@ import { _electron as electron } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, join } from 'node:path';
+import { desktopRoot, resolveAppOutDir, resolveCliPath } from './smoke-cli-paths.mjs';
 
-const desktopRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixturesRoot = join(desktopRoot, 'test', 'fixtures');
 const FORBIDDEN = [
   /Cannot read properties of undefined/i,
@@ -58,13 +57,9 @@ function sleep(ms) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const appOutDir = opts.appOut
-    ? (/^[A-Za-z]:/.test(opts.appOut) ? opts.appOut : join(desktopRoot, opts.appOut))
-    : join(desktopRoot, 'out', 'win-unpacked');
-  let exe = opts.exe;
-  if (exe) {
-    exe = /^[A-Za-z]:/.test(exe) || exe.startsWith('/') ? exe : join(desktopRoot, exe);
-  } else {
+  const appOutDir = resolveAppOutDir(opts.appOut);
+  let exe = resolveCliPath(opts.exe);
+  if (!exe) {
     exe = [join(appOutDir, 'Sparkii.exe'), join(appOutDir, 'sparkii-desktop.exe')].find((candidate) => existsSync(candidate));
   }
   assert(exe && existsSync(exe), `packaged executable not found: ${exe ?? '(default)'}`);

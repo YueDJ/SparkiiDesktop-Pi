@@ -65,13 +65,18 @@ function expectNoLegacyParseError(label: string, err: unknown): void {
     expect(text, `${label} 报错不得是旧 default-only 互操作错误（${pattern}）：${text}`).not.toMatch(pattern);
   }
 }
-/** Baseline main-bundle (all outputs) default-only CJS chunks. Any new entry must be registered + consumed safely. */
+/**
+ * Baseline main-bundle (all outputs) default-only CJS chunks.
+ * Any new entry must be registered; document-parse entries are behaviour-verified
+ * by tracks B/C, while baseline-existing entries are recorded here to catch NEW
+ * default-only CJS regressions (their existing P1 interop risk is tracked separately).
+ */
 const DEFAULT_ONLY_CJS_ALLOWLIST = [
-  { key: 'mammoth', suffix: '/node_modules/mammoth/lib/index.js' },
-  { key: 'xlsx', suffix: '/node_modules/xlsx/xlsx.js' },
-  { key: 'highlight.js', suffix: '/node_modules/highlight.js/lib/index.js' },
-  { key: '@silvia-odwyer/photon-node', suffix: '/node_modules/@silvia-odwyer/photon-node/photon_rs.js' },
-  { key: 'https-proxy-agent', suffix: '/node_modules/https-proxy-agent/dist/index.js' },
+  { key: 'mammoth', suffix: '/node_modules/mammoth/lib/index.js', verified: 'document-parse track B/C' },
+  { key: 'xlsx', suffix: '/node_modules/xlsx/xlsx.js', verified: 'document-parse track B/C' },
+  { key: 'highlight.js', suffix: '/node_modules/highlight.js/lib/index.js', verified: 'baseline existing - side-effect dynamic import only, P1 risk tracked' },
+  { key: '@silvia-odwyer/photon-node', suffix: '/node_modules/@silvia-odwyer/photon-node/photon_rs.js', verified: 'baseline existing - NOT W0 introduced, P1 risk tracked' },
+  { key: 'https-proxy-agent', suffix: '/node_modules/https-proxy-agent/dist/index.js', verified: 'baseline existing - NOT W0 introduced, P1 risk tracked' },
 ] as const;
 const tempDirs: string[] = [];
 
