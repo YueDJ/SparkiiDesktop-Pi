@@ -23,10 +23,18 @@ export interface ScanOptions {
   audit?: AuditLike;
   logger?: LoggerLike;
   signal?: AbortSignal;
+  /**
+   * item 380: only scanPending sets this. A fully verified local package whose
+   * version <= currentVersion is a retained old package, not a bad one: return
+   * RETAINED_OLD (no audit, no delete, not installable). installUpdate and the
+   * remote verifier never set this flag and stay strict.
+   */
+  retainOldVersions?: boolean;
 }
 
 export type VerifyCompanionResult =
   | { ok: true; release: ReleaseJson; channel: ChannelJson }
+  | { ok: false; reason: 'RETAINED_OLD'; retained: true; release: ReleaseJson }
   | { ok: false; reason: string; aborted?: true };
 
 /** 包体名的形状判据：唯一权威在 dirs.ts（三处判据同源，R8 · Major-2 之后不再各自抄一份）。 */
@@ -107,20 +115,10 @@ export async function verifyCompanion(
   if (dirName !== release.version) {
     return fail('POINTER_INVALID');
   }
-  const now = opts.now();
-  const expiresAt = Date.parse(release.expiresAt);
-  if (Number.isNaN(expiresAt) || now > expiresAt) return fail('EXPIRED');
-  const last = opts.lastSeenSequence;
-  if (last != null) {
-    if (release.sequence < last) return fail('SEQUENCE_REGRESSION');
-    if (release.sequence === last) {
-      const bound = opts.nonceFor(release.sequence);
-      if (bound == null || bound !== release.nonce) return fail('NONCE_MISMATCH');
-    }
-  }
-  if (compareVersions(release.version, opts.currentVersion) < 0) {
-    return fail('VERSION_BLOCKED');
-  }
+  // item 380: classify retained old packages only after signature/manifest/dir-name
+  // checks; package integrity still runs below (tampered old packages are bad packages).
+  const retainedOld = opts.retainOldVersions === true
+    && compareVersions(release.version, opts.currentVersion) <= 0;
 
   // 包体名必须是纯文件名片段：伴生清单虽已验签，也不允许把 pending/ 之外的路径当安装包执行
   // （不变量 4：安装路径只认 pending/<version>/ 下通过校验的那一个文件）。
@@ -140,6 +138,27 @@ export async function verifyCompanion(
   );
   if (signal?.aborted || (!artifact.ok && artifact.aborted === true)) return aborted();
   if (!artifact.ok) return fail(artifact.reason);
+
+  // 合法保留的旧包：完整性已通过，不再按 expiresAt/sequence/nonce/version 判坏包，
+  // 不写 update.verify-failed 审计，也不进入可安装列表。
+  if (retainedOld) {
+    return { ok: false, reason: 'RETAINED_OLD', retained: true, release };
+  }
+
+  const now = opts.now();
+  const expiresAt = Date.parse(release.expiresAt);
+  if (Number.isNaN(expiresAt) || now > expiresAt) return fail('EXPIRED');
+  const last = opts.lastSeenSequence;
+  if (last != null) {
+    if (release.sequence < last) return fail('SEQUENCE_REGRESSION');
+    if (release.sequence === last) {
+      const bound = opts.nonceFor(release.sequence);
+      if (bound == null || bound !== release.nonce) return fail('NONCE_MISMATCH');
+    }
+  }
+  if (compareVersions(release.version, opts.currentVersion) < 0) {
+    return fail('VERSION_BLOCKED');
+  }
 
   return { ok: true, release, channel };
 }
@@ -186,8 +205,13 @@ async function scanPendingCore(dataDir: string, opts: ScanOptions): Promise<Loca
     // 删除则是在动一个我们无法证明属于更新链路的路径。跳过，交给「只处理自己形态」的原则。
     if (!isSafeVersionSegment(version)) continue;
     const pendingDir = pendingVersionDir(dataDir, version);
-    const verdict = await verifyCompanion(pendingDir, opts);
-    if (signal?.aborted || (!verdict.ok && verdict.aborted === true)) break;
+    const verdict = await verifyCompanion(pendingDir, { ...opts, retainOldVersions: true });
+    if (signal?.aborted || (!verdict.ok && 'aborted' in verdict && verdict.aborted === true)) break;
+    if (!verdict.ok && 'retained' in verdict && verdict.retained === true) {
+      // item 380: verified old retained package — keep bytes/dir on disk, no audit,
+      // and do not expose it as installable.
+      continue;
+    }
     if (!verdict.ok) {
       // 删不掉的坏包**不能谎报已清理**，也绝不能让一次 rm 异常把整扫抛穿调用方
       // （startupScan / 手动检查会被一个坏目录拖下水，R13 · Major-1 的同型问题）。

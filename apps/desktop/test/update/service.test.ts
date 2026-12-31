@@ -71,6 +71,51 @@ function buildWorld(now: number): World {
   return { files, release, channel };
 }
 
+/** item 380 fixtures: signed release/channel/artifact for arbitrary version/sequence. */
+function buildCompanionFor(version: string, sequence: number, nonce: string, artifact = ARTIFACT) {
+  const name = `Sparkii-${version}-win-x64.exe`;
+  const sha512 = createHash('sha512').update(artifact).digest('base64');
+  const release: ReleaseJson = {
+    schemaVersion: 2, product: 'Sparkii', channel: 'stable', platform: 'win-x64',
+    sequence, nonce,
+    publishedAt: new Date(NOW - 3600_000).toISOString(),
+    expiresAt: new Date(NOW + 72 * 3600_000).toISOString(),
+    version, minSupportedVersion: '0.1.0',
+    rollback: false, allowDowngrade: false, mandatory: false, mandatoryAfter: null,
+    rollout: { percentage: 100, salt: 's' },
+    releaseNotes: { summary: 's', highlights: ['h'] },
+    artifact: { name, bytes: artifact.length, sha512, url: `releases/${version}/${name}` },
+    requires: { minOSBuild: '10.0.0', minFreeDiskBytes: 0 },
+  };
+  const releaseBytes = Buffer.from(JSON.stringify(release), 'utf8');
+  const channel: ChannelJson = {
+    schemaVersion: 1, product: 'Sparkii', channel: 'stable', platform: 'win-x64',
+    sequence, targetVersion: version,
+    manifestPath: `releases/${version}/release.json`,
+    manifestSha256: createHash('sha256').update(releaseBytes).digest('hex'),
+    signaturePath: `releases/${version}/release.json.sig`,
+    publishedAt: release.publishedAt,
+  };
+  const channelBytes = Buffer.from(JSON.stringify(channel), 'utf8');
+  return {
+    release, name,
+    files: {
+      'release.json': releaseBytes,
+      'release.json.sig': Buffer.from(signEnvelope(releaseBytes)),
+      'channel.json': channelBytes,
+      'channel.json.sig': Buffer.from(signEnvelope(channelBytes)),
+      [name]: artifact,
+    } as Record<string, Buffer>,
+  };
+}
+
+function writeCompanionFiles(dataDir: string, version: string, files: Record<string, Buffer>): string {
+  const vdir = pendingVersionDir(dataDir, version);
+  mkdirSync(vdir, { recursive: true });
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(vdir, name), body);
+  return vdir;
+}
+
 async function startServer(files: Record<string, Buffer>): Promise<{ baseUrl: string; close(): Promise<void> }> {
   const server = http.createServer((req, res) => {
     const pathname = (req.url ?? '').split('?')[0];
@@ -1004,5 +1049,80 @@ describe('UpdateService（A 关门面）', () => {
     const calls3 = (audit3.append as ReturnType<typeof vi.fn>).mock.calls as Array<[Record<string, unknown>]>;
     expect(calls3.some((c) => String(c[0].payloadSummary).includes('BASE_URL_CHANGED')),
       '设置没落盘就记"源已变更"＝过度留痕（R19 · Major-3）').toBe(false);
+  });
+
+  // ───────── item 380：旧版本保留包不再误告警/误删，但新版本回退与安装门仍严格 ─────────
+  async function seedSeen16(dataDir: string): Promise<void> {
+    const store = new UpdateStateStore({ dataDir, secret: Buffer.alloc(32, 7), now: () => NOW });
+    await store.recordSeen(16, 'nonce-16', '0.2.5');
+  }
+
+  function plantOldPending(dataDir: string): { vdir: string; c: ReturnType<typeof buildCompanionFor> } {
+    const c = buildCompanionFor('0.2.4', 15, 'nonce-old');
+    const vdir = writeCompanionFiles(dataDir, '0.2.4', c.files);
+    return { vdir, c };
+  }
+
+  it('installUpdate 对旧版本保留包仍严格拒绝（VERSION_BLOCKED），不进入安装事务', async () => {
+    const { vdir } = plantOldPending(dir);
+    const audit = { append: vi.fn(async () => ({})) };
+    const svc = initUpdateService({ ...deps, currentVersion: '0.2.5', audit });
+    const res = await svc.installUpdate({ version: '0.2.4' });
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('VERSION_BLOCKED');
+    expect(existsSync(vdir)).toBe(true);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((c) => c[0].action === 'update.install-start')).toBe(false);
+    expect(calls.some((c) => String(c[0].payloadSummary).includes('RETAINED_OLD'))).toBe(false);
+  });
+
+  it('startupScan 集成（无 completed 哨兵）：旧包 0.2.4 seq15 保留、无 UPDATE_VERIFY_FAILED 误告警', async () => {
+    await seedSeen16(dir);
+    const { vdir } = plantOldPending(dir);
+    const audit = { append: vi.fn(async () => ({})) };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const svc = initUpdateService({ ...deps, currentVersion: '0.2.5', audit, logger });
+    await svc.startupScan();
+    expect(existsSync(vdir), '旧保留包不得被 scan 误删').toBe(true);
+    const st = await svc.getState();
+    expect(st.local, '旧包不得进入可安装列表').toBeNull();
+    expect(st.phase).not.toBe('error');
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((c) => c[0].action === 'update.verify-failed')).toBe(false);
+    const warns = (logger.warn as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0]));
+    expect(warns.some((w) => /SEQUENCE_REGRESSION|UPDATE_VERIFY_FAILED/.test(w))).toBe(false);
+  });
+
+  it('startupScan 集成（completed 哨兵）：无 scan 误告警；旧包仅按既有 prune 策略在安装成功后清理', async () => {
+    await seedSeen16(dir);
+    const { vdir, c } = plantOldPending(dir);
+    const now = Date.now();
+    mkdirSync(updatesDir(dir), { recursive: true });
+    writeFileSync(sentinelPath(dir), JSON.stringify({
+      schemaVersion: 1, writer: 'main', txnId: 'install-txn-old', phase: 'watchdog-started',
+      fromVersion: '0.2.4', targetVersion: '0.2.5', packageSha512: c.release.artifact.sha512,
+      artifactPath: join(vdir, c.name),
+      installDir: 'D:\\software\\SparkiiPi',
+      snapshotPath: join(updatesDir(dir), 'snapshots', 'install-txn-old'),
+      snapshotManifestPath: join(updatesDir(dir), 'snapshots', 'install-txn-old', 'manifest.json'),
+      resultPath: installResultPath(dir),
+      createdAt: now, expiresAt: now + 10 * 60_000,
+    }), 'utf8');
+    writeFileSync(installResultPath(dir), JSON.stringify({
+      ok: true, exitCode: 0, targetVersion: '0.2.5', packageSha512: c.release.artifact.sha512,
+      parentGoneAt: new Date(now).toISOString(), spawnedAt: new Date(now).toISOString(),
+      writtenAt: new Date(now).toISOString(), writer: 'watchdog',
+    }), 'utf8');
+    const audit = { append: vi.fn(async () => ({})) };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const svc = initUpdateService({ ...deps, currentVersion: '0.2.5', audit, logger, now: () => now });
+    await svc.startupScan();
+    expect(existsSync(vdir), '旧包由既有 pruneRetainedDetailed 清理，不是 scan 误删').toBe(false);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((c) => c[0].action === 'update.verify-failed')).toBe(false);
+    expect(calls.some((c) => c[0].action === 'update.completed')).toBe(true);
+    const st = await svc.getState();
+    expect(st.stateTampered).toBe(false);
+    expect(st.errorCode).not.toBe('UPDATE_VERIFY_FAILED');
   });
 });
