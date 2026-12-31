@@ -146,32 +146,54 @@ function readAuditRegistryFile(file: string): AuditRegistryFile {
   };
 }
 
+function sleepSync(ms: number): void {
+  try {
+    const buffer = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(buffer), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { /* short bounded retry wait */ }
+  }
+}
+
+function isTransientAuditDbError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+  return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || code === 'SQLITE_READONLY' || code === 'SQLITE_CANTOPEN';
+}
+
 function readAuditDbPatterns(dbPath: string | undefined): { patterns: RedactionPattern[]; characters: string[] } {
   if (!dbPath || !existsSync(dbPath)) return { patterns: [], characters: [] };
-  let db: Database.Database | undefined;
-  try {
-    const info = lstatSync(dbPath, { bigint: true });
-    assertRegularFile(info);
-    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
-    db.pragma('query_only = ON');
-    const tables = new Set(
-      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name?: unknown }>)
-        .map((row) => String(row.name ?? '')),
-    );
-    const patterns = tables.has('audit_redactions')
-      ? parsePatterns(db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all())
-      : [];
-    const rawCharacters = tables.has('audit_redaction_characters')
-      ? db.prepare('SELECT hash FROM audit_redaction_characters').all()
-      : [];
-    const characters = parseCharacters((rawCharacters as Array<{ hash?: unknown }>).map((row) => row.hash));
-    return { patterns, characters };
-  } catch (error) {
-    if (error instanceof PrivacyRegistryError) throw error;
-    throw new PrivacyRegistryError('audit-db');
-  } finally {
-    try { db?.close(); } catch { /* ignore close errors */ }
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= 2; attempt += 1) {
+    let db: Database.Database | undefined;
+    try {
+      const info = lstatSync(dbPath, { bigint: true });
+      assertRegularFile(info);
+      db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 });
+      db.pragma('query_only = ON');
+      const tables = new Set(
+        (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name?: unknown }>)
+          .map((row) => String(row.name ?? '')),
+      );
+      const patterns = tables.has('audit_redactions')
+        ? parsePatterns(db.prepare('SELECT hash, length FROM audit_redactions ORDER BY length DESC').all())
+        : [];
+      const rawCharacters = tables.has('audit_redaction_characters')
+        ? db.prepare('SELECT hash FROM audit_redaction_characters').all()
+        : [];
+      const characters = parseCharacters((rawCharacters as Array<{ hash?: unknown }>).map((row) => row.hash));
+      return { patterns, characters };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof PrivacyRegistryError) throw error;
+      if (!isTransientAuditDbError(error) || attempt === 2) break;
+      sleepSync(attempt === 0 ? 50 : 100);
+    } finally {
+      try { db?.close(); } catch { /* ignore close errors */ }
+    }
   }
+  void lastError;
+  throw new PrivacyRegistryError('audit-db');
 }
 
 /** Read-only audit adapter: audit-legacy/v1 registry + audit_redactions/audit_redaction_characters union. */
