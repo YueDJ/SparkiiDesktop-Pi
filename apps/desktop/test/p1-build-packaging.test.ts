@@ -104,7 +104,14 @@ describe('P1-1 build-main splitting + path-sensitive invariants', () => {
     const mainEntry = join(distDir, 'main', 'index.js');
     const preload = join(distDir, 'preload', 'index.cjs');
     const piRuntime = join(distDir, 'pi-runtime');
+    const diagnosticsWorker = join(distDir, 'main', 'diagnostics-worker.js');
     expect(existsSync(mainEntry)).toBe(true);
+    expect(existsSync(diagnosticsWorker), 'diagnostics-worker.js must be emitted beside index.js').toBe(true);
+    const workerSource = readFileSync(diagnosticsWorker, 'utf8');
+    expect(workerSource).toContain('better-sqlite3');
+    expect(workerSource).toContain('jszip');
+    expect(workerSource).toContain('parentPort');
+    expect(workerSource).not.toContain('document-parse-probe');
     expect(existsSync(preload)).toBe(true);
     expect(existsSync(join(piRuntime, 'entry.js'))).toBe(true);
     expect(existsSync(join(piRuntime, 'utility-entry.js'))).toBe(false);
@@ -202,6 +209,7 @@ describe('P1-1 prune packaged artifacts (asar + unpacked)', () => {
     expect(shouldPrunePackagedPath('node_modules/better-sqlite3/prebuilds/linux-x64.node', { platform: 'win32', arch: 'x64' })).toBe(true);
     expect(shouldPrunePackagedPath('node_modules/better-sqlite3/prebuilds/win32-x64.node', { platform: 'win32', arch: 'x64' })).toBe(false);
     expect(shouldPrunePackagedPath('node_modules/better-sqlite3/LICENSE', { platform: 'win32', arch: 'x64' })).toBe(false);
+    expect(shouldPrunePackagedPath('dist-electron/main/diagnostics-worker.js', { platform: 'win32', arch: 'x64' })).toBe(false);
     for (const kept of DOCUMENT_PARSE_RETAINED_RESOURCES) {
       expect(shouldPrunePackagedPath(kept, { platform: 'win32', arch: 'x64' }), kept).toBe(false);
     }
