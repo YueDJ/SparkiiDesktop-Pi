@@ -1248,6 +1248,7 @@ export class Logger {
     if (!before || !before.isFile() || before.isSymbolicLink()) return;
     const temp = join(this.dir, `.${randomUUID()}.tmp`);
     let tempHandle: FileHandle | null = null;
+    let sourceFd: number | null = null;
     try {
       tempHandle = await open(temp, 'wx', 0o600);
       let carry = '';
@@ -1287,7 +1288,17 @@ export class Logger {
       let verifyTail = '';
       const flushBatch = async (): Promise<void> => {
         if (!pendingLines.length) return;
-        const lines = pendingLines.splice(0, 100);
+        // Bound each synchronous verification/write slice by both line count and bytes (<64 KiB payload;
+        // verifyText stays <100 KiB including the verify tail) so huge lines do not block the event loop.
+        let take = 0;
+        let takeBytes = 0;
+        while (take < pendingLines.length && take < 100) {
+          const lineBytes = Buffer.byteLength(pendingLines[take]!, 'utf8');
+          if (take > 0 && takeBytes + lineBytes > 64 * 1024) break;
+          takeBytes += lineBytes;
+          take += 1;
+        }
+        const lines = pendingLines.splice(0, Math.max(1, take));
         const batch: string[] = [];
         for (const line of lines) {
           const output = transformLine(line);
@@ -1308,14 +1319,9 @@ export class Logger {
         await yieldToMain();
       };
       let position = 0;
+      sourceFd = openSync(path, 'r');
       for (;;) {
-        const fd = openSync(path, 'r');
-        let bytesRead = 0;
-        try {
-          bytesRead = readSync(fd, buffer, 0, buffer.length, position);
-        } finally {
-          try { closeSync(fd); } catch { /* ignore */ }
-        }
+        const bytesRead = readSync(sourceFd, buffer, 0, buffer.length, position);
         if (bytesRead <= 0) break;
         position += bytesRead;
         const chunk = decoder.write(buffer.subarray(0, bytesRead));
@@ -1332,6 +1338,8 @@ export class Logger {
       }
       while (pendingLines.length) await flushBatch();
       if (!wroteAny && before.size > 0n && !changed) changed = true;
+      try { closeSync(sourceFd); } catch { /* ignore */ }
+      sourceFd = null;
       await tempHandle.close();
       tempHandle = null;
       if (!changed) {
@@ -1355,6 +1363,8 @@ export class Logger {
       try { await tempHandle?.close(); } catch { /* ignore */ }
       try { await rmAsync(temp, { force: true }); } catch { /* ignore */ }
       throw error;
+    } finally {
+      if (sourceFd !== null) { try { closeSync(sourceFd); } catch { /* ignore */ } }
     }
   }
 
@@ -1879,43 +1889,47 @@ export class Logger {
       const info = lstatOptional(segment.path);
       if (!info || !info.isFile() || info.size <= 0n) continue;
       const size = Number(info.size);
-      const budget = Math.min(size, maxBytes - bytesRead);
-      if (budget <= 0) { truncated = true; break; }
-      if (budget < size) truncated = true;
-      const start = size - budget;
-      const buffer = Buffer.allocUnsafe(budget);
-      let fd: number | null = null;
-      try {
-        fd = openSync(segment.path, 'r');
+      const maxSegmentBudget = Math.min(size, maxBytes - bytesRead);
+      if (maxSegmentBudget <= 0) { truncated = true; break; }
+      // Read the tail incrementally (start 128 KiB) so we do not over-read/scan 1 MiB for normal 100-row queries.
+      let sliceLen = Math.min(maxSegmentBudget, 128 * 1024);
+      let segmentRows: RecentLogRow[] = [];
+      let usedBytes = 0;
+      for (;;) {
+        const start = size - sliceLen;
+        const buffer = Buffer.allocUnsafe(sliceLen);
+        let fd: number | null = null;
         let offset = 0;
-        while (offset < budget) {
-          const read = readSync(fd, buffer, offset, budget - offset, start + offset);
-          if (read <= 0) break;
-          offset += read;
+        try {
+          fd = openSync(segment.path, 'r');
+          while (offset < sliceLen) {
+            const read = readSync(fd, buffer, offset, sliceLen - offset, start + offset);
+            if (read <= 0) break;
+            offset += read;
+          }
+        } catch {
+          return { ok: false, code: 'DIAG_ERROR_STORE_UNAVAILABLE', message: '日志暂时不可读取' };
+        } finally {
+          if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
         }
-        bytesRead += budget;
         let data = buffer.subarray(0, offset);
         if (start > 0) {
           const nl = data.indexOf(0x0a);
           if (nl < 0) data = data.subarray(data.length);
           else data = data.subarray(nl + 1);
         }
-        const rawLines: Buffer[] = [];
-        let cursor = 0;
-        for (let i = 0; i < data.length; i += 1) {
-          if (data[i] !== 0x0a) continue;
-          rawLines.push(data.subarray(cursor, i));
-          cursor = i + 1;
-        }
-        if (cursor < data.length) rawLines.push(data.subarray(cursor));
-        for (let i = rawLines.length - 1; i >= 0; i -= 1) {
-          if (selected.length >= limit) break;
-          let lineBytes = rawLines[i]!;
+        const local: RecentLogRow[] = [];
+        let lineEnd = data.length;
+        while (lineEnd > 0 && selected.length + local.length < limit) {
+          const newlineAt = data.lastIndexOf(0x0a, lineEnd - 1);
+          const lineStart = newlineAt + 1;
+          let lineBytes = data.subarray(lineStart, lineEnd);
+          lineEnd = newlineAt < 0 ? 0 : newlineAt;
           if (lineBytes.length > 0 && lineBytes[lineBytes.length - 1] === 0x0d) lineBytes = lineBytes.subarray(0, lineBytes.length - 1);
           if (lineBytes.length === 0) continue;
           if (lineBytes.length > RECENT_LOG_LINE_MAX_BYTES) {
             truncated = true;
-            selected.push({
+            local.push({
               ts: 0, level: 'warn', kind: 'log', event: 'legacy.unclassified', component: 'unknown',
               summary: 'legacy line omitted (oversized)',
             });
@@ -1925,13 +1939,18 @@ export class Logger {
           if (!row) continue;
           if (from !== undefined && row.ts < from) continue;
           if (to !== undefined && row.ts > to) continue;
-          selected.push(row);
+          local.push(row);
         }
-      } catch {
-        return { ok: false, code: 'DIAG_ERROR_STORE_UNAVAILABLE', message: '日志暂时不可读取' };
-      } finally {
-        if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+        segmentRows = local;
+        if (selected.length + segmentRows.length >= limit || sliceLen >= maxSegmentBudget || start === 0) {
+          usedBytes = sliceLen;
+          break;
+        }
+        sliceLen = Math.min(maxSegmentBudget, sliceLen * 2);
       }
+      bytesRead += usedBytes;
+      if (usedBytes < size) truncated = true;
+      selected.push(...segmentRows);
     }
     const rows = selected.slice().reverse().sort((a, b) => a.ts - b.ts);
     return { ok: true, rows, truncated };

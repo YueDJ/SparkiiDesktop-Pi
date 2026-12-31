@@ -24,7 +24,8 @@ export const CREDENTIAL_SHAPES = Object.freeze([
   },
   {
     id: 'userinfo',
-    regex: /[A-Za-z0-9._%+-]+:[^@\s]+@[A-Za-z0-9.-]+/g,
+    // Bounded userinfo lengths avoid O(n^2) regex backtracking on long log lines while covering real URLs.
+    regex: /\b[A-Za-z0-9._%+-]{1,64}:[^@\s:]{1,64}@[A-Za-z0-9.-]{1,128}\b/g,
     replace: (match, _key, marker) => marker,
   },
 ]);
@@ -32,8 +33,8 @@ export const CREDENTIAL_SHAPES = Object.freeze([
 export function scrubCredentialShapes(text, marker = '<REDACTED>') {
   let output = String(text ?? '');
   for (const shape of CREDENTIAL_SHAPES) {
-    const re = new RegExp(shape.regex.source, shape.regex.flags);
-    output = output.replace(re, (match, key) => shape.replace(match, key, marker));
+    shape.regex.lastIndex = 0;
+    output = output.replace(shape.regex, (match, key) => shape.replace(match, key, marker));
   }
   return output;
 }
@@ -44,7 +45,8 @@ export function findCredentialMatches(text) {
   const source = String(text ?? '');
   const hits = [];
   for (const shape of CREDENTIAL_SHAPES) {
-    const re = new RegExp(shape.regex.source, shape.regex.flags);
+    const re = shape.regex;
+    re.lastIndex = 0;
     let match;
     while ((match = re.exec(source))) {
       if (!ALREADY_REDACTED_RE.test(match[0])) hits.push({ shape: shape.id, match: match[0] });
@@ -101,12 +103,14 @@ const QUOTE_RULES = [
   },
 ];
 
-export const QUOTED_FILENAME_RES = QUOTE_RULES.map((rule) => new RegExp(rule.source, rule.flags));
+for (const rule of QUOTE_RULES) rule.regex = new RegExp(rule.source, rule.flags);
+export const QUOTED_FILENAME_RES = QUOTE_RULES.map((rule) => rule.regex);
 
 export function replaceQuotedFileNames(text, marker = '<FILE>') {
   let out = String(text ?? '');
   for (const rule of QUOTE_RULES) {
-    const re = new RegExp(rule.source, rule.flags);
+    const re = rule.regex;
+    re.lastIndex = 0;
     out = out.replace(re, (...args) => {
       const prefix = args.slice(1, 1 + rule.prefixGroups).join('');
       return `${prefix}${marker}`;
@@ -117,10 +121,10 @@ export function replaceQuotedFileNames(text, marker = '<FILE>') {
 
 export function findFileNameViolations(text) {
   const source = String(text ?? '');
-  const plain = new RegExp(FILENAME_EXT_RE.source, FILENAME_EXT_RE.flags);
-  if (plain.test(source)) return true;
-  for (const pattern of QUOTED_FILENAME_RES) {
-    const re = new RegExp(pattern.source, pattern.flags);
+  FILENAME_EXT_RE.lastIndex = 0;
+  if (FILENAME_EXT_RE.test(source)) return true;
+  for (const re of QUOTED_FILENAME_RES) {
+    re.lastIndex = 0;
     if (re.test(source)) return true;
   }
   return false;
@@ -141,8 +145,8 @@ export function findPrivacyViolations(text, options = {}) {
     violations.push({ rule: 'credential', id: hit.shape });
   }
   const pathPatterns = [WINDOWS_PATH_RE, UNC_PATH_RE, FILE_URL_RE, UNIX_PATH_RE];
-  for (const pattern of pathPatterns) {
-    const re = new RegExp(pattern.source, pattern.flags);
+  for (const re of pathPatterns) {
+    re.lastIndex = 0;
     if (re.test(source)) {
       violations.push({ rule: 'path' });
       break;

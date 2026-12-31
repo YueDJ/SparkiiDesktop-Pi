@@ -114,6 +114,7 @@ export class MemoryService {
   private readonly completedPrivacyMemorySessions = new Map<string, string>();
   private readonly pendingPrivacyMemoryIds = new Map<string, Set<string>>();
   private readonly pendingPrivacyJournalIdentities = new Map<string, string>();
+  private readonly pendingPrivacyLoggerSunk = new Set<string>();
   private privacyJournalFailure = '';
   private readonly recoveryWarnings: string[] = [];
   private readonly privacyRecoveryWarnings: string[] = [];
@@ -211,11 +212,14 @@ export class MemoryService {
           }
         }],
       ];
+      let loggerOk = true;
       for (const [name, operation] of failures) {
         try { operation(); } catch {
+          if (name === 'logger') loggerOk = false;
           this.notePrivacyWarning(`隐私删除登记清理未完成：${name}`);
         }
       }
+      if (loggerOk) this.pendingPrivacyLoggerSunk.add(sessionId);
     }
   }
 
@@ -1257,6 +1261,7 @@ export class MemoryService {
   }
 
   private clearPendingPrivacy(sessionId: string): void {
+    this.pendingPrivacyLoggerSunk.delete(sessionId);
     const file = this.privacyJournalPath(sessionId);
     const expectedIdentity = this.pendingPrivacyJournalIdentities.get(sessionId);
     this.removeZeroedPrivacyFile(file, expectedIdentity);
@@ -1346,8 +1351,11 @@ export class MemoryService {
         redactSession?: (sid: string, values: string[]) => void;
         redactSessionDeferred?: (sid: string, values: string[]) => void;
       } | undefined;
-      if (deferLogger && typeof logger?.redactSessionDeferred === 'function') {
+      if (deferLogger && this.pendingPrivacyLoggerSunk.has(sessionId)) {
+        // Already scheduled by startup registerPendingPrivacySinks (deferred logger sink).
+      } else if (deferLogger && typeof logger?.redactSessionDeferred === 'function') {
         logger.redactSessionDeferred(sessionId, removedTexts);
+        this.pendingPrivacyLoggerSunk.add(sessionId);
       } else {
         logger?.redactSession?.(sessionId, removedTexts);
       }

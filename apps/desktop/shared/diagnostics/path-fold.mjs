@@ -39,6 +39,21 @@ function knownPathEntries(options) {
 
 const PREFIX_BOUNDARY = '(^|[\\s(（:：=\\[【"\'`「『《“])';
 const UNIX_SUFFIX = '[^\\s"\'`<>|，。；：）)\\]}]*';
+const PATH_REGEX_CACHE = new Map();
+function cachedRegex(pattern, flags) {
+  const key = `${flags}:${pattern}`;
+  let re = PATH_REGEX_CACHE.get(key);
+  if (!re) {
+    if (PATH_REGEX_CACHE.size > 128) PATH_REGEX_CACHE.clear();
+    re = new RegExp(pattern, flags);
+    PATH_REGEX_CACHE.set(key, re);
+  }
+  re.lastIndex = 0;
+  return re;
+}
+const FILE_URL_FOLD_RE = /\bfile:\/\/\/?[^\s"'`<>，。；：）)\]]*/gi;
+const WIN_PATH_FOLD_RE = /(?:\\\\\?\\|\\\\)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]]*)+/g;
+const UNC_PATH_FOLD_RE = /(?:\\\\|\/\/)[^\s"'`<>|，。；：）)\]]+(?:[\\/][^\s"'`<>|，。；：）)\]]*)*/g;
 
 export function foldSensitiveText(input, options = {}) {
   let text = String(input ?? '');
@@ -66,7 +81,8 @@ export function foldSensitiveText(input, options = {}) {
       text = text.replace(new RegExp(escapeRegex(name), 'g'), '<FILE>');
     }
     text = replaceQuotedFileNames(text, '<FILE>');
-    text = text.replace(new RegExp(FILENAME_EXT_RE.source, FILENAME_EXT_RE.flags), (_match, prefix) => `${prefix}<FILE>`);
+    FILENAME_EXT_RE.lastIndex = 0;
+    text = text.replace(FILENAME_EXT_RE, (_match, prefix) => `${prefix}<FILE>`);
   }
   return text;
 }
