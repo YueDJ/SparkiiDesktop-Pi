@@ -7,6 +7,7 @@
  * 给用户的问题编号由 problemCodeOf(fingerprint) / resolveProblemCodes(all) 纯函数派生，不落库。
  */
 import { createHash } from 'node:crypto';
+import { CREDENTIAL_SHAPES } from '../../shared/diagnostics/privacy-rules.mjs';
 
 export const PROBLEM_IDENTITY_VERSION = 1;
 export const PROBLEM_TEMPLATE_MAX_LENGTH = 512;
@@ -187,11 +188,19 @@ const FILE_KEY_VALUE_EXT_RE = new RegExp(String.raw`\b(file|filename|fileName)\s
 const PATH_KEY_VALUE_RE = /\b(path|file|filename|fileName|dir|directory|cwd|root|workspace|sessionFile|backupPath)\s*[=:]\s*(?!(?:<[A-Z]+>))([^\s,;，；]+)/gi;
 const NUMBER_RE = /\d+(?:\.\d+)?/g;
 const MARKER_RE = /\[(?:已删除|REDACTED|removed)\]/gi;
+// C-11: credential shapes are sourced from shared/diagnostics/privacy-rules.mjs
+// (same regexes as Logger.scrubCredentials and verify-bundle static checks).
+function sharedCredentialPattern(id: string, replacement: string): [RegExp, string] {
+  const shape = CREDENTIAL_SHAPES.find((item) => item.id === id);
+  if (!shape) throw new Error('credential shape missing: ' + id);
+  return [new RegExp(shape.regex.source, shape.regex.flags), replacement];
+}
 const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
-  [/\b(?:sk-spk-|spk_)[A-Za-z0-9_-]+/gi, '<REDACTED>'],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, '<REDACTED>'],
-  [/\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=<REDACTED>'],
-  [/[A-Za-z0-9._%+-]+:[^@\s]+@[A-Za-z0-9.-]+/g, '<REDACTED>'],
+  sharedCredentialPattern('platform-ticket', '<REDACTED>'),
+  sharedCredentialPattern('bare-sk', '<REDACTED>'),
+  sharedCredentialPattern('bearer', '<REDACTED>'),
+  sharedCredentialPattern('assignment', '$1=<REDACTED>'),
+  sharedCredentialPattern('userinfo', '<REDACTED>'),
 ];
 
 /**

@@ -128,6 +128,22 @@
     {
       "message": "Request timed out after 30000ms session 01a26f35-3376-75a8-af31-38b8cd62ec4b sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "template": "Request timed out after <N>ms session <ID> sha<N> <HEX>"
+    },
+    {
+      "message": "bare sk-12345678 and sk-proj-abcdef123456",
+      "template": "bare <REDACTED> and <REDACTED>"
+    },
+    {
+      "message": "普通词 sk-learn 不是密钥",
+      "template": "普通词 sk-learn 不是密钥"
+    },
+    {
+      "message": "联系 alice@example.com 于 2026-12-01 10:00:00 访问 https://example.com/x",
+      "template": "联系 <EMAIL> 于 <TIME> 访问 <URL>"
+    },
+    {
+      "message": "错误 \"bad field\" at offset deadbeefcafebabe",
+      "template": "错误 \"<QUOTED>\" at offset <HEX>"
     }
   ],
   "identities": [
