@@ -432,7 +432,6 @@ export function Shell(props: ShellProps) {
   };
   useEffect(() => {
     if ((props.openNotificationsSignal ?? 0) > 0) openDrawer('errors');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.openNotificationsSignal]);
 
 

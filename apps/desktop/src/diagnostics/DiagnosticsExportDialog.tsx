@@ -86,7 +86,6 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
 
   useEffect(() => {
     if (open) reset();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialProblemCode]);
 
   useEffect(() => {

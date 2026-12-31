@@ -297,6 +297,12 @@ describe('W5 bundle-builder + verify-bundle', () => {
     await expect(verifyBundle(p4)).rejects.toThrow();
   });
 
+  it('fails closed with DIAG_PRIVACY_VERIFY_FAILED when manifest/snapshot text violates privacy rules', async () => {
+    const bad = snapshot({ environment: { ...snapshot().environment, timezone: 'secret sk-spk-1234567890' } });
+    await expect(buildBundle(baseInput({ snapshot: bad, problems: { rows: [problemRow(1)], totalGroups: 1, totalOccurrences: 1 } })))
+      .rejects.toMatchObject({ code: 'DIAG_PRIVACY_VERIFY_FAILED' });
+  });
+
   it('session file reader rejects symlink/outside and handles stable truncation/tail line semantics', () => {
     const root = tempDir();
     const sessions = join(root, 'sessions');

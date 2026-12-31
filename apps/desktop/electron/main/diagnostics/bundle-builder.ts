@@ -305,6 +305,22 @@ export function readSessionFileForBundle(
   return { sessionId, lines: [], changed: true, missing: false, corrupt: 0, truncated: true, changedAttempts };
 }
 
+
+const STRUCTURAL_MASK_NAMES = [
+  'manifest.json', 'summary.md', 'events.jsonl', 'errors.jsonl', 'diagnostics.json', 'environment.txt',
+  'README.txt', 'README', 'sessions/',
+];
+function maskStructuralForPrivacy(text: string): string {
+  let out = text;
+  for (const name of STRUCTURAL_MASK_NAMES) out = out.split(name).join('<STRUCTURAL>');
+  out = out.replace(/sessions\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.jsonl/g, '<STRUCTURAL>');
+  return out;
+}
+function assertPrivacyClean(text: string, domain: 'data' | 'sessions', keepFileNames: boolean, snapshot: RedactionSnapshot): void {
+  if (containsWithSnapshot(snapshot, text) || findPrivacyViolations(maskStructuralForPrivacy(text), { domain, keepFileNames }).length > 0) {
+    throw new DiagnosticsSourceError('DIAG_PRIVACY_VERIFY_FAILED');
+  }
+}
 function buildEnvironmentText(snapshot: DiagnosticsSnapshot): string {
   const lines = [
     'Sparkii Diagnostics Environment',
@@ -823,6 +839,14 @@ export async function buildBundle(input: BuildBundleInput): Promise<BuiltBundle>
     manifestText = JSON.stringify(manifest);
   }
   const manifestSha256 = sha256Hex(manifestText);
+
+  // 8b) Final fail-closed privacy verification across every bundle text entry (incl. manifest/snapshot/README).
+  assertPrivacyClean(manifestText, 'data', false, snapshotUnion);
+  for (const file of nonManifestFiles) {
+    const text = file.data.toString('utf8');
+    if (file.privacy === 'sessions') assertPrivacyClean(text, 'sessions', keepFileNames, snapshotUnion);
+    else assertPrivacyClean(text, 'data', false, snapshotUnion);
+  }
 
   // 9) Zip generation (createFolders:false; no directory entries).
   const zip = new JSZip();
