@@ -115,4 +115,4 @@ node scripts/diagnostics/verify-bundle.mjs <bundle.zip>
 - B3 预算测试：`apps/desktop/test/logger-budget-16m.test.ts`（5×16MiB）已落地并通过，覆盖启动构造/首写、MemoryService pending deferred sink、首屏前历史段不变、flush 删除/裁剪/yield 与 event-loop 归因 lag、recentLogs(100) 有界、onSecret 同步片与无 deferred 回退；并行 CI 下用 CPU/最佳 3 次口径避免调度噪声。
 - 0.2.6 无 `privacy-register-journal.json`；registry 只读 loader 六分支与健康门正负例见 W1/W4 测试。
 - 支持侧脚本需在仓库根安装依赖后运行（`pnpm install` 会安装根 `yauzl@3.2.0`），不要把它复制到仅含 `apps/desktop` 的环境中直接运行。
-- W7 隔离 Playwright E2E（`apps/desktop/e2e/diagnostics.spec.ts`）覆盖 (a)-(g)，实测 7 passed（约 38.8s），使用隔离 temp dataDir/--user-data-dir 且 finally fs.rmSync 清理；E2E (g) 在隔离 temp 目录直接执行生产 `scanPending` 更新校验语义；owner 真机验收待做。
+- W7 隔离 Playwright E2E（`apps/desktop/e2e/diagnostics.spec.ts`）覆盖 (a)-(g)，r2 最终实测 **7 passed（30.6s）**，使用隔离 temp dataDir/--user-data-dir 且通过 dev-only `SPARKII_E2E_DOCUMENTS_DIR`（`!app.isPackaged` 才生效）隔离 Documents，断言无 `BID_IMPORT_CLEANUP` 真实 Documents 污染，finally fs.rmSync 清理；E2E (g) 在隔离 temp 目录直接执行生产 `scanPending` 更新校验语义（非 UI/IPC，范围已注明）；owner 真机验收待做。

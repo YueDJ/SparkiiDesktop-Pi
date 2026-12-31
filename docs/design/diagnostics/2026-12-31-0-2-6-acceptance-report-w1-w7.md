@@ -32,7 +32,9 @@
 | Review B2 | `af1bdbe5` | p1 worker/asar 断言 + `smoke-diagnostics-packaged.mjs` 真实 packaged/asar worker gate |
 | Review B7 | `0c3624d5` | 隔离 Playwright E2E (a)-(g) + WAL audit registry 只读重试 |
 | Review hardening | `e5852fa1` | B1/B3 终检/缓存/测试稳定性与 lint 清理 |
-| B6/W7 docs | 见本提交 | Owner 代行验收签署记录、B1–B7 闭合表、打包/E2E/全量门槛留证与状态更新 |
+| B6/W7 docs | `b18111bf` | Owner 代行验收签署记录、B1–B7 闭合表、打包/E2E/全量门槛留证与状态更新 |
+| r2 BLOCK(4) | `53dde5da` | userinfo 多冒号密码/JSON 闭合标记/fs read spy+1MiB read 预算/E2E Documents 隔离 + B5 生产 backupDirs/truncated journal 恢复 |
+| r2 docs | 见本提交 | r2 闭合表与最终 66 文件/7 passed E2E 门槛记录 |
 
 ## 2. 各批次落地摘要
 
@@ -80,19 +82,30 @@
 | B6 owner 记录 | 本报告 §0：如实记录产品负责人 Desktop Owner 2026-12-31 代行验收签署，明确 owner 真机验收待做，不伪造签名/任务号 | 文档审查 |
 | B7 E2E (a)-(g) | `0c3624d5`：新增 `apps/desktop/e2e/diagnostics.spec.ts`（Playwright Electron，全部隔离 temp dataDir/--user-data-dir，自己 PID/目录，finally fs.rmSync）：(a) 账号抽屉→默认 OFF→导出→zip 白名单/无秘密无正文无文件名→设置诊断历史；(b) 注入 memory privacy write-block→常驻 alert+新问题编号+无 zip/partial/staging+错误中心记录；(c) 错误卡片导出此问题→仅 target fingerprint/trace 链；(d) 会话仅手选后含正文、keepFileNames 仅影响 sessions；(e) renderer http 路由全 abort+main fetch 0 次；(f) 重启后 code/fingerprint 稳定、同指纹去重 occurrences；(g) 0.2.4 seq15 旧包在 current0.2.5/lastSeen16 下保留零审计、0.2.6 seq15 回归拒绝并 `update.verify-failed` | `pnpm --filter @sparkii/desktop exec playwright test e2e/diagnostics.spec.ts --reporter=line` → **7 passed（38.8s）** |
 
+### 2.2 复核 r2 BLOCK(4) 修复闭合（head b18111bf → `53dde5da`）
+
+| 项 | 修复与新增测试 | 验证 |
+| --- | --- | --- |
+| r2-B1 userinfo 多冒号密码泄露 | `53dde5da`：`privacy-rules.mjs` userinfo 密码类改为允许冒号的 `[^\s@]{1,128}`（有界防回溯），完整消费 scheme/userinfo；`problem-identity` 同步复用；新增 `postgres://user:abc:def:ghi@host/app`、`user:abc:def@host/path`、`https://alice:p:a:s:s@proxy...` scrub/不残留密码片段/findPrivacyViolations 测试；`logger-budget-16m` recentLogs 夹具加入含冒号密码样例并断言 DTO 不泄露。 | `privacy-rules`+`problem-identity`+`bundle-builder` 等 20 tests 通过；`logger-budget-16m` 4/4 通过。 |
+| r2-B2 JSON 闭合引号误判 | `53dde5da`：assignment 值类区分 quoted/unquoted（unquoted 在 `"`/`'`/`}` 前停止，保留 JSON 闭合引号）同时保留未脱敏真实值拦截；`ALREADY_REDACTED_RE` 允许可选尾随 JSON 引号/括号/转义引号；新增 JSON 中 `api_key=[已删除]`/`password=[已删除]`/`token=<REDACTED>` 合法且 builder→verify 通过，`api_key=supersecret` 仍拒绝/被 scrub 的测试。 | `bundle-builder` 合法脱敏模板 zip verify 通过；E2E (a) 导出恢复成功。 |
+| r2-B3 budget read spy/1MiB | `53dde5da`：`Logger.recentLogs` 改为只读取新增的较早 chunk（不再 slice doubling 重读），实际字节累计计入 `bytesRead` 并受 `RECENT_LOG_BYTES_MAX` 约束；`logger-budget-16m.test.ts` 注入 `node:fs` 同步 API spy，断言 clean/Memory pending/onSecret 在 markFirstPaint 前历史段 sync read 次数/字节=0、historical rewrite（排除 active→historical O(1) freeze）=0；recentLogs 每次实测 readCalls>0 且 readBytes≤1MiB，并新增 from/to 全过滤最坏夹具断言 ≤1MiB。 | `logger-budget-16m` 4/4 passed（solo 约 24s）；定向最终门禁通过。 |
+| r2-B4 E2E 真 7/7 + Documents 隔离 + B5 生产恢复 | `53dde5da`：新增 dev-only `SPARKII_E2E_DOCUMENTS_DIR`（`documents-dir.ts`，`!app.isPackaged` 才生效）替换 main 内全部 `app.getPath('documents')` 调用；E2E `launchIsolatedApp` 与重启场景均设临时 documents 并断言无 `BID_IMPORT_CLEANUP` 真实 Documents 污染（另加 `documents-dir.test.ts` 验证打包态忽略 override）；B5 生产调用方 export-service 传入已知 saveDirs/目标目录，invalid journal 还能从原始片段推断 target/partial/bak 目录清理孤儿 partial。 | `pnpm --filter @sparkii/desktop exec playwright test e2e/diagnostics.spec.ts --reporter=line` → **7 passed（30.6s）**；`documents-dir.test.ts` 2 tests；bundle-writer 恢复测试覆盖无 backupDirs 的 truncated journal 清理。 |
+
+说明：E2E (g) 仍是在 Playwright 进程隔离 temp 目录直接执行生产更新校验函数 `scanPending`/`verify` 语义（非真实更新 UI/IPC 路径；release 公钥为构建期编译，避免伪造签名），此范围已在 §6 明示。
+
 ### 3.1 构建与静态检查（本机 2026-12-31，Windows x64，Node v26.14.0）
 
 | 门槛 | 命令 | 结果 |
 | --- | --- | --- |
 | Typecheck | `pnpm typecheck` | **exit 0**（全部 workspace done；B1–B7 后再次通过） |
-| Lint | `pnpm exec eslint .` | **exit 0，0 errors / 138 warnings**（清理新增文件未使用变量后；仍高于计划 129 历史基线，warnings 非阻塞，无新增 error） |
+| Lint | `pnpm exec eslint .` | **exit 0，0 errors / 140 warnings**（r2 修复后；warnings 非阻塞，无新增 error） |
 | Main build | `pnpm --filter @sparkii/desktop build:main` | **exit 0**；98 main chunks；产出 `dist-electron/main/diagnostics-worker.js`；`smoke:pi-runtime` 通过 |
 | Renderer build | `pnpm --filter @sparkii/desktop build:renderer` | **exit 0**；`check-renderer-bundle OK: no Node-only markers in renderer assets` |
 | p1 打包/依赖 | `vitest run p1-build-packaging.test.ts p1-dependency-matrix.test.ts smoke-doc-parse-paths.test.ts` | **3 files / 22 passed** |
 
 ### 3.2 定向最终验证
 
-- **B1–B7 修复后最终定向门槛（`--maxWorkers=4`）**：`vitest run` 覆盖 diagnostics 全部、logger-budget-16m、IPC/preload、settings/error-center/chat/audit-export/runtime-provision、p1-build-packaging、update 套件、problem-identity：**65 files / 958 tests：956 passed / 0 failed / 2 skipped（138.56s）**。
+- **r2 修复后最终定向门槛（`--maxWorkers=4`）**：`vitest run` 覆盖 diagnostics 全部、logger-budget-16m、documents-dir、IPC/preload、settings/error-center/chat/audit-export/runtime-provision、p1-build-packaging、update 套件、problem-identity：**66 files / 963 tests：961 passed / 0 failed / 2 skipped（155.61s）**。
 
 命令：
 ```bash
@@ -151,7 +164,8 @@ pnpm exec vitest run apps/desktop/test/diagnostics apps/desktop/test/diagnostics
 
 - B6：已按产品负责人 Desktop Owner 2026-12-31 代行验收签署记录于 §0；明确「owner 真机验收待做」，未伪造签名/任务号。
 - W5 packaged asar worker gate 已在真实 `--dir` 产物通过（§3.5），item 381 smoke 同包通过；完整 NSIS `pnpm dist` + 安装/升级 smoke + owner 真机验收仍作为发布门槛保留（owner 真机验收待做）。
-- B7 E2E (a)-(g) 已新增并 7/7 通过（隔离 temp dataDir/用户目录，Playwright Electron）；其中 (g) 在隔离 temp 目录直接运行生产 `scanPending`/`verify` 语义（未走 UI，因 release 公钥为构建期编译，避免伪造签名）。
+- B7 E2E (a)-(g) 已新增并 **7/7 通过（30.6s）**（隔离 temp dataDir/用户目录/Documents，Playwright Electron，断言无 `BID_IMPORT_CLEANUP` 真实 Documents 污染）；其中 (g) 仅为 Playwright 进程内隔离 temp 目录直接运行生产 `scanPending`/`verify` 语义（非更新 UI/IPC 路径；release 公钥为构建期编译，不伪造签名），范围已明示。
+- r2 修复：userinfo 多冒号密码整段脱敏、JSON 闭合引号合法模板终检/verify 通过、recentLogs 实际读取 ≤1MiB 且 budget 测试有 fs spy、E2E 真实 7/7 且隔离 Documents；B5 生产 export-service/ipc recovery 传已知 saveDirs 并支持 invalid/truncated journal 原路径推断清理。
 - 非阻塞项中已顺手修复：verify CLI 正例、snapshot legacy 路径误阻断、p1 worker/asar 断言、Memory 双 deferred 去重；未做：worker shutdown dispose hook、preview `estimateEvents` 主进程同步读取改异步/worker、更多 schema 细节校验（登记后续）。
 - 偏离说明：W5 初版提交 `284e93af` 未包含最终全条目隐私终检，W7 提交补齐（不影响 W5 既有测试）；`verify-bundle.mjs` 压缩比防护对 ≥4 MiB 条目生效以避免合法高重复 JSONL 误杀。
 - 性能基线：item 380 旧包 8MiB scan ~34ms（W0 已记录）；Logger 16MiB×5 独立 `logger-budget-16m.test.ts` 已补齐并通过（§2.1 B3），测试在并行负载下用 CPU/最佳 3 次口径避免 CI 调度噪声（事件循环 lag 用 wall−CPU 归因）。
