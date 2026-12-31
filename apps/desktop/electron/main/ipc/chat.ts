@@ -20,6 +20,7 @@ import { type TaskGrant } from '@sparkii/approval';
 import type { TaskAdmissionToken } from '../security/task-lifecycle.js';
 
 import type { IpcContext } from './context.js';
+import { documentsDir } from '../documents-dir.js';
 
 export function createChatIpcRegistrars(ctx: IpcContext): Record<string, () => void> {
 type OpenSession = {
@@ -602,7 +603,7 @@ type UpdateServiceLike = {
           };
           assertCurrent(true);
           const previousSaddle = open ? buildSaddle(open.profileId, sessionId) : undefined;
-          const nextWorkspacePath = path ?? allocateAutoWorkspace(app.getPath('documents'), rec.profileId).workspacePath;
+          const nextWorkspacePath = path ?? allocateAutoWorkspace(documentsDir(), rec.profileId).workspacePath;
           const nextWorkspaceKind = path ? 'user' as const : 'auto' as const;
           const nextSaddle = open ? buildAgentSaddle(
             rt.agentOf(open.profileId),

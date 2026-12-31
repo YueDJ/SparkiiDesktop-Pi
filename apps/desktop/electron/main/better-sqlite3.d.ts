@@ -25,8 +25,8 @@ declare module 'better-sqlite3' {
     }
 
     interface DatabaseConstructor {
-      new (filename?: string | Buffer): BetterSqlite3.Database;
-      (filename?: string | Buffer): BetterSqlite3.Database;
+      new (filename?: string | Buffer, options?: { readonly?: boolean; fileMustExist?: boolean; timeout?: number }): BetterSqlite3.Database;
+      (filename?: string | Buffer, options?: { readonly?: boolean; fileMustExist?: boolean; timeout?: number }): BetterSqlite3.Database;
       prototype: BetterSqlite3.Database;
     }
   }

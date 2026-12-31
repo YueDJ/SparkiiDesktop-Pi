@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Shell, type ScreenId, type ShellAgent, type ShellSession, type UpdateStatusSummary } from './shell/Shell.js';
 import { UpdateDialog } from './shell/UpdateDialog.js';
+import { DiagnosticsExportDialog } from './diagnostics/DiagnosticsExportDialog.js';
 import { ErrorProvider, useErrors, type ErrorStoreAdapter, type RuntimePoolSummary, type DocumentParseSnapshot } from '@sparkii/ui';
 import type { SparkiiApi, UpdateProgress, UpdateState } from './types/sparkii-api.js';
 import { SettingsView, type SettingsPaneRequest } from './shell/SettingsView.js';
@@ -146,16 +147,12 @@ export function mapUpdateSummary(state: unknown): UpdateStatusSummary | null {
 
 function makeErrorStore(api: SparkiiApi): ErrorStoreAdapter {
   return {
-    load: () => api.listErrors(),
     loadPage: async (opts?: { limit?: number; cursor?: number | string; offset?: number }) => {
-      if (typeof api.listErrorsPage === 'function') return api.listErrorsPage(opts);
-      const items = await api.listErrors();
-      return {
-        items,
-        totalGroups: items.length,
-        unreadGroups: items.filter((item) => !item.read).length,
-        hasMore: false,
-      };
+      if (typeof api.listErrorsPage === 'function') {
+        const page = await api.listErrorsPage(opts);
+        return { ...page, nextOffset: typeof page.nextOffset === 'number' ? page.nextOffset : page.items.length };
+      }
+      return { items: [], totalGroups: 0, unreadGroups: 0, hasMore: false, nextOffset: 0 };
     },
     append: (rec) => api.appendError(rec),
     clearOne: (id) => api.clearError(id).then(() => {}),
@@ -243,6 +240,11 @@ function AgentFrame(props: {
 function AppShell() {
   const api = window.sparkii;
   const { reportError } = useErrors();
+  const [diagnosticsDialog, setDiagnosticsDialog] = useState<{ open: boolean; initialProblemCode?: string }>({ open: false });
+  const [notificationsSignal, setNotificationsSignal] = useState(0);
+  const openDiagnosticsExport = useCallback((opts?: { problemCode?: string }) => {
+    setDiagnosticsDialog({ open: true, ...(opts?.problemCode ? { initialProblemCode: opts.problemCode } : {}) });
+  }, []);
   // 会话删除/隐私擦除时清 renderer 本地错误条关闭记录（即使当前未挂载聊天 surface）。
   useEffect(() => {
     if (typeof api?.on !== 'function') return undefined;
@@ -997,6 +999,7 @@ function AppShell() {
         themeChoice={themeChoice}
         onThemeChange={changeTheme}
         onOpenPlatformLogin={openPlatformLogin}
+        onOpenDiagnosticsExport={openDiagnosticsExport}
       />
     ),
   };
@@ -1077,6 +1080,8 @@ function AppShell() {
         onPlatformLogin={openPlatformLogin}
         onPlatformLogout={logoutPlatform}
         onOpenSettings={openSettings}
+        onOpenDiagnosticsExport={openDiagnosticsExport}
+        openNotificationsSignal={notificationsSignal}
         themeChoice={themeChoice}
         onThemeChange={changeTheme}
         railSearchSignal={railSearchSignal}
@@ -1112,6 +1117,16 @@ function AppShell() {
         state={updateState}
         api={api}
         onClose={() => setUpdateDialogOpen(false)}
+      />
+      <DiagnosticsExportDialog
+        open={diagnosticsDialog.open}
+        initialProblemCode={diagnosticsDialog.initialProblemCode}
+        api={api}
+        onClose={() => setDiagnosticsDialog({ open: false })}
+        onViewNotifications={() => {
+          setDiagnosticsDialog({ open: false });
+          setNotificationsSignal((n) => n + 1);
+        }}
       />
       <ApprovalDrawer
         open={(unclaimedRoutine.length > 0 && !drawerDismissed && !approvalPopupPaused) || unclaimedIndividual.length > 0}

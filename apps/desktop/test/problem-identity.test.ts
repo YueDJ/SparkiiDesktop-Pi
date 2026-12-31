@@ -155,3 +155,22 @@ describe('problem-identity shared golden vectors', () => {
     }
   });
 });
+
+describe('C-11 shared credential shapes (bare sk- parity)', () => {
+  it('uses the shared five-shape set and keeps sk-learn untouched', () => {
+    expect(normalizeMessageTemplate('sk-12345678')).toBe('<REDACTED>');
+    expect(normalizeMessageTemplate('sk-proj-abcdef123456')).toBe('<REDACTED>');
+    expect(normalizeMessageTemplate('sk-learn stays')).toBe('sk-learn stays');
+    expect(normalizeMessageTemplate('token sk-12345678 end')).toBe('token <REDACTED> end');
+    expect(normalizeMessageTemplate('Bearer tok_zzz')).toBe('<REDACTED>');
+    expect(normalizeMessageTemplate('postgres://user:pass@db.example.com/x')).toContain('<REDACTED>');
+    const colonPassword = normalizeMessageTemplate('postgres://user:abc:def:ghi@db.example.com/x');
+    expect(colonPassword).toContain('<REDACTED>');
+    for (const part of ['abc', 'def', 'ghi']) expect(colonPassword).not.toContain(part);
+    expect(normalizeMessageTemplate('api_key=<REDACTED>')).toBe('api_key=<REDACTED>');
+    const jsonCred = normalizeMessageTemplate('{"password":"real secret"} {"api_key":"supersecret"}');
+    expect(jsonCred).not.toContain('real secret');
+    expect(jsonCred).not.toContain('supersecret');
+    expect(normalizeMessageTemplate('api_key=supersecret')).toBe('api_key=<REDACTED>');
+  });
+});

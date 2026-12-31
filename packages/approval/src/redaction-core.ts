@@ -45,6 +45,7 @@ export function redactionVariants(value: string): string[] {
 }
 
 const characterMembershipCache = new WeakMap<ReadonlySet<string>, Map<string, boolean>>();
+const asciiMembershipCache = new WeakMap<ReadonlySet<string>, Int8Array>();
 // 所有 JSON 转义变体（\" \\ \/ \b \f \n \r \t \uXXXX）可能引入的字符；不得因字符集预筛漏掉转义形态。
 const JSON_ESCAPE_ALPHABET = new Set<string>([
   ...Array.from('"\\/bfnrtu'),
@@ -82,7 +83,23 @@ export function findMatches(
   let runs: Array<{ start: number; end: number }> | null = null;
   if (characters && characters.size > 0) {
     const allowed = new Uint8Array(text.length);
+    let asciiCache = asciiMembershipCache.get(characters);
+    if (!asciiCache) {
+      asciiCache = new Int8Array(128).fill(-1);
+      asciiMembershipCache.set(characters, asciiCache);
+    }
     for (let index = 0; index < text.length;) {
+      const codeUnit = text.charCodeAt(index);
+      if (codeUnit < 128) {
+        let hit = asciiCache[codeUnit]!;
+        if (hit < 0) {
+          hit = isRegisteredCharacter(characters, String.fromCharCode(codeUnit)) ? 1 : 0;
+          asciiCache[codeUnit] = hit;
+        }
+        if (hit === 1) allowed[index] = 1;
+        index += 1;
+        continue;
+      }
       const codePoint = text.codePointAt(index)!;
       const width = codePoint > 0xffff ? 2 : 1;
       const unit = text.slice(index, index + width);

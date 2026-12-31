@@ -8,6 +8,7 @@ import type { TaskAdmissionToken } from '../security/task-lifecycle.js';
 import { versionOf } from '../artifacts/version.js';
 
 import type { IpcContext } from './context.js';
+import { documentsDir } from '../documents-dir.js';
 
 export function createWorkspaceIpcRegistrars(ctx: IpcContext): Record<string, () => void> {
 type OpenSession = {
@@ -208,7 +209,7 @@ type UpdateServiceLike = {
       ipcMain.handle('sparkii:allocateAutoWorkspace', (_e, agentId: string) => {
           assertAgentId(agentId);
           if (!rt.agents.has(agentId) && !rt.profiles.has(agentId)) throw new Error('unknown agent');
-          return { workspacePath: allocateAutoWorkspace(app.getPath('documents'), agentId).workspacePath };
+          return { workspacePath: allocateAutoWorkspace(documentsDir(), agentId).workspacePath };
         });
     },
     'sparkii:chooseWorkspace': () => {

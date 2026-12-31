@@ -931,7 +931,6 @@ describe('PR #252 复审 B2：在途检查遇登出/换号立即作废，旧票�
   it('channel.json 返回后登出：不再请求后续 metadata、不带旧票；旧检查不覆盖 logged_out 状态', async () => {
     const world = buildWorld();
     const server = await fixture(world.files);
-    let hRef: Harness;
     let triggered = false;
     const h = harness(world, {
       platformBase: server.origin,
@@ -939,13 +938,12 @@ describe('PR #252 复审 B2：在途检查遇登出/换号立即作废，旧票�
       afterFetch: async (url) => {
         if (!triggered && url.endsWith('/channel.json')) {
           triggered = true;
-          hRef.settingsRef.loggedIn = false;
-          hRef.settingsRef.ticket = null;
-          await hRef.svc.onPlatformSessionChanged();
+          h.settingsRef.loggedIn = false;
+          h.settingsRef.ticket = null;
+          await h.svc.onPlatformSessionChanged();
         }
       },
     });
-    hRef = h;
     const result = await h.svc.checkForUpdate(true);
     expect(result).toMatchObject({ ok: false, reason: 'ABORTED' });
     expect(server.requests.length).toBe(1);
@@ -965,7 +963,6 @@ describe('PR #252 复审 B2：在途检查遇登出/换号立即作废，旧票�
     const world = buildWorld();
     const serverA = await fixture(world.files, { ticket: TICKET_A });
     const serverB = await fixture(world.files, { ticket: TICKET_B });
-    let hRef: Harness;
     let triggered = false;
     const h = harness(world, {
       platformBase: serverA.origin,
@@ -973,13 +970,12 @@ describe('PR #252 复审 B2：在途检查遇登出/换号立即作废，旧票�
       afterFetch: async (url) => {
         if (!triggered && url.startsWith(serverA.origin) && url.endsWith('/channel.json')) {
           triggered = true;
-          hRef.settingsRef.platformBase = serverB.origin;
-          hRef.settingsRef.ticket = TICKET_B;
-          await hRef.svc.onPlatformSessionChanged();
+          h.settingsRef.platformBase = serverB.origin;
+          h.settingsRef.ticket = TICKET_B;
+          await h.svc.onPlatformSessionChanged();
         }
       },
     });
-    hRef = h;
     const result = await h.svc.checkForUpdate(true);
     expect(result).toMatchObject({ ok: false, reason: 'ABORTED' });
     expect(serverA.requests.length).toBe(1);

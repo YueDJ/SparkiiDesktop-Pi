@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 169,
+  "count": 174,
   "channels": [
     "sparkii:agentDataRead",
     "sparkii:agentDataWrite",
@@ -138,7 +138,12 @@
     "sparkii:testConnection",
     "sparkii:prompt",
     "sparkii:runWorkflow",
-    "sparkii:diagnostics",
+    "sparkii:recentLogs",
+    "sparkii:diagnosticsPreview",
+    "sparkii:diagnosticsListSessions",
+    "sparkii:diagnosticsExport",
+    "sparkii:listDiagnosticsExports",
+    "sparkii:showDiagnosticsInFolder",
     "sparkii:platformStatus",
     "sparkii:platformLogin",
     "sparkii:platformLogout",

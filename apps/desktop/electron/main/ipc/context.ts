@@ -1,4 +1,5 @@
 import { dialog, app, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { documentsDir } from '../documents-dir.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
@@ -596,7 +597,7 @@ const requestApproval = async (action: SecurityAction, _grant: TaskGrant, outcom
 const mainBindSavePath = rt.security
     ? createExportBindSavePath({
       auditMode: 'engine-action',
-      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolvePath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       pathProbe: rt.security.pathProbe,
       buildOldFileSummaryLines: buildOldFileLines,
@@ -613,7 +614,7 @@ const failClosedBusinessBindSavePath: import('@sparkii/approval').ConnectorExpor
 const requestExportBindSavePath = rt.security
     ? createExportBindSavePath({
       auditMode: 'business-proposal',
-      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolvePath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       pathProbe: rt.security.pathProbe,
       buildOldFileSummaryLines: buildOldFileLines,
@@ -630,7 +631,7 @@ const connectorActionExecutor: (ConnectorActionExecutor & {
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
       errorStore: rt.errors,
-      resolveExportPath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolveExportPath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       external: {
         sessionPromptGuard: rt.sessionPromptGuard,
         invokeTool: async (action, grant, assertOwner) => {
@@ -2598,7 +2599,7 @@ async function openOrCreateSession(
     if (!profileId) throw new Error('profileId is required');
     const requestedPath = context.workspacePath?.trim();
     const workspacePath = requestedPath
-      || allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
+      || allocateAutoWorkspace(documentsDir(), profileId).workspacePath;
     const autoAllocated = !requestedPath;
     const workspaceKind = requestedPath
       ? (context.workspaceKind === 'user' ? 'user' : 'auto')
@@ -2872,7 +2873,7 @@ const bidImportHost: BidImportHost = {
     openExisting: (sessionId) => { notifyContextOpened(BID_IMPORT_AGENT, sessionId); },
     createSession: async ({ agentId, promptContext, files }) => {
       // 先分配工作区（import 永远走 auto 分配），再建会话：fenced 写盘要求会话先存在。
-      const allocation = allocateAutoWorkspace(app.getPath('documents'), agentId);
+      const allocation = allocateAutoWorkspace(documentsDir(), agentId);
       const workspacePath = allocation.workspacePath;
       let sessionId = '';
       let contextDir = '';
@@ -2989,7 +2990,7 @@ const bidImportHost: BidImportHost = {
 const bidImporter = createBidImportCommand(bidImportHost);
 const reportImportOrphans = (): void => {
     try {
-      const workspacesRoot = join(app.getPath('documents'), 'Sparkii', 'workspaces', BID_IMPORT_AGENT);
+      const workspacesRoot = join(documentsDir(), 'Sparkii', 'workspaces', BID_IMPORT_AGENT);
       const orphans = findOrphanImportWorkspaces({
         workspacesRoot,
         sessionWorkspacePaths: rt.chatSessions.list()

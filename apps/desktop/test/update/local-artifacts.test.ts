@@ -183,18 +183,161 @@ describe('local-artifacts derived state 扫描', () => {
     expect(locals).toHaveLength(0);
   });
 
-  it('version < currentVersion（且非允许降级）→ 坏包被删', async () => {
+  it('version < currentVersion：verifyCompanion 严格拒绝 VERSION_BLOCKED；scanPending 按保留旧包保留（item 380）', async () => {
     const lower = buildCompanion(NOW, {
       version: '0.0.5',
       artifact: { ...companion.release.artifact, name: 'Sparkii-0.0.5-win-x64.exe', url: 'releases/0.0.5/x' },
-    });
-    // 目录名仍是 VERSION，但 release.version 更低
-    const vdir = pendingVersionDir(dir, VERSION);
-    mkdirSync(vdir, { recursive: true });
-    for (const [name, body] of Object.entries(lower.files)) writeFileSync(join(vdir, name), body);
+    }, '0.0.5');
+    // 目录名= release.version（合法签名/包体），旧包不再被 scan 误删
+    const vdir = writePending(dir, lower.files, '0.0.5');
+    const strict = await verifyCompanion(vdir, { ...scanOpts, currentVersion: '0.1.0' });
+    expect(strict.ok).toBe(false);
+    if (!strict.ok) expect(strict.reason).toBe('VERSION_BLOCKED');
+    audit.append.mockClear();
     const locals = await scanPending(dir, { ...scanOpts, currentVersion: '0.1.0' });
     expect(locals).toHaveLength(0);
+    expect(existsSync(vdir)).toBe(true);
+    expect(readFileSync(join(vdir, 'Sparkii-0.0.5-win-x64.exe')).equals(ARTIFACT)).toBe(true);
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+});
+
+describe('item 380：scanPending 保留旧版本包（RETAINED_OLD）', () => {
+  let dir: string;
+  let audit: { append: ReturnType<typeof vi.fn> };
+  let baseOpts: ScanOptions;
+  const OLD = '0.2.4';
+
+  function oldCompanion(over: Partial<ReleaseJson> = {}, artifact = ARTIFACT) {
+    const sha512 = createHash('sha512').update(artifact).digest('base64');
+    return buildCompanion(NOW, {
+      version: OLD,
+      sequence: 15,
+      nonce: 'nonce-old',
+      artifact: {
+        name: `Sparkii-${OLD}-win-x64.exe`,
+        bytes: artifact.length,
+        sha512,
+        url: `releases/${OLD}/Sparkii-${OLD}-win-x64.exe`,
+      },
+      ...over,
+    }, OLD);
+  }
+
+  beforeEach(() => {
+    resetAuditThrottle();
+    dir = mkdtempSync(join(tmpdir(), 'sparkii-retained-old-'));
+    audit = { append: vi.fn(async () => ({})) };
+    baseOpts = {
+      currentVersion: '0.2.5',
+      keys: KEYS,
+      lastSeenSequence: 16,
+      nonceFor: (seq) => (seq === 16 ? 'nonce-16' : null),
+      now: () => NOW,
+      audit,
+    };
+  });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it('合法旧包（0.2.4 seq15 / current 0.2.5 / lastSeen 16）保留、不可安装、零审计', async () => {
+    const c = oldCompanion();
+    const vdir = writePending(dir, c.files, OLD);
+    const locals = await scanPending(dir, baseOpts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(true);
+    expect(readFileSync(join(vdir, `Sparkii-${OLD}-win-x64.exe`)).equals(ARTIFACT)).toBe(true);
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it('旧包即使过期也按保留旧包处理（完整性通过后不再判 EXPIRED/SEQUENCE_REGRESSION）', async () => {
+    const c = oldCompanion({ expiresAt: new Date(NOW - 1000).toISOString(), sequence: 1, nonce: 'ancient' });
+    const vdir = writePending(dir, c.files, OLD);
+    const locals = await scanPending(dir, baseOpts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(true);
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it('真正新版本 sequence 回退（0.2.6 seq15 / lastSeen 16）仍被删除 + update.verify-failed', async () => {
+    const c = buildCompanion(NOW, {
+      version: '0.2.6',
+      sequence: 15,
+      nonce: 'nonce-new',
+      artifact: {
+        name: 'Sparkii-0.2.6-win-x64.exe',
+        bytes: ARTIFACT.length,
+        sha512: SHA512,
+        url: 'releases/0.2.6/Sparkii-0.2.6-win-x64.exe',
+      },
+    }, '0.2.6');
+    const vdir = writePending(dir, c.files, '0.2.6');
+    const locals = await scanPending(dir, baseOpts);
+    expect(locals).toEqual([]);
     expect(existsSync(vdir)).toBe(false);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((call) => call[0].action === 'update.verify-failed'
+      && String(call[0].payloadSummary).includes('SEQUENCE_REGRESSION'))).toBe(true);
+  });
+
+  it('旧包包体被篡改仍按坏包删除 + 审计（完整性先于 retained 分类）', async () => {
+    const c = oldCompanion();
+    const vdir = writePending(dir, {
+      ...c.files,
+      [`Sparkii-${OLD}-win-x64.exe`]: Buffer.from('TAMPERED-OLD-PACKAGE'),
+    }, OLD);
+    const locals = await scanPending(dir, baseOpts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(false);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((call) => String(call[0].payloadSummary).includes('ARTIFACT_INVALID'))).toBe(true);
+  });
+
+  it('旧包签名/清单被篡改仍按坏包删除 + 审计', async () => {
+    const c = oldCompanion();
+    const badRelease = Buffer.from(c.releaseBytes);
+    badRelease[10] = badRelease[10]! ^ 0xff;
+    const vdir = writePending(dir, { ...c.files, 'release.json': badRelease }, OLD);
+    const locals = await scanPending(dir, baseOpts);
+    expect(locals).toEqual([]);
+    expect(existsSync(vdir)).toBe(false);
+    expect(audit.append).toHaveBeenCalled();
+  });
+
+  it('旧包同 sequence nonce 不一致不误报；新版本同 sequence nonce 不一致仍 NONCE_MISMATCH', async () => {
+    const sameSeqOld = oldCompanion({ sequence: 16, nonce: 'old-nonce-whatever' });
+    const oldDir = writePending(dir, sameSeqOld.files, OLD);
+    const opts = { ...baseOpts, nonceFor: () => 'nonce-16' };
+    expect(await scanPending(dir, opts)).toEqual([]);
+    expect(existsSync(oldDir)).toBe(true);
+    expect(audit.append).not.toHaveBeenCalled();
+
+    const sameSeqNew = buildCompanion(NOW, {
+      version: '0.2.6',
+      sequence: 16,
+      nonce: 'wrong-nonce',
+      artifact: {
+        name: 'Sparkii-0.2.6-win-x64.exe',
+        bytes: ARTIFACT.length,
+        sha512: SHA512,
+        url: 'releases/0.2.6/Sparkii-0.2.6-win-x64.exe',
+      },
+    }, '0.2.6');
+    const newDir = writePending(dir, sameSeqNew.files, '0.2.6');
+    expect(await scanPending(dir, opts)).toEqual([]);
+    expect(existsSync(newDir)).toBe(false);
+    const calls = audit.append.mock.calls as Array<[Record<string, unknown>]>;
+    expect(calls.some((call) => String(call[0].payloadSummary).includes('NONCE_MISMATCH'))).toBe(true);
+  });
+
+  it('性能基线：旧包每次 scan 仍需完整 SHA-512（记录耗时，不设回归门槛）', async () => {
+    const artifact = Buffer.alloc(8 * 1024 * 1024, 0x7a);
+    const c = oldCompanion({}, artifact);
+    writePending(dir, c.files, OLD);
+    const started = performance.now();
+    const locals = await scanPending(dir, baseOpts);
+    const elapsedMs = performance.now() - started;
+    expect(locals).toEqual([]);
+    console.log(`[item380 baseline] scanPending retained-old 8MiB sha512: ${elapsedMs.toFixed(1)}ms`);
   });
 });
 

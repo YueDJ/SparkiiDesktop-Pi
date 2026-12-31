@@ -7,6 +7,7 @@ import {
   type HtmlNode,
 } from './html-markdown.js';
 import { pdfPagesToMarkdown, type PdfPageText } from './native-markdown.js';
+import { unwrapCjsDefaultExport } from './cjs-interop.js';
 import {
   detectRepeatedEdgeNoise,
   isOcrHeaderFooterLine,
@@ -439,7 +440,7 @@ export async function parseDocxWithStructure(buf: Buffer): Promise<{
   structure: DocumentStructure;
   warnings: string[];
 }> {
-  const mammoth = await import('mammoth');
+  const mammoth = unwrapCjsDefaultExport(await import('mammoth'));
   const { value: html } = await mammoth.convertToHtml(
     { buffer: buf },
     { convertImage: mammoth.images.imgElement(() => Promise.resolve({ src: '' })) },

@@ -9,6 +9,7 @@ import { createRadarIpcRegistrars } from './radar.js';
 import { createContractIpcRegistrars } from './contract.js';
 import { createPlatformIpcRegistrars } from './platform.js';
 import { createDocumentIpcRegistrars } from './document.js';
+import { createDiagnosticsIpcRegistrars } from './diagnostics.js';
 
 export const IPC_CHANNEL_ORDER = [
   "sparkii:agentDataRead",
@@ -147,7 +148,12 @@ export const IPC_CHANNEL_ORDER = [
   "sparkii:testConnection",
   "sparkii:prompt",
   "sparkii:runWorkflow",
-  "sparkii:diagnostics",
+  "sparkii:recentLogs",
+  "sparkii:diagnosticsPreview",
+  "sparkii:diagnosticsListSessions",
+  "sparkii:diagnosticsExport",
+  "sparkii:listDiagnosticsExports",
+  "sparkii:showDiagnosticsInFolder",
   "sparkii:platformStatus",
   "sparkii:platformLogin",
   "sparkii:platformLogout",
@@ -185,7 +191,7 @@ export const IPC_CHANNEL_ORDER = [
 const registeredRuntimes = new WeakSet<object>();
 
 /**
- * Register all 169 IPC channels in the original registration order (P1-2).
+ * Register all 174 IPC channels in the original registration order (P1-2).
  * Domain modules hold the handler bodies; shared closure state is created once
  * in context.ts per Runtime. Calling once per Runtime is enforced.
  */
@@ -206,7 +212,8 @@ export function registerIpc(rt: Runtime, getWindow: () => BrowserWindow | null, 
     createRadarIpcRegistrars(ctx),
     createContractIpcRegistrars(ctx),
     createPlatformIpcRegistrars(ctx),
-    createDocumentIpcRegistrars(ctx)
+    createDocumentIpcRegistrars(ctx),
+    createDiagnosticsIpcRegistrars(ctx)
   ];
   for (const part of parts) {
     for (const [channel, register] of Object.entries(part)) {

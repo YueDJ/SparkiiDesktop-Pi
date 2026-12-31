@@ -65,6 +65,13 @@
 - 镜像字段的用途：让 `pending/` 内伴生清单在离线状态下仍能提供 `sequence` 供防重放校验。
 - 每次发布把「旧 sequence → 新 sequence」记入发布日志；不得复用历史 sequence。
 
+### 3.0 旧版本保留包（item 380，0.2.6）
+
+- `scanPending`（启动扫描/检查更新）对 `version <= currentVersion` 且双签/manifest/目录名/包体完整性均通过的本地 `pending/<version>/` 返回 `RETAINED_OLD`：**不删除、不写 `update.verify-failed` 审计、不进入可安装列表**。旧包被篡改/包体损坏仍是坏包（删除 + 审计）。
+- `installUpdate` 与远端 `verifier` 仍严格：旧版本安装仍被 `VERSION_BLOCKED` 拒绝；真正新版本的 sequence 回退/nonce 不匹配仍拒绝并留痕。
+- **保留策略未改**：正常安装成功后的 `verifyStartupWith` → `pruneRetainedDetailed` 仍会清理与当前版本不同的旧 `pending/` 包（保留当前版本包作恢复介质；哨兵在场时全部保留）。因此 0.2.6 的承诺是「scan 不再误判/误删/误告警」，不是「永久保留所有旧包」；长期保留/过期/容量与旧包 SHA-512 缓存优化留给后续版本。
+- **性能基线（2026-12-31 本机实测，不设回归门槛）**：8MiB 旧包 `scanPending` 完整 SHA-512 约 34ms；旧包每次扫描仍全量重算 SHA-512，后续再补 5 段日志/大包与 `checkForUpdate` 耗时基线及缓存优化。
+
 ### 3.1 客户端侧的序号下限与 DPAPI 镜像（排障口径）
 
 - 客户端有**两份本地秘密**，都经 `safeStorage`（Windows = DPAPI，当前用户范围）落在 `<data>\keyring\<name>.enc`：

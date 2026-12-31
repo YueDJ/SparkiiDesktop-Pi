@@ -5,8 +5,15 @@ import {
   renameSync, rmSync, writeFileSync, writeSync, type BigIntStats,
 } from 'node:fs';
 import { open, readFile as readFileAsync, rm as rmAsync, type FileHandle } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { PrivacyRedactions, type PrivacyRefreshResult } from './privacy-redactions.js';
+import { findPrivacyViolations, scrubCredentialShapes } from '../../shared/diagnostics/privacy-rules.mjs';
+import { foldSensitiveText } from '../../shared/diagnostics/path-fold.mjs';
+import {
+  EVENT_ATTRS, EVENT_NAME_RE, EVENT_OUTCOMES, ERROR_CODE_RE, ID_RE, PROBLEM_CODE_RE, FINGERPRINT_RE,
+  RECENT_LOG_BYTES_MAX, RECENT_LOG_LIMIT_MAX, RECENT_LOG_LINE_MAX_BYTES,
+} from '../../shared/diagnostics/schema.mjs';
 import {
   containsAcrossRecordsWithSnapshot,
   containsWithSnapshot,
@@ -41,8 +48,31 @@ export type LoggerWriteErrorOp = 'append' | 'rotate' | 'scrub';
 const LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 const SCHEMA_KEYS = new Set([
   'ts', 'level', 'msg', 'ctx',
-  'sessionId', 'profileId', 'agentId', 'taskId', 'actionId', 'requestId',
+  'v', 'kind', 'component', 'event', 'phase', 'outcome', 'traceId', 'sessionId', 'profileId', 'agentId',
+  'taskId', 'actionId', 'requestId', 'errorCode', 'problemCode', 'fingerprint', 'durationMs', 'count', 'attrs',
 ]);
+const EVENT_FIELD_KEYS = [
+  'phase', 'outcome', 'traceId', 'sessionId', 'profileId', 'agentId', 'taskId', 'actionId', 'requestId',
+  'errorCode', 'problemCode', 'fingerprint', 'durationMs', 'count',
+] as const;
+const VALID_EVENT_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
+const EVENT_FIELD_PATTERNS: Record<string, RegExp> = {
+  traceId: ID_RE,
+  sessionId: ID_RE,
+  profileId: ID_RE,
+  agentId: ID_RE,
+  taskId: ID_RE,
+  actionId: ID_RE,
+  requestId: ID_RE,
+  errorCode: ERROR_CODE_RE,
+  problemCode: PROBLEM_CODE_RE,
+  fingerprint: FINGERPRINT_RE,
+};
+const KNOWN_ATTR_SET = new Set(EVENT_ATTRS);
+const KNOWN_OUTCOME_SET = new Set(EVENT_OUTCOMES);
+const MAX_EVENT_ATTR_STRING = 128;
+const MAX_RECENT_SUMMARY = 200;
+const LOG_MAX_LINE_BYTES = 64 * 1024;
 const PROMPT_MARKER = 'memory prompt block appended to saddle';
 const ACTIVE_FILE = 'sparkii.log.jsonl';
 const HISTORICAL_RE = /^sparkii\.log\.(\d+)\.jsonl$/;
@@ -87,6 +117,7 @@ function enqueueAfterFirstPaint(task: () => void): void {
 export const MAX_LOG_BYTES = 16 * 1024 * 1024;
 export const MAX_LOG_SEGMENTS = 5;
 export const MAX_EXPORT_BYTES = 4 * 1024 * 1024;
+export const LOG_MAX_LINE_BYTES_LIMIT = LOG_MAX_LINE_BYTES;
 
 function physicalLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/);
@@ -115,6 +146,50 @@ function snapshotPartsEqual(a: RedactionSnapshot, b: RedactionSnapshot): boolean
     === registryFingerprintParts(b.patterns, b.characters, b.physicalNewline);
 }
 
+function sessionMatches(parsed: unknown, hashes: Set<string>, snapshot: RedactionSnapshot): boolean {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const rec = parsed as { ctx?: { sessionId?: unknown }; sessionId?: unknown };
+  for (const raw of [rec.ctx?.sessionId, rec.sessionId]) {
+    if (typeof raw === 'string' && sessionIdMatchesSnapshotHashes(raw, hashes, snapshot)) return true;
+  }
+  return false;
+}
+
+export interface LoggerEventFields {
+  level?: LogLevel;
+  component?: string;
+  phase?: string;
+  outcome?: 'ok' | 'fail' | 'blocked' | 'canceled' | 'truncated' | 'unknown';
+  traceId?: string;
+  sessionId?: string;
+  profileId?: string;
+  agentId?: string;
+  taskId?: string;
+  actionId?: string;
+  requestId?: string;
+  errorCode?: string;
+  problemCode?: string;
+  fingerprint?: string;
+  durationMs?: number;
+  count?: number;
+  attrs?: Record<string, unknown>;
+}
+
+export interface RecentLogsOptions { limit?: number; from?: number; to?: number }
+export interface RecentLogRow {
+  ts: number;
+  level: LogLevel;
+  kind: 'diag' | 'log';
+  event: string;
+  component: string;
+  summary: string;
+  errorCode?: string;
+  problemCode?: string;
+  durationMs?: number;
+  count?: number;
+  attrs?: Record<string, string | number | boolean>;
+}
+
 export class Logger {
   level: LogLevel = 'info';
   consoleEcho: boolean;
@@ -135,6 +210,9 @@ export class Logger {
   private activeFdPath = '';
   private activeFdIdentity = '';
   private dirEnsured = false;
+  private rotationDegraded = false;
+  private rewriteFailClosed = false;
+  private lastErrorCode: string | undefined;
 
   constructor(dir: string, consoleEcho = true, opts?: { onWriteError?: (op: LoggerWriteErrorOp, error: unknown) => void; maxExportBytes?: number }) {
     this.dir = dir;
@@ -261,6 +339,11 @@ export class Logger {
   // ── 脱敏核心与快照（批量一次 refresh，内部不再 refresh）──────────────────
 
   private reportWriteError(op: LoggerWriteErrorOp, error: unknown): void {
+    if (op === 'rotate') this.rotationDegraded = true;
+    if (op === 'scrub') this.rewriteFailClosed = true;
+    this.lastErrorCode = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : error instanceof Error ? error.message.slice(0, 64) : 'WRITE_ERROR';
     try { this.onWriteError?.(op, error); } catch { /* error sink must not break logging */ }
   }
 
@@ -312,11 +395,7 @@ export class Logger {
   }
 
   private scrubCredentials(text: string, snapshot: RedactionSnapshot): string {
-    const marker = snapshot.marker;
-    return text
-      .replace(/sk-spk-[A-Za-z0-9_-]+/g, marker)
-      .replace(/spk_[A-Za-z0-9_-]+/g, marker)
-      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, (_match, prefix: string) => `${prefix}${marker}`);
+    return scrubCredentialShapes(text, snapshot.marker);
   }
 
   private redactText(text: string, snapshot: RedactionSnapshot): string {
@@ -388,7 +467,14 @@ export class Logger {
   }
 
   redactLines(lines: string[]): string[] {
-    const snapshot = this.currentSnapshot();
+    const refresh = this.getRefresh();
+    if (refresh.pendingUnknown) throw privacyPendingUnknownError();
+    if (refresh.journalCorrupt) throw privacyJournalCorruptError();
+    const snapshot = refresh.snapshot;
+    if (this.hasPendingWorkFromRefresh(refresh) || Boolean(this.pendingScrubPromise)) {
+      const placeholder = this.malformedPlaceholder(snapshot);
+      return lines.map(() => placeholder);
+    }
     return lines.map((line) => this.redactLine(line, snapshot));
   }
 
@@ -435,12 +521,8 @@ export class Logger {
       }
       if (options.sessionIdHashes && options.sessionIdHashes.size > 0) {
         try {
-          const parsed = JSON.parse(line) as { ctx?: { sessionId?: unknown } };
-          const rawSession = parsed.ctx?.sessionId;
-          if (typeof rawSession === 'string'
-            && sessionIdMatchesSnapshotHashes(rawSession, options.sessionIdHashes, snapshot)) {
-            continue;
-          }
+          const parsed = JSON.parse(line) as unknown;
+          if (sessionMatches(parsed, options.sessionIdHashes, snapshot)) continue;
         } catch { /* malformed lines are not session-deleted */ }
       }
       output.push(this.redactLine(line, snapshot));
@@ -992,6 +1074,35 @@ export class Logger {
     }
   }
 
+  redactSessionDeferred(sessionId: string, texts: string[]): void {
+    const refresh = this.getRefresh();
+    if (refresh.pendingUnknown) throw privacyPendingUnknownError();
+    if (refresh.journalCorrupt) throw privacyJournalCorruptError();
+    const values = [...new Set(texts.filter((text) => typeof text === 'string' && text.length > 0))];
+    const registration = registerTexts(refresh.snapshot, values);
+    const sessionHashes = sessionIdHashForms(sessionId, registration.snapshot);
+    const created = this.buildPending(refresh, {
+      operation: 'sessions',
+      registration: registration.snapshot,
+      sessionIdHashes: sessionHashes,
+      forceNew: true,
+    });
+    const pending = created.pending!;
+    this.ensureRegistryCoversPending(refresh, pending);
+    try {
+      const current = this.getRefresh();
+      this.freezeActiveForPending(current, pending);
+    } catch (error) {
+      this.rewriteFailClosed = true;
+      throw error;
+    }
+    enqueueAfterFirstPaint(() => {
+      void this.ensureBackgroundScrub(false).catch((error) => {
+        this.reportWriteError('scrub', safeWriteError(error));
+      });
+    });
+  }
+
   redactSession(sessionId: string, texts: string[]): void {
     const refresh = this.getRefresh();
     if (refresh.pendingUnknown) throw privacyPendingUnknownError();
@@ -1137,6 +1248,7 @@ export class Logger {
     if (!before || !before.isFile() || before.isSymbolicLink()) return;
     const temp = join(this.dir, `.${randomUUID()}.tmp`);
     let tempHandle: FileHandle | null = null;
+    let sourceFd: number | null = null;
     try {
       tempHandle = await open(temp, 'wx', 0o600);
       let carry = '';
@@ -1160,10 +1272,8 @@ export class Logger {
         }
         if (options.sessionIdHashes && options.sessionIdHashes.size > 0) {
           try {
-            const parsed = JSON.parse(line) as { ctx?: { sessionId?: unknown } };
-            const rawSession = parsed.ctx?.sessionId;
-            if (typeof rawSession === 'string'
-              && sessionIdMatchesSnapshotHashes(rawSession, options.sessionIdHashes, snapshot)) {
+            const parsed = JSON.parse(line) as unknown;
+            if (sessionMatches(parsed, options.sessionIdHashes, snapshot)) {
               changed = true;
               return null;
             }
@@ -1178,7 +1288,17 @@ export class Logger {
       let verifyTail = '';
       const flushBatch = async (): Promise<void> => {
         if (!pendingLines.length) return;
-        const lines = pendingLines.splice(0, 100);
+        // Bound each synchronous verification/write slice by both line count and bytes (<64 KiB payload;
+        // verifyText stays <100 KiB including the verify tail) so huge lines do not block the event loop.
+        let take = 0;
+        let takeBytes = 0;
+        while (take < pendingLines.length && take < 100) {
+          const lineBytes = Buffer.byteLength(pendingLines[take]!, 'utf8');
+          if (take > 0 && takeBytes + lineBytes > 64 * 1024) break;
+          takeBytes += lineBytes;
+          take += 1;
+        }
+        const lines = pendingLines.splice(0, Math.max(1, take));
         const batch: string[] = [];
         for (const line of lines) {
           const output = transformLine(line);
@@ -1199,14 +1319,9 @@ export class Logger {
         await yieldToMain();
       };
       let position = 0;
+      sourceFd = openSync(path, 'r');
       for (;;) {
-        const fd = openSync(path, 'r');
-        let bytesRead = 0;
-        try {
-          bytesRead = readSync(fd, buffer, 0, buffer.length, position);
-        } finally {
-          try { closeSync(fd); } catch { /* ignore */ }
-        }
+        const bytesRead = readSync(sourceFd, buffer, 0, buffer.length, position);
         if (bytesRead <= 0) break;
         position += bytesRead;
         const chunk = decoder.write(buffer.subarray(0, bytesRead));
@@ -1223,6 +1338,8 @@ export class Logger {
       }
       while (pendingLines.length) await flushBatch();
       if (!wroteAny && before.size > 0n && !changed) changed = true;
+      try { closeSync(sourceFd); } catch { /* ignore */ }
+      sourceFd = null;
       await tempHandle.close();
       tempHandle = null;
       if (!changed) {
@@ -1246,6 +1363,8 @@ export class Logger {
       try { await tempHandle?.close(); } catch { /* ignore */ }
       try { await rmAsync(temp, { force: true }); } catch { /* ignore */ }
       throw error;
+    } finally {
+      if (sourceFd !== null) { try { closeSync(sourceFd); } catch { /* ignore */ } }
     }
   }
 
@@ -1460,7 +1579,388 @@ export class Logger {
     await this.ensureBackgroundScrub(true);
   }
 
-  // ── 导出 ────────────────────────────────────────────────────────────────
+  // ── 健康 / 事件 / 跨段近期日志 / 导出 ───────────────────────────────────
+
+  privacyHealth(): {
+    ok: boolean;
+    segments: number;
+    pending: boolean;
+    blocking: boolean;
+    rotationDegraded?: boolean;
+    rewriteFailClosed?: boolean;
+    lastErrorCode?: string;
+  } {
+    let blocking = false;
+    let pending = false;
+    let segments = 0;
+    try {
+      const refresh = this.getRefresh();
+      blocking = Boolean(refresh.pendingUnknown || refresh.journalCorrupt);
+      pending = blocking
+        || this.hasPendingWorkFromRefresh(refresh)
+        || Boolean(this.pendingScrubPromise)
+        || refresh.pending !== null
+        || refresh.inspection.pendingFilesExist
+        || (refresh.registryHasPatterns && !refresh.completionMarkerMatches);
+      segments = this.listLogFiles().length;
+    } catch {
+      blocking = true;
+      pending = true;
+      this.rewriteFailClosed = true;
+    }
+    return {
+      ok: !pending && !blocking,
+      segments,
+      pending,
+      blocking,
+      ...(this.rotationDegraded ? { rotationDegraded: true } : {}),
+      ...(this.rewriteFailClosed ? { rewriteFailClosed: true } : {}),
+      ...(this.lastErrorCode ? { lastErrorCode: this.lastErrorCode } : {}),
+    };
+  }
+
+  private validEventAttrs(raw: unknown): Record<string, string | number | boolean> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const out: Record<string, string | number | boolean> = {};
+    let invalid = false;
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!KNOWN_ATTR_SET.has(key)) { invalid = true; continue; }
+      if (typeof value === 'boolean') { out[key] = value; continue; }
+      if (typeof value === 'number') {
+        if (Number.isFinite(value) && value >= 0) out[key] = value;
+        else invalid = true;
+        continue;
+      }
+      if (typeof value === 'string') {
+        if (value.length === 0 || value.length > MAX_EVENT_ATTR_STRING || /[\r\n\u0000-\u001f]/.test(value)) {
+          invalid = true;
+          continue;
+        }
+        if (key === 'payloadHash') {
+          if (!FINGERPRINT_RE.test(value)) { invalid = true; continue; }
+        } else if (!/^[A-Za-z0-9_.:\/-]{1,128}$/.test(value)) {
+          invalid = true;
+          continue;
+        }
+        out[key] = value;
+        continue;
+      }
+      invalid = true;
+    }
+    if (invalid) {
+      this.lastErrorCode = 'DIAG_EVENT_INVALID_ATTR';
+      this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_ATTR'));
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
+  private buildEventLine(name: string, fields: LoggerEventFields, snapshot: RedactionSnapshot): string | null {
+    if (typeof name !== 'string' || !EVENT_NAME_RE.test(name)) {
+      this.lastErrorCode = 'DIAG_EVENT_INVALID_NAME';
+      this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_NAME'));
+      return null;
+    }
+    const suppliedLevel = fields.level;
+    const level: LogLevel = suppliedLevel && VALID_EVENT_LEVELS.has(suppliedLevel) ? suppliedLevel : 'info';
+    if (suppliedLevel !== undefined && !VALID_EVENT_LEVELS.has(suppliedLevel)) {
+      this.lastErrorCode = 'DIAG_EVENT_INVALID_LEVEL';
+      this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_LEVEL'));
+    }
+    if (LEVEL_RANK[level] < LEVEL_RANK[this.level]) return null;
+    let component = 'unknown';
+    if (fields.component !== undefined) {
+      if (typeof fields.component === 'string' && /^[a-z0-9-]{1,64}$/.test(fields.component)) {
+        component = fields.component;
+      } else {
+        this.lastErrorCode = 'DIAG_EVENT_INVALID_COMPONENT';
+        this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_COMPONENT'));
+      }
+    }
+    const line: Record<string, unknown> = { v: 1, ts: Date.now(), kind: 'diag', level, component, event: name };
+    for (const key of EVENT_FIELD_KEYS) {
+      const value = (fields as Record<string, unknown>)[key];
+      if (value === undefined) continue;
+      if (key === 'outcome') {
+        if (typeof value === 'string' && (KNOWN_OUTCOME_SET as Set<string>).has(value)) line[key] = value;
+        else { this.lastErrorCode = 'DIAG_EVENT_INVALID_FIELD'; this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_FIELD')); }
+        continue;
+      }
+      if (key === 'durationMs' || key === 'count') {
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) line[key] = value;
+        else { this.lastErrorCode = 'DIAG_EVENT_INVALID_FIELD'; this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_FIELD')); }
+        continue;
+      }
+      if (key === 'phase') {
+        if (typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,32}$/.test(value)) line[key] = value;
+        else { this.lastErrorCode = 'DIAG_EVENT_INVALID_FIELD'; this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_FIELD')); }
+        continue;
+      }
+      const pattern = EVENT_FIELD_PATTERNS[key];
+      if (pattern && typeof value === 'string' && pattern.test(value)) {
+        line[key] = value;
+      } else {
+        this.lastErrorCode = 'DIAG_EVENT_INVALID_FIELD';
+        this.reportWriteError('append', catCategoryError('DIAG_EVENT_INVALID_FIELD'));
+      }
+    }
+    const attrs = this.validEventAttrs(fields.attrs);
+    if (attrs) line.attrs = attrs;
+    let serialized: string;
+    try {
+      serialized = this.redactLine(JSON.stringify(line), snapshot);
+    } catch {
+      this.lastErrorCode = 'PRIVACY_LOG_REDACTION_FAILED';
+      this.reportWriteError('append', catCategoryError('PRIVACY_LOG_REDACTION_FAILED'));
+      serialized = this.malformedPlaceholder(snapshot);
+    }
+    if (Buffer.byteLength(`${serialized}\n`, 'utf8') > LOG_MAX_LINE_BYTES
+      || (() => { try { return this.outputPreservesSecret(serialized, snapshot); } catch { return true; } })()) {
+      this.lastErrorCode = 'DIAG_EVENT_LINE_OVERSIZED';
+      const placeholder = JSON.stringify({
+        v: 1, ts: line.ts, kind: 'diag', level: 'warn', component: 'unknown',
+        event: 'event.omitted.oversized', outcome: 'truncated',
+      });
+      return this.redactLine(placeholder, snapshot);
+    }
+    return serialized;
+  }
+
+  private appendSyncWithRotation(line: string): void {
+    this.ensureDir();
+    const incomingBytes = Buffer.byteLength(`${line}\n`, 'utf8');
+    const active = this.file();
+    let activeStat: BigIntStats | undefined;
+    try { activeStat = lstatSync(active, { bigint: true }); } catch { activeStat = undefined; }
+    if (activeStat && activeStat.isFile() && activeStat.size > 0n && Number(activeStat.size) + incomingBytes > MAX_LOG_BYTES) {
+      try {
+        this.rotateActiveSync(this.getRefresh(), 'size');
+        activeStat = undefined;
+      } catch (error) {
+        this.reportWriteError('rotate', safeWriteError(error));
+      }
+    }
+    this.appendLineSync(line, activeStat);
+    if (incomingBytes > MAX_LOG_BYTES) {
+      try { this.rotateActiveSync(this.getRefresh(), 'size'); } catch (error) {
+        this.reportWriteError('rotate', safeWriteError(error));
+      }
+    }
+  }
+
+  async event(name: string, fields: LoggerEventFields = {}): Promise<void> {
+    try {
+      const safeFields = fields && typeof fields === 'object' ? fields : {};
+      let refresh: PrivacyRefreshResult;
+      try {
+        refresh = this.getRefresh();
+      } catch {
+        this.writeMaskedPlaceholder({ level: 'error', msg: '[redacted]', ctx: {} }, 'PRIVACY_REGISTRY_UNAVAILABLE');
+        return;
+      }
+      if (refresh.pendingUnknown || refresh.journalCorrupt) {
+        this.writeMaskedPlaceholder({ level: 'error', msg: '[redacted]', ctx: {} }, 'PRIVACY_PENDING_UNKNOWN');
+        return;
+      }
+      const snapshot = refresh.snapshot;
+      const pendingHashes = new Set(refresh.pending?.sessionIdHashes ?? []);
+      const rawSessionId = typeof safeFields.sessionId === 'string' ? safeFields.sessionId : undefined;
+      if (rawSessionId !== undefined && pendingHashes.size > 0
+        && sessionIdMatchesSnapshotHashes(rawSessionId, pendingHashes, snapshot)) {
+        return;
+      }
+      const line = this.buildEventLine(name, safeFields, snapshot);
+      if (!line) return;
+      try {
+        this.appendSyncWithRotation(line);
+        this.rewriteFailClosed = false;
+      } catch (error) {
+        this.reportWriteError('append', safeWriteError(error));
+      }
+    } catch (error) {
+      try { this.reportWriteError('append', safeWriteError(error)); } catch { /* never reject */ }
+    }
+  }
+
+  private recentPathOptions() {
+    const dataDir = dirname(this.dir);
+    return {
+      dataDir,
+      logsDir: this.dir,
+      piAgentDir: join(dataDir, 'pi-agent'),
+      homeDir: homedir(),
+      domain: 'data' as const,
+    };
+  }
+
+  private sanitizeRecentText(text: unknown, snapshot: RedactionSnapshot, fallback = 'legacy log line'): string {
+    let value = typeof text === 'string' ? text : '';
+    if (!value) return fallback;
+    if (value.length > 4096) value = value.slice(0, 4096);
+    let output = scrubCredentialShapes(value, snapshot.marker);
+    try { output = redactWithSnapshot(snapshot, output, snapshot.marker); } catch { return fallback; }
+    output = foldSensitiveText(output, this.recentPathOptions());
+    output = output.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (output.length > MAX_RECENT_SUMMARY) output = `${output.slice(0, MAX_RECENT_SUMMARY - 1)}…`;
+    const scrubbed = scrubCredentialShapes(output, '\u0000');
+    if (scrubbed !== output || containsWithSnapshot(snapshot, output)) return fallback;
+    if (findPrivacyViolations(output, { domain: 'data' }).length > 0) return fallback;
+    return output || fallback;
+  }
+
+  private parseRecentLine(line: string, snapshot: RedactionSnapshot): RecentLogRow | null {
+    const trimmed = line.trim();
+    if (!trimmed) return null;
+    let parsed: Record<string, unknown>;
+    try {
+      const value = JSON.parse(trimmed) as unknown;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+    const level = typeof parsed.level === 'string' && VALID_EVENT_LEVELS.has(parsed.level)
+      ? parsed.level as LogLevel : 'info';
+    const rawTs = typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) ? Math.floor(parsed.ts) : 0;
+    if (parsed.kind === 'diag' || (parsed.v === 1 && typeof parsed.event === 'string')) {
+      const component = typeof parsed.component === 'string' && /^[a-z0-9-]{1,64}$/.test(parsed.component)
+        ? parsed.component : 'unknown';
+      const event = typeof parsed.event === 'string' && EVENT_NAME_RE.test(parsed.event)
+        ? parsed.event : 'unknown';
+      const row: RecentLogRow = {
+        ts: rawTs,
+        level,
+        kind: 'diag',
+        event,
+        component,
+        summary: this.sanitizeRecentText(`${component}/${event}`, snapshot, 'event'),
+      };
+      if (typeof parsed.errorCode === 'string' && ERROR_CODE_RE.test(parsed.errorCode)) row.errorCode = parsed.errorCode;
+      if (typeof parsed.problemCode === 'string' && PROBLEM_CODE_RE.test(parsed.problemCode)) row.problemCode = parsed.problemCode;
+      if (typeof parsed.durationMs === 'number' && Number.isFinite(parsed.durationMs) && parsed.durationMs >= 0) row.durationMs = parsed.durationMs;
+      if (typeof parsed.count === 'number' && Number.isFinite(parsed.count) && parsed.count >= 0) row.count = parsed.count;
+      const attrs = this.validEventAttrs(parsed.attrs);
+      if (attrs) {
+        const sanitizedAttrs = Object.fromEntries(Object.entries(attrs).map(([key, value]) => [
+          key, typeof value === 'string' ? this.sanitizeRecentText(value, snapshot, '') : value,
+        ]).filter(([, value]) => value !== '')) as Record<string, string | number | boolean>;
+        if (Object.keys(sanitizedAttrs).length > 0) row.attrs = sanitizedAttrs;
+      }
+      return row;
+    }
+    const summarySource = typeof parsed.msg === 'string' ? parsed.msg : '';
+    return {
+      ts: rawTs,
+      level,
+      kind: 'log',
+      event: 'legacy.unclassified',
+      component: 'unknown',
+      summary: this.sanitizeRecentText(summarySource, snapshot, 'legacy log line'),
+    };
+  }
+
+  async recentLogs(opts: RecentLogsOptions = {}): Promise<
+    { ok: true; rows: RecentLogRow[]; truncated: boolean }
+    | { ok: false; code: string; message: string }
+  > {
+    let refresh: PrivacyRefreshResult;
+    try {
+      refresh = this.getRefresh();
+    } catch {
+      return { ok: false, code: 'DIAG_PRIVACY_VERIFY_FAILED', message: '日志处于隐私恢复待处理状态' };
+    }
+    const blocking = Boolean(refresh.pendingUnknown || refresh.journalCorrupt);
+    const pending = blocking || this.hasPendingWorkFromRefresh(refresh)
+      || Boolean(this.pendingScrubPromise) || refresh.pending !== null
+      || refresh.inspection.pendingFilesExist
+      || (refresh.registryHasPatterns && !refresh.completionMarkerMatches);
+    if (pending) {
+      return { ok: false, code: 'DIAG_PRIVACY_VERIFY_FAILED', message: '日志处于隐私恢复待处理状态' };
+    }
+    const snapshot = refresh.snapshot;
+    const limit = Math.max(1, Math.min(RECENT_LOG_LIMIT_MAX, Math.floor(Number(opts.limit ?? 100)) || 100));
+    const from = Number.isFinite(Number(opts.from)) ? Number(opts.from) : undefined;
+    const to = Number.isFinite(Number(opts.to)) ? Number(opts.to) : undefined;
+    const maxBytes = RECENT_LOG_BYTES_MAX;
+    let bytesRead = 0;
+    let truncated = false;
+    const selected: RecentLogRow[] = [];
+    const segments = this.listLogFiles().slice().reverse(); // active -> newest historical -> oldest
+    for (const segment of segments) {
+      if (selected.length >= limit) break;
+      const info = lstatOptional(segment.path);
+      if (!info || !info.isFile() || info.size <= 0n) continue;
+      const size = Number(info.size);
+      const maxSegmentBudget = Math.min(size, maxBytes - bytesRead);
+      if (maxSegmentBudget <= 0) { truncated = true; break; }
+      // Read the tail incrementally (start 128 KiB) WITHOUT re-reading earlier bytes: each expansion reads only
+      // the newly prepended earlier chunk, and total physical read bytes are bounded by maxSegmentBudget/1MiB.
+      let targetLen = Math.min(maxSegmentBudget, 128 * 1024);
+      let loadedLen = 0;
+      let data = Buffer.alloc(0);
+      let segmentRows: RecentLogRow[] = [];
+      let usedBytes = 0;
+      for (;;) {
+        const chunkLen = targetLen - loadedLen;
+        const start = size - targetLen;
+        const buffer = Buffer.allocUnsafe(chunkLen);
+        let fd: number | null = null;
+        let offset = 0;
+        try {
+          fd = openSync(segment.path, 'r');
+          while (offset < chunkLen) {
+            const read = readSync(fd, buffer, offset, chunkLen - offset, start + offset);
+            if (read <= 0) break;
+            offset += read;
+          }
+        } catch {
+          return { ok: false, code: 'DIAG_ERROR_STORE_UNAVAILABLE', message: '日志暂时不可读取' };
+        } finally {
+          if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+        }
+        data = data.length === 0 ? buffer.subarray(0, offset) : Buffer.concat([buffer.subarray(0, offset), data], offset + data.length);
+        loadedLen = targetLen;
+        usedBytes = loadedLen;
+        let parseData = data;
+        if (start > 0) {
+          const nl = parseData.indexOf(0x0a);
+          if (nl < 0) parseData = parseData.subarray(parseData.length);
+          else parseData = parseData.subarray(nl + 1);
+        }
+        const local: RecentLogRow[] = [];
+        let lineEnd = parseData.length;
+        while (lineEnd > 0 && selected.length + local.length < limit) {
+          const newlineAt = parseData.lastIndexOf(0x0a, lineEnd - 1);
+          const lineStart = newlineAt + 1;
+          let lineBytes = parseData.subarray(lineStart, lineEnd);
+          lineEnd = newlineAt < 0 ? 0 : newlineAt;
+          if (lineBytes.length > 0 && lineBytes[lineBytes.length - 1] === 0x0d) lineBytes = lineBytes.subarray(0, lineBytes.length - 1);
+          if (lineBytes.length === 0) continue;
+          if (lineBytes.length > RECENT_LOG_LINE_MAX_BYTES) {
+            truncated = true;
+            local.push({
+              ts: 0, level: 'warn', kind: 'log', event: 'legacy.unclassified', component: 'unknown',
+              summary: 'legacy line omitted (oversized)',
+            });
+            continue;
+          }
+          const row = this.parseRecentLine(lineBytes.toString('utf8'), snapshot);
+          if (!row) continue;
+          if (from !== undefined && row.ts < from) continue;
+          if (to !== undefined && row.ts > to) continue;
+          local.push(row);
+        }
+        segmentRows = local;
+        if (selected.length + segmentRows.length >= limit || loadedLen >= maxSegmentBudget || start === 0) break;
+        targetLen = Math.min(maxSegmentBudget, loadedLen * 2);
+        if (targetLen <= loadedLen) break;
+      }
+      bytesRead += usedBytes;
+      if (usedBytes < size) truncated = true;
+      selected.push(...segmentRows);
+    }
+    const rows = selected.slice().reverse().sort((a, b) => a.ts - b.ts);
+    return { ok: true, rows, truncated };
+  }
 
   async export(): Promise<string> {
     let refresh: PrivacyRefreshResult;
@@ -1471,6 +1971,9 @@ export class Logger {
     }
     if (refresh.pendingUnknown) throw privacyPendingUnknownError();
     if (refresh.journalCorrupt) throw privacyJournalCorruptError();
+    if (this.hasPendingWorkFromRefresh(refresh) || Boolean(this.pendingScrubPromise)) {
+      return this.malformedPlaceholder(refresh.snapshot);
+    }
     const snapshot = refresh.snapshot;
     const segments = this.listLogFiles();
     const parts: string[] = [];

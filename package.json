@@ -2,7 +2,10 @@
   "name": "sparkii-desktop-pi",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22", "pnpm": ">=9" },
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=9"
+  },
   "scripts": {
     "build": "pnpm -r --if-present run build",
     "test": "vitest run",
@@ -11,10 +14,11 @@
   },
   "devDependencies": {
     "@types/node": "^26.4.0",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.11",
     "eslint": "^10.9.1",
-    "typescript-eslint": "^8.68.0"
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.68.0",
+    "vitest": "^4.1.11",
+    "yauzl": "3.2.0"
   },
   "packageManager": "pnpm@9.15.0",
   "pnpm": {

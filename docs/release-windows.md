@@ -162,6 +162,12 @@ Get-Content -LiteralPath 'apps/desktop/out/release-manifest.json'
 4. 覆盖安装后用户数据保留；
 5. 卸载后 `%LOCALAPPDATA%\SparkiiDesktop\data` 保留；
 6. 在目标杀毒软件策略下能够安装和启动；
+6.1 **文档解析打包产物 smoke（item 381，0.2.6 起必查，失败禁发）**：在仓库根对 `pnpm dist` 产物执行
+   `node apps/desktop/scripts/smoke-doc-parse-bundle.mjs --app-out apps/desktop/out/win-unpacked`
+   （相对 CLI 路径按当前目录解析；省略 `--app-out` 时默认 `apps/desktop/out/win-unpacked`），
+   脚本校验 `app.asar` 内 mammoth/xlsx CJS chunk 形制与 test-only probe 未入包，并启动隔离数据目录的
+   真实打包应用 IPC smoke（docx preview/structure、xlsx 表格导入、合同 preflight、缺 structure.json
+   历史 review 的导出重建）；任一失败非零退出。需留档输出（`SMOKE_DOC_PARSE_BUNDLE_OK`）。
 7. 升级链路：「设置 → 关于」检查更新可发现新版，点「下载」出现状态栏进度且完成后为「已下载完，可以安装」，点「安装」后自动重启为新版，审计 / 会话 / 设置 / 密钥完整（真机项仍列「需人工确认」，见下一节）。
 
 ## 自动升级的待人工确认项

@@ -19,6 +19,7 @@ import {
 import {
   Button,
   ChatComposer,
+  ErrorNotice,
   ChatDetailLevelMenu,
   ToolCallSummary,
   useErrors,
@@ -261,6 +262,7 @@ export function StandardChatSurface(props: StandardChatProps) {
   // 发不出去时必须说话：notice 说明原因与去处；正文与附件只留在 composer 里，
   // 对话区只标一条「未发送」，不再把同一段文字画成第二个气泡（会像发了两遍）。
   const [sendNotice, setSendNotice] = useState<SendNotice | null>(null);
+  const [sendErrorNotice, setSendErrorNotice] = useState<{ message: string; problemCode?: string; errorCode?: string } | null>(null);
   const [unsent, setUnsent] = useState(false);
   // 模型选项是异步取的：加载完成前不知道"有没有配"，不能误判成没配而吞掉发送。
   const [modelOptionsLoaded, setModelOptionsLoaded] = useState(false);
@@ -553,7 +555,9 @@ export function StandardChatSurface(props: StandardChatProps) {
         setBusy(false);
         setStopping(false);
         const notice = noticeForPromptError(typeof p?.message === 'string' ? p.message : '', { platformManaged: platformManagedRef.current });
-        setSendNotice({ ...notice, ...(typeof p?.problemCode === 'string' ? { problemCode: p.problemCode } : {}) });
+        const nextNotice = { ...notice, ...(typeof p?.problemCode === 'string' ? { problemCode: p.problemCode } : {}) };
+        setSendNotice(nextNotice);
+        setSendErrorNotice({ message: nextNotice.reason, ...(nextNotice.problemCode ? { problemCode: nextNotice.problemCode } : {}), errorCode: typeof p?.code === 'string' ? p.code : 'PROMPT_SEND_FAILED' });
         setBlockedForModel(false);
         return;
       }
@@ -632,8 +636,10 @@ export function StandardChatSurface(props: StandardChatProps) {
         .then((res: any) => {
           if (res?.ok === false) {
             setUnsent(true);
-            setSendNotice(noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
-              ?? { reason: `这条消息没有发出：${String(res?.error ?? 'followUp 失败')}`, pane: 'llm', actionLabel: '打开设置' });
+            const notice = noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
+              ?? { reason: `这条消息没有发出：${String(res?.error ?? 'followUp 失败')}`, pane: 'llm', actionLabel: '打开设置' };
+            setSendNotice(notice);
+            setSendErrorNotice({ message: notice.reason, ...(typeof res?.problemCode === 'string' ? { problemCode: res.problemCode } : {}), errorCode: typeof res?.code === 'string' ? res.code : 'PROMPT_SEND_FAILED' });
             setBlockedForModel(false);
             reportError(String(res?.error ?? 'followUp 失败'), { source: agent.name });
             return { ok: false };
@@ -642,7 +648,9 @@ export function StandardChatSurface(props: StandardChatProps) {
         })
         .catch((e: any) => {
           setUnsent(true);
-          setSendNotice(noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' }));
+          const notice = noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' });
+          setSendNotice(notice);
+          setSendErrorNotice({ message: notice.reason, errorCode: 'PROMPT_SEND_FAILED' });
           setBlockedForModel(false);
           reportError(String(e?.message ?? e), { source: agent.name });
           return { ok: false };
@@ -675,10 +683,10 @@ export function StandardChatSurface(props: StandardChatProps) {
       if (!res?.ok && res?.ok !== undefined) {
         // 预检拒绝（如知识库未配置）要绑在发送位置说清，而不是只丢进错误中心。
         setUnsent(true);
-        setSendNotice(
-          noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
-          ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' },
-        );
+        const notice = noticeForPromptResult(res, { platformManaged: provider === 'sparkii-gateway' })
+          ?? { reason: `这条消息没有发出：${String(res?.error ?? '发送失败')}`, pane: 'llm', actionLabel: '打开设置' };
+        setSendNotice(notice);
+        setSendErrorNotice({ message: notice.reason, ...(typeof res?.problemCode === 'string' ? { problemCode: res.problemCode } : {}), errorCode: typeof res?.code === 'string' ? res.code : 'PROMPT_SEND_FAILED' });
         reportError(String(res.error ?? '发送失败'), { source: agent.name });
         setBlockedForModel(false);
         setBusy(false);
@@ -686,6 +694,7 @@ export function StandardChatSurface(props: StandardChatProps) {
       }
       setUnsent(false);
       setSendNotice(null);
+      setSendErrorNotice(null);
       setBlockedForModel(false);
       setSurfaceError(null);
       setSessionInterrupted(null);
@@ -697,7 +706,9 @@ export function StandardChatSurface(props: StandardChatProps) {
       return { ok: true };
     }).catch((e: any) => {
       setUnsent(true);
-      setSendNotice(noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' }));
+      const notice = noticeForPromptError(String(e?.message ?? e), { platformManaged: provider === 'sparkii-gateway' });
+      setSendNotice(notice);
+      setSendErrorNotice({ message: notice.reason, errorCode: 'PROMPT_SEND_FAILED' });
       setBlockedForModel(false);
       reportError(String(e?.message ?? e), { source: agent.name });
       setBusy(false);
@@ -943,6 +954,16 @@ export function StandardChatSurface(props: StandardChatProps) {
           <ChatDetailLevelMenu value={detailLevel} onChange={changeDetailLevel} />
         </div>
       </header>
+      {sendErrorNotice && (
+        <ErrorNotice
+          testId="chat-error-notice"
+          message={sendErrorNotice.message}
+          problemCode={sendErrorNotice.problemCode}
+          errorCode={sendErrorNotice.errorCode}
+          onClose={() => setSendErrorNotice(null)}
+          onRetry={retryLast}
+        />
+      )}
       <div className="chat-list" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {timeline}
         {surfaceError && (

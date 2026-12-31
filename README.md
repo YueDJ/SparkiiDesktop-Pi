@@ -157,6 +157,17 @@ pnpm --filter @sparkii/desktop dist
 
 产物位于 `apps/desktop/out/`：Windows x64 NSIS 安装包（`.exe`，per-user、免 UAC）；**不产出 MSIX / `.appx`**。Pi Runtime 与 profile 资源随包分发，安装后不依赖 PATH 中的 pi / pnpm / Node。构建同时产出 `out/latest.yml`（**仅构建期产物，不上传服务器**）与包内 `resources/app-update.yml`。
 
+### 诊断包与支持校验
+
+应用内「账号 → 遇到问题？→ 反馈问题」「设置 → 关于 / 账号与平台 → 导出诊断包」可导出本地诊断包（默认不含对话内容和文件名，需手动勾选会话才包含脱敏会话正文；不会自动上传）。支持侧校验脚本在仓库根运行，需要根 devDependency `yauzl@3.2.0`（不进入应用打包）：
+
+```bash
+pnpm install
+node scripts/diagnostics/verify-bundle.mjs <bundle.zip>
+```
+
+详见 `docs/operations/diagnostics-bundle.md`。
+
 ### 自动升级
 
 应用支持自动升级（发现新版 → 下载 → 安装 → 重启），入口在 **设置 → 关于**：查看当前版本与更新源、手动「检查更新」、下载、安装。

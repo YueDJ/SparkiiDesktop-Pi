@@ -731,3 +731,16 @@ table.tbl th { background: var(--color-controlBg); color: var(--color-textSecond
 .chat-error-banner-code { border: 1px dashed var(--color-border); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-family: monospace; padding: 1px 6px; }
 .chat-error-banner-trace { font-family: monospace; }
 .chat-error-banner-actions { display: flex; gap: 6px; flex: none; }
+
+/* W6 diagnostics export dialog */
+.diagnostics-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 420px; max-width: 620px; }
+.diagnostics-dialog-section { display: flex; flex-direction: column; gap: 6px; }
+.diagnostics-dialog-label { font-weight: 600; }
+.diagnostics-dialog-ranges { display: flex; flex-wrap: wrap; gap: 12px; }
+.diagnostics-dialog-radio, .diagnostics-dialog-check { display: inline-flex; align-items: center; gap: 6px; }
+.diagnostics-dialog-check { display: flex; }
+.diagnostics-dialog-inline-error, .diagnostics-dialog-failure { color: var(--color-risk); border: 1px solid var(--color-riskBorder); background: var(--color-riskBg); border-radius: var(--radius-control); padding: 8px 10px; }
+.diagnostics-dialog-failure { display: flex; flex-direction: column; gap: 6px; }
+.diagnostics-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.settings-diagnostics-history { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.settings-logs-error { color: var(--color-risk); }
