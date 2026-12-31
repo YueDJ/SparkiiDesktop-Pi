@@ -152,7 +152,7 @@ describe('W5 bundle-builder + verify-bundle', () => {
     const sessionId = 'session-abc';
     const rawLines = [
       JSON.stringify({ type: 'session', id: sessionId }),
-      JSON.stringify({ type: 'message', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: '请审阅 C:\\Users\\alice\\Documents\\机密标书.docx 以及 机密标书.docx，api_key=supersecret REG_SECRET_W5_1' } }),
+      JSON.stringify({ type: 'message', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: '请审阅 C:\\Users\\alice\\Documents\\机密标书.docx 以及 机密标书.docx，api_key=supersecret REG_SECRET_W5_1 {"password":"json-real-secret"} https://example.com/?email=user@example.com' } }),
       JSON.stringify({ type: 'message', timestamp: 1000, message: { role: 'assistant', content: [{ type: 'text', text: '已审阅 机密标书.docx' }, { type: 'toolCall', id: 't1', name: 'write', arguments: { content: 'TOOL_SECRET_BODY' } }] } }),
       JSON.stringify({ type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text: 'TOOL_RESULT_SECRET' }] } }),
       '{broken',
@@ -173,6 +173,8 @@ describe('W5 bundle-builder + verify-bundle', () => {
     expect(foldedText).not.toContain('alice');
     expect(foldedText).not.toContain('机密标书.docx');
     expect(foldedText).not.toContain('supersecret');
+    expect(foldedText).not.toContain('json-real-secret');
+    expect(foldedText).toContain('https://example.com/?email=user@example.com');
     expect(foldedText).not.toContain('REG_SECRET_W5_1');
     expect(foldedText).not.toContain('TOOL_SECRET_BODY');
     expect(foldedText).not.toContain('TOOL_RESULT_SECRET');

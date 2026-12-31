@@ -168,6 +168,9 @@ describe('C-11 shared credential shapes (bare sk- parity)', () => {
     expect(colonPassword).toContain('<REDACTED>');
     for (const part of ['abc', 'def', 'ghi']) expect(colonPassword).not.toContain(part);
     expect(normalizeMessageTemplate('api_key=<REDACTED>')).toBe('api_key=<REDACTED>');
+    const jsonCred = normalizeMessageTemplate('{"password":"real secret"} {"api_key":"supersecret"}');
+    expect(jsonCred).not.toContain('real secret');
+    expect(jsonCred).not.toContain('supersecret');
     expect(normalizeMessageTemplate('api_key=supersecret')).toBe('api_key=<REDACTED>');
   });
 });

@@ -93,6 +93,43 @@ describe('shared diagnostics privacy rules / path fold (W1)', () => {
     }
   });
 
+  it('r3 userinfo normal URL/email/mailto/comma boundary cases are not treated as credentials or folded', () => {
+    const normal = [
+      'https://example.com/path',
+      'https://example.com/?email=user@example.com',
+      'http://user@example.com/x',
+      'https://example.com/a@b.com/x',
+      'Email:alice@example.com',
+      'mailto:alice@example.com',
+      'foo:bar，baz@host.com',
+      'foo:bar,contact@host.com',
+    ];
+    for (const input of normal) {
+      expect(scrubCredentialShapes(input, '<REDACTED>'), input).toBe(input);
+      expect(findPrivacyViolations(input, { domain: 'data' }), input).toEqual([]);
+      expect(foldSensitiveText(input, { domain: 'data' }), input).toBe(input);
+    }
+  });
+
+  it('r3 JSON quoted-key credentials are scrubbed/fail-closed and already-redacted quoted forms are accepted', () => {
+    const raw = [
+      ['{"password":"real secret"}', 'real secret'],
+      ['{"api_key":"supersecret"}', 'supersecret'],
+      ['text: {"password":"real secret"}', 'real secret'],
+    ] as const;
+    for (const [input, secret] of raw) {
+      expect(findPrivacyViolations(input, { domain: 'data' }).some((v) => v.rule === 'credential'), input).toBe(true);
+      const scrubbed = scrubCredentialShapes(input, '<REDACTED>');
+      expect(scrubbed, input).not.toContain(secret);
+      expect(scrubbed, input).toContain('"<REDACTED>"');
+      expect(findPrivacyViolations(scrubbed, { domain: 'data' }), scrubbed).toEqual([]);
+      expect(() => JSON.parse(scrubbed.replace(/^text: /, '')), scrubbed).not.toThrow();
+    }
+    for (const safe of ['{"password":"<REDACTED>"}', '{"api_key":"[已删除]"}', 'api_key="<REDACTED>"']) {
+      expect(findPrivacyViolations(safe, { domain: 'data' }), safe).toEqual([]);
+    }
+  });
+
   it('B2/r2 JSON closing delimiters do not turn already-redacted assignments into credentials; raw secrets still fail closed', () => {
     const safe = [
       'api_key=[已删除]',

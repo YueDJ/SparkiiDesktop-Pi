@@ -150,6 +150,7 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     }
 
     await logger.log({ level: 'info', msg: 'postgres://user:abc:def:ghi@db.example.com/app', ctx: { sessionId: 'kept-session' } });
+    await logger.log({ level: 'info', msg: '{"password":"json-real-secret"}', ctx: { sessionId: 'kept-session' } });
     // Warm once (JIT/first-touch) then take the best of 3 bounded calls to stay stable under loaded CI.
     await logger.recentLogs({ limit: 1 });
     let recentMs = Number.POSITIVE_INFINITY;
@@ -167,7 +168,7 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     expect(recent.rows.length).toBeGreaterThan(0);
     expect(recent.rows.length).toBeLessThanOrEqual(100);
     const rowsText = JSON.stringify(recent.rows);
-    for (const part of ['abc', 'def', 'ghi']) expect(rowsText).not.toContain(part);
+    for (const part of ['abc', 'def', 'ghi', 'json-real-secret']) expect(rowsText).not.toContain(part);
     expect(recentMs, `recentLogsBestOf3=${recentMs.toFixed(2)}ms`).toBeLessThanOrEqual(100);
     // Worst-case from/to filter matches nothing: must still stop at the 1MiB total read budget.
     resetProbe(probe);

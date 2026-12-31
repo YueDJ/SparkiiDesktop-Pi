@@ -35,6 +35,7 @@
 | B6/W7 docs | `b18111bf` | Owner 代行验收签署记录、B1–B7 闭合表、打包/E2E/全量门槛留证与状态更新 |
 | r2 BLOCK(4) | `53dde5da` | userinfo 多冒号密码/JSON 闭合标记/fs read spy+1MiB read 预算/E2E Documents 隔离 + B5 生产 backupDirs/truncated journal 恢复 |
 | r2 docs | 见本提交 | r2 闭合表与最终 66 文件/7 passed E2E 门槛记录 |
+| r3 BLOCK(2) | 见本提交 | userinfo 仅限 authority/正常 URL 邮箱逗号边界不误伤 + JSON quoted-key 凭据 scrub/fail-closed + 回归测试 |
 
 ## 2. 各批次落地摘要
 
@@ -90,6 +91,13 @@
 | r2-B2 JSON 闭合引号误判 | `53dde5da`：assignment 值类区分 quoted/unquoted（unquoted 在 `"`/`'`/`}` 前停止，保留 JSON 闭合引号）同时保留未脱敏真实值拦截；`ALREADY_REDACTED_RE` 允许可选尾随 JSON 引号/括号/转义引号；新增 JSON 中 `api_key=[已删除]`/`password=[已删除]`/`token=<REDACTED>` 合法且 builder→verify 通过，`api_key=supersecret` 仍拒绝/被 scrub 的测试。 | `bundle-builder` 合法脱敏模板 zip verify 通过；E2E (a) 导出恢复成功。 |
 | r2-B3 budget read spy/1MiB | `53dde5da`：`Logger.recentLogs` 改为只读取新增的较早 chunk（不再 slice doubling 重读），实际字节累计计入 `bytesRead` 并受 `RECENT_LOG_BYTES_MAX` 约束；`logger-budget-16m.test.ts` 注入 `node:fs` 同步 API spy，断言 clean/Memory pending/onSecret 在 markFirstPaint 前历史段 sync read 次数/字节=0、historical rewrite（排除 active→historical O(1) freeze）=0；recentLogs 每次实测 readCalls>0 且 readBytes≤1MiB，并新增 from/to 全过滤最坏夹具断言 ≤1MiB。 | `logger-budget-16m` 4/4 passed（solo 约 24s）；定向最终门禁通过。 |
 | r2-B4 E2E 真 7/7 + Documents 隔离 + B5 生产恢复 | `53dde5da`：新增 dev-only `SPARKII_E2E_DOCUMENTS_DIR`（`documents-dir.ts`，`!app.isPackaged` 才生效）替换 main 内全部 `app.getPath('documents')` 调用；E2E `launchIsolatedApp` 与重启场景均设临时 documents 并断言无 `BID_IMPORT_CLEANUP` 真实 Documents 污染（另加 `documents-dir.test.ts` 验证打包态忽略 override）；B5 生产调用方 export-service 传入已知 saveDirs/目标目录，invalid journal 还能从原始片段推断 target/partial/bak 目录清理孤儿 partial。 | `pnpm --filter @sparkii/desktop exec playwright test e2e/diagnostics.spec.ts --reporter=line` → **7 passed（30.6s）**；`documents-dir.test.ts` 2 tests；bundle-writer 恢复测试覆盖无 backupDirs 的 truncated journal 清理。 |
+
+### 2.3 复核 r3 BLOCK(2) 修复闭合（head ec4a3e47 → 本提交）
+
+| 项 | 修复与新增测试 | 验证 |
+| --- | --- | --- |
+| r3-B1 userinfo 误报/边界 | `privacy-rules.mjs` userinfo 拆分 URL 形式（仅 `scheme://user:password@host` 的 authority 内，密码允许冒号且不跨越空白/逗号/中文逗号/@/引号）与裸 `user:password@host` 形式（前后边界 + `mailto:`/`Email:` 等标签负向前瞻）；正常 URL/email 文本不被 scrub/find 误伤；同步修复 `WINDOWS_PATH_RE`/`UNC_PATH_RE`/`WIN_PATH_FOLD_RE`/`UNC_PATH_FOLD_RE` 把 `https://` 误识别为盘符或 UNC 的路径误报；新增 normal URL/email/mailto/中英文逗号边界测试，并保留多冒号密码形态测试。 | `privacy-rules` 8 tests；定向 10 文件 67 passed；E2E 7 passed。 |
+| r3-B2 JSON quoted-key 凭据 | `privacy-rules.mjs` assignment 支持标准 JSON quoted-key（如 `{"password":"real secret"}`），scrub 保留 key/引号结构并输出 marker，`findPrivacyViolations`/verify 对真实泄露 fail-closed；`ALREADY_REDACTED_RE` 接受已脱敏 quoted 值且 `scrubCredentialShapes` 幂等（避免二次 scrub 触发日志 fallback）；新增 privacy/profile/bundle-builder sessions/logger recentLogs/logger-budget/verify CLI 对 JSON 凭据的拒绝测试；正常 URL 在折叠后保持原样。 | `privacy-rules`/`problem-identity`/`bundle-builder`/`verify-bundle`/`logger-event-typed` 33 passed；`logger-budget-16m` 4/4；目标 10 文件 67 passed；electron tsc exit 0；E2E 7 passed。 |
 
 说明：E2E (g) 仍是在 Playwright 进程隔离 temp 目录直接执行生产更新校验函数 `scanPending`/`verify` 语义（非真实更新 UI/IPC 路径；release 公钥为构建期编译，避免伪造签名），此范围已在 §6 明示。
 

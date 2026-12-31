@@ -139,7 +139,7 @@ describe('W3 Logger.event typed raw lines + unified selector + deferred/export f
       JSON.stringify({ v: 1, ts: 1600, kind: 'diag', level: 'error', component: 'document-parse', event: 'document.parse', sessionId: 'sess-1', errorCode: 'DOCUMENT_PARSE_FAILED', problemCode: 'E-0123456789AB', attrs: { code: 'DOCUMENT_PARSE_FAILED', bytes: 12 } }),
     ].join('\n') + '\n', 'utf8');
     mkdirSync(join(dir, 'empty'), { recursive: true });
-    writeFileSync(join(dir, 'sparkii.log.jsonl'), `${JSON.stringify({ ts: 1700, level: 'info', msg: 'active line' })}\n`, 'utf8');
+    writeFileSync(join(dir, 'sparkii.log.jsonl'), `${JSON.stringify({ ts: 1700, level: 'info', msg: '{"password":"json-real-secret"} https://example.com/?email=user@example.com user:abc:def@host/path' })}\n`, 'utf8');
     const all = await logger.recentLogs({ limit: 10 });
     expect(all.ok).toBe(true);
     if (!all.ok) return;
@@ -162,6 +162,9 @@ describe('W3 Logger.event typed raw lines + unified selector + deferred/export f
     expect(legacyPath?.summary).toContain('<PATH>');
     expect(legacyPath?.summary).not.toContain('alice');
     expect(legacyPath?.summary).not.toContain('secret.docx');
+    const activeRow = all.rows.find((row) => row.ts === 1700);
+    expect(activeRow?.summary).toContain('https://example.com/?email=user@example.com');
+    for (const part of ['json-real-secret', 'abc', 'def']) expect(activeRow?.summary).not.toContain(part);
     const limited = await logger.recentLogs({ limit: 2 });
     expect(limited.ok && limited.rows.map((row) => row.ts)).toEqual([1600, 1700]);
     const ranged = await logger.recentLogs({ limit: 10, from: 1500, to: 1700 });

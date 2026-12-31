@@ -52,8 +52,8 @@ function cachedRegex(pattern, flags) {
   return re;
 }
 const FILE_URL_FOLD_RE = /\bfile:\/\/\/?[^\s"'`<>，。；：）)\]]*/gi;
-const WIN_PATH_FOLD_RE = /(?:\\\\\?\\|\\\\)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]]*)+/g;
-const UNC_PATH_FOLD_RE = /(?:\\\\|\/\/)[^\s"'`<>|，。；：）)\]]+(?:[\\/][^\s"'`<>|，。；：）)\]]*)*/g;
+const WIN_PATH_FOLD_RE = /(?:\\\\\?\\|\\\\)?(?<![A-Za-z0-9])[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]]*)+/g;
+const UNC_PATH_FOLD_RE = /(?:\\\\|(?<!:)\/\/)[^\s"'`<>|，。；：）)\]]+(?:[\\/][^\s"'`<>|，。；：）)\]]*)*/g;
 
 export function foldSensitiveText(input, options = {}) {
   let text = String(input ?? '');
@@ -70,9 +70,12 @@ export function foldSensitiveText(input, options = {}) {
   }
 
   // Extended / file URL / drive / UNC / POSIX absolute paths.
-  text = text.replace(/\bfile:\/\/\/?[^\s"'\`<>，。；：）)\]}]*/gi, '<PATH>');
-  text = text.replace(/(?:\\\\\?\\|\\\\)?[A-Za-z]:(?:[\\/][^\s"'\`<>|，。；：）)\]}]*)+/g, '<PATH>');
-  text = text.replace(/(?:\\\\|\/\/)[^\s"'\`<>|，。；：）)\]}]+(?:[\\/][^\s"'\`<>|，。；：）)\]}]*)*/g, '<PATH>');
+  FILE_URL_FOLD_RE.lastIndex = 0;
+  text = text.replace(FILE_URL_FOLD_RE, '<PATH>');
+  WIN_PATH_FOLD_RE.lastIndex = 0;
+  text = text.replace(WIN_PATH_FOLD_RE, '<PATH>');
+  UNC_PATH_FOLD_RE.lastIndex = 0;
+  text = text.replace(UNC_PATH_FOLD_RE, '<PATH>');
   text = text.replace(new RegExp(`${PREFIX_BOUNDARY}(\\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\\/${UNIX_SUFFIX})`, 'g'), '$1<PATH>');
   text = text.replace(new RegExp(`${PREFIX_BOUNDARY}(\\/(?:[A-Za-z0-9_.-]+\\/)+${UNIX_SUFFIX})`, 'g'), '$1<PATH>');
 

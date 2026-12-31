@@ -19,14 +19,17 @@ export const CREDENTIAL_SHAPES = Object.freeze([
   },
   {
     id: 'assignment',
-    // Quoted values keep internal spaces/colons; unquoted values stop at whitespace, comma/semicolon, or JSON closing quotes/braces.
-    regex: /\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*(?:"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}'|[^\s,;}"']{1,512})/gi,
-    replace: (match, key, marker) => `${key}=${marker}`,
+    // Supports normal key=value/key: value and standard JSON quoted-key values ("password":"...").
+    // Quoted values keep internal spaces/colons; unquoted values stop at whitespace/comma/semicolon/JSON closers.
+    regex: /(?<![A-Za-z0-9_])(api[_-]?key|password|passwd|secret|token|authorization)"?\s*[:=]\s*(?:"(?:[^"\\\r\n]|\\.){1,512}"|'[^'\r\n]{1,512}'|[^\s,;}"']{1,512})/gi,
+    replace: (match, key, marker) => (/^[^:=]*"\s*:/.test(match) ? `${key}":"${marker}"` : `${key}=${marker}`),
   },
   {
     id: 'userinfo',
-    // Bounded userinfo lengths avoid O(n^2) regex backtracking on long log lines while covering real URLs.
-    regex: /\b(?:[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/)?[A-Za-z0-9._%+-]{1,64}:[^\s@]{1,128}@[A-Za-z0-9.-]{1,128}\b/g,
+    // (1) URL form: scheme://user:password@host (bounded; password may contain colons but not separators/quotes/@/slash).
+    // (2) Bare user:password@host form with boundary/negative lookahead so normal URLs, mailto:/Email: labels,
+    //     query parameters and comma-separated text are NOT treated as credentials.
+    regex: /(?:\b[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/[A-Za-z0-9._%+-]{1,64}:[A-Za-z0-9._~%+\-:=!$&*?|]{1,128}@[A-Za-z0-9.-]{1,128}\b|(?<![A-Za-z0-9._%+:\\/-])(?!(?:mailto|e-?mail|mail|https?|ftp|ssh|git|file|news|tel|urn|contact|smtp|imap)\s*:\s*[^@\s,，;；]+@)[A-Za-z0-9._%+-]{1,64}:[A-Za-z0-9._~%+\-:=!$&*?|]{1,128}@[A-Za-z0-9.-]{1,128}\b)/gi,
     replace: (match, _key, marker) => marker,
   },
 ]);
@@ -35,12 +38,12 @@ export function scrubCredentialShapes(text, marker = '<REDACTED>') {
   let output = String(text ?? '');
   for (const shape of CREDENTIAL_SHAPES) {
     shape.regex.lastIndex = 0;
-    output = output.replace(shape.regex, (match, key) => shape.replace(match, key, marker));
+    output = output.replace(shape.regex, (match, key) => (ALREADY_REDACTED_RE.test(match) ? match : shape.replace(match, key, marker)));
   }
   return output;
 }
 
-const ALREADY_REDACTED_RE = /(?:[:=]\s*)(?:<REDACTED>|<[A-Z]+>|\[已删除\]|\[REDACTED\]|\[removed\])(?:\\?["']|[}\])])?$/;
+const ALREADY_REDACTED_RE = /(?:["']?[:=]\s*["']?)(?:<REDACTED>|<[A-Z]+>|\[已删除\]|\[REDACTED\]|\[removed\])(?:\\?["']|[}\])])?$/;
 
 export function findCredentialMatches(text) {
   const source = String(text ?? '');
@@ -131,8 +134,8 @@ export function findFileNameViolations(text) {
   return false;
 }
 
-const WINDOWS_PATH_RE = /(?:\\\\\?\\|\\\\|file:\/\/\/?)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]}]*)+/g;
-const UNC_PATH_RE = /(?:\\\\|\/\/)[^\s"'`<>|]+(?:[\\/][^\s"'`<>|]+)*/g;
+const WINDOWS_PATH_RE = /(?:\\\\\?\\|\\\\|file:\/\/\/?)?(?<![A-Za-z0-9])[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]}]*)+/g;
+const UNC_PATH_RE = /(?:\\\\|(?<!:)\/\/)[^\s"'`<>|]+(?:[\\/][^\s"'`<>|]+)*/g;
 const FILE_URL_RE = /\bfile:\/\/[^\s"'`<>]+/gi;
 const UNIX_PATH_RE = /(?:^|[\s(（:：=\[【"'`「『《“])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'`<>|，。；：）)\]}]*/g;
 
@@ -154,7 +157,7 @@ export function findPrivacyViolations(text, options = {}) {
     }
   }
   // Any remaining raw path-like prefix should be folded before packaging.
-  if (/(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+\\|\/Users\/|\/home\/|\/tmp\/)/.test(source)) {
+  if (/(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+\\|\/Users\/|\/home\/|\/tmp\/)/.test(source)) {
     if (!violations.some((item) => item.rule === 'path')) violations.push({ rule: 'path' });
   }
   if (!(domain === 'sessions' && keepFileNames) && findFileNameViolations(source)) {
