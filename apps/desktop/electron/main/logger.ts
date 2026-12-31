@@ -8,7 +8,7 @@ import { open, readFile as readFileAsync, rm as rmAsync, type FileHandle } from 
 import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { PrivacyRedactions, type PrivacyRefreshResult } from './privacy-redactions.js';
-import { scrubCredentialShapes } from '../../shared/diagnostics/privacy-rules.mjs';
+import { findPrivacyViolations, scrubCredentialShapes } from '../../shared/diagnostics/privacy-rules.mjs';
 import { foldSensitiveText } from '../../shared/diagnostics/path-fold.mjs';
 import {
   EVENT_ATTRS, EVENT_NAME_RE, EVENT_OUTCOMES, ERROR_CODE_RE, ID_RE, PROBLEM_CODE_RE, FINGERPRINT_RE,

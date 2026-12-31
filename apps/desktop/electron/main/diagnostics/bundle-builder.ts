@@ -311,9 +311,8 @@ const STRUCTURAL_MASK_NAMES = [
   'README.txt', 'README', 'sessions/',
 ];
 function maskStructuralForPrivacy(text: string): string {
-  let out = text;
+  let out = text.replace(/sessions\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.jsonl/g, '<STRUCTURAL>');
   for (const name of STRUCTURAL_MASK_NAMES) out = out.split(name).join('<STRUCTURAL>');
-  out = out.replace(/sessions\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.jsonl/g, '<STRUCTURAL>');
   return out;
 }
 function assertPrivacyClean(text: string, domain: 'data' | 'sessions', keepFileNames: boolean, snapshot: RedactionSnapshot): void {

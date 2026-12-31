@@ -34,9 +34,8 @@ function checkTokens(text, label) {
 }
 
 function maskStructuralNames(text) {
-  let out = String(text);
+  let out = String(text).replace(/sessions\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.jsonl/g, '<STRUCTURAL>');
   for (const name of FIXED_STRUCTURAL_FILES) out = out.split(name).join('<STRUCTURAL>');
-  out = out.replace(/sessions\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.jsonl/g, '<STRUCTURAL>');
   out = out.replace(/`[^`]*verify-bundle\.mjs[^`]*`/g, '<STRUCTURAL>');
   return out;
 }

@@ -1,8 +1,6 @@
 // Shared path / filename folding for diagnostics projections (main/worker/verify).
 // Dependency-free (no node imports) so renderer/main/scripts share one rule set.
-
-const EXTENSIONS = 'docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak';
-const FILENAME_RE = new RegExp(`(^|[\\s(（:：=\\[【"'\\\`「『])((?:[^\\s"'\\\`<>|，。；：（）()\\[\\]【】/\\\\]+\\.(?:${EXTENSIONS})))(?=$|[\\s,.;:!?，。；：！？）)\\]】」』])`, 'gi');
+import { FILENAME_EXT_RE, replaceQuotedFileNames } from './privacy-rules.mjs';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -39,6 +37,9 @@ function knownPathEntries(options) {
   return entries;
 }
 
+const PREFIX_BOUNDARY = '(^|[\\s(（:：=\\[【"\'`「『《“])';
+const UNIX_SUFFIX = '[^\\s"\'`<>|，。；：）)\\]}]*';
+
 export function foldSensitiveText(input, options = {}) {
   let text = String(input ?? '');
   if (!text) return text;
@@ -57,14 +58,15 @@ export function foldSensitiveText(input, options = {}) {
   text = text.replace(/\bfile:\/\/\/?[^\s"'\`<>，。；：）)\]}]*/gi, '<PATH>');
   text = text.replace(/(?:\\\\\?\\|\\\\)?[A-Za-z]:(?:[\\/][^\s"'\`<>|，。；：）)\]}]*)+/g, '<PATH>');
   text = text.replace(/(?:\\\\|\/\/)[^\s"'\`<>|，。；：）)\]}]+(?:[\\/][^\s"'\`<>|，。；：）)\]}]*)*/g, '<PATH>');
-  text = text.replace(/(^|[\s(（:：=\[])(\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'\`<>|，。；：）)\]}]*)/g, '$1<PATH>');
-  text = text.replace(/(^|[\s(（:：=\[])(\/(?:[A-Za-z0-9_.-]+\/)+[^\s"'\`<>，。；：）)\]}]*)/g, '$1<PATH>');
+  text = text.replace(new RegExp(`${PREFIX_BOUNDARY}(\\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\\/${UNIX_SUFFIX})`, 'g'), '$1<PATH>');
+  text = text.replace(new RegExp(`${PREFIX_BOUNDARY}(\\/(?:[A-Za-z0-9_.-]+\\/)+${UNIX_SUFFIX})`, 'g'), '$1<PATH>');
 
   if (!keepFileNames) {
     for (const name of [...(options.knownFileNames ?? [])].filter((value) => typeof value === 'string' && value.trim()).sort((a, b) => b.length - a.length)) {
       text = text.replace(new RegExp(escapeRegex(name), 'g'), '<FILE>');
     }
-    text = text.replace(FILENAME_RE, (_match, prefix) => `${prefix}<FILE>`);
+    text = replaceQuotedFileNames(text, '<FILE>');
+    text = text.replace(new RegExp(FILENAME_EXT_RE.source, FILENAME_EXT_RE.flags), (_match, prefix) => `${prefix}<FILE>`);
   }
   return text;
 }
@@ -83,5 +85,5 @@ export function hasRawPathShape(text) {
   return /\b[A-Za-z]:[\\/]/.test(value)
     || /\\\\[A-Za-z0-9_.-]+\\/.test(value)
     || /\bfile:\/\/\//i.test(value)
-    || /(?:^|[\s(（:：=\[])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\//.test(value);
+    || /(?:^|[\s(（:：=\[【"'`「『《“])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\//.test(value);
 }

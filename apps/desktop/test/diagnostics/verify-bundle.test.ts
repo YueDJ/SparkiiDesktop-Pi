@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readBundleZip, crc32 } from '../../../../scripts/diagnostics/bundle-reader.mjs';
+import { buildBundle } from '../../electron/main/diagnostics/bundle-builder.js';
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -54,11 +55,37 @@ describe('W5 bundle-reader + verify CLI', () => {
     await expect(readBundleZip(bomb)).rejects.toThrow(/compression ratio/);
   });
 
-  it('verify CLI returns VERIFY_OK for good zip and VERIFY_FAILED with exit 1 for bad zip', async () => {
-    const good = await writeZip({ 'README.txt': 'hi' });
+  it('verify CLI returns VERIFY_OK (exit 0) for a complete valid bundle and VERIFY_FAILED (exit 1) for bad zip', async () => {
+    const now = 10_000_000_000;
+    const built = await buildBundle({
+      bundleId: 'cli-good-1',
+      generatedAt: now,
+      request: { range: '24h', includeSessions: false, keepFileNames: false },
+      window: { from: now - 86_400_000, to: now, range: '24h', clamped: false },
+      snapshot: {
+        app: { version: '0.2.6', electron: '44', chrome: '140', node: '26', platform: 'win32', arch: 'x64' },
+        runtime: { ready: true, bashVersion: '5', gitVersion: '2', fdVersion: '1', rgVersion: '1', fdReady: true, rgReady: true, error: null },
+        platform: { state: 'live', managed: true, lastRequestId: null, managedSince: null, managedSaveFailed: false, legacyCleanupFailed: false, legacyCleanupErrorCode: null },
+        knowledgeScrub: { at: null, scanned: null, scrubbed: null, failed: 0 },
+        update: { phase: 'idle', currentVersion: '0.2.6', availableVersion: null, lastReason: 'none' },
+        settingsSafe: { logLevel: 'info', maxAgents: 4, queueEnabled: true, chatDetailLevel: 'standard' },
+        health: { logger: { ok: true, segments: 1 }, errorsDb: { ok: true, count: 0 }, auditDb: { ok: true, count: 0 }, privacyRecoveryFailed: false, privacyRecoveryCodes: [] },
+        environment: { os: 'win32-x64', locale: 'zh-CN', timezone: 'UTC', displayScale: 1, runtimeProvisioned: true },
+      },
+      logSegments: [],
+      auditRows: [],
+      problems: { rows: [], totalGroups: 0, totalOccurrences: 0 },
+    });
+    const good = join(tempDir(), 'good.zip');
+    writeFileSync(good, built.zip);
     const result = spawnSync(process.execPath, [resolve('scripts/diagnostics/verify-bundle.mjs'), good], { encoding: 'utf8' });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('VERIFY_FAILED');
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('VERIFY_OK');
+    expect(result.stderr).not.toContain('VERIFY_FAILED');
+    const bad = await writeZip({ 'README.txt': 'hi' });
+    const failed = spawnSync(process.execPath, [resolve('scripts/diagnostics/verify-bundle.mjs'), bad], { encoding: 'utf8' });
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('VERIFY_FAILED');
     const missing = join(tempDir(), 'missing.zip');
     const res2 = spawnSync(process.execPath, [resolve('scripts/diagnostics/verify-bundle.mjs'), missing], { encoding: 'utf8' });
     expect(res2.status).toBe(1);

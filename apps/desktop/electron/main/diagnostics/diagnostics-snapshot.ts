@@ -117,7 +117,6 @@ export async function collectDiagnosticsSnapshot(ctx: DiagnosticsSnapshotContext
   const auditDbPath = ctx.auditDbPath ?? join(dataDir, 'audit.db');
   const logsDir = join(dataDir, 'logs');
   const memoryDir = join(dataDir, 'memory');
-  const sessionsDbPath = join(dataDir, 'sessions.db');
 
   const appVersion = safeVersion(ctx.appVersion);
   const versions = process.versions as Record<string, string | undefined>;
@@ -213,7 +212,7 @@ export async function collectDiagnosticsSnapshot(ctx: DiagnosticsSnapshotContext
   const loggerHealthRaw = safeCall(() => ctx.logger?.privacyHealth?.(), null);
   const loggerPending = Boolean(loggerHealthRaw?.pending) || safeCall(() => ctx.logger?.hasPendingScrub?.(), false);
   const loggerBlocking = Boolean(loggerHealthRaw?.blocking) || safeCall(() => ctx.logger?.hasBlockingPrivacyCorruption?.(), false);
-  const loggerFilesPending = pendingScrubFiles(join(logsDir, '.scrub')) || existsSync(join(logsDir, '.rewrite-journal.json'));
+  const loggerFilesPending = pendingScrubFiles(join(logsDir, '.scrub'));
   const loggerHealth: DiagnosticsSnapshot['health']['logger'] = {
     ok: loggerHealthRaw ? Boolean(loggerHealthRaw.ok) && !loggerPending && !loggerBlocking && !loggerFilesPending : !loggerPending && !loggerBlocking && !loggerFilesPending,
     segments: asNonNegativeInt(loggerHealthRaw?.segments) ?? 0,
@@ -226,15 +225,14 @@ export async function collectDiagnosticsSnapshot(ctx: DiagnosticsSnapshotContext
   const auditRead = readAuditHealth(auditDbPath);
   const errorsPending = safeCall(() => ctx.errors?.hasPendingScrub?.(), false)
     || safeCall(() => ctx.errors?.hasBlockingPrivacyCorruption?.(), false)
-    || pendingScrubFiles(`${errorsDbPath}.scrub`) || existsSync(`${errorsDbPath}.redaction-pending.json`);
+    || pendingScrubFiles(`${errorsDbPath}.scrub`);
   const auditPending = safeCall(() => ctx.audit?.hasPendingBackfill?.(), false)
     || safeCall(() => ctx.audit?.hasBlockingPrivacyCorruption?.(), false)
-    || pendingScrubFiles(`${auditDbPath}.scrub`) || existsSync(`${auditDbPath}.redaction-pending.json`);
-  const sessionsPending = existsSync(`${sessionsDbPath}.redaction-pending.json`);
+    || pendingScrubFiles(`${auditDbPath}.scrub`);
+  const sessionsPending = false;
 
   let memoryPending = existsSync(join(memoryDir, '.privacy-write-block.json'))
-    || existsSync(join(memoryDir, '.truth-write-block.json'))
-    || existsSync(join(memoryDir, '.redaction-pending.json'));
+    || existsSync(join(memoryDir, '.truth-write-block.json'));
   try {
     const journalDir = join(memoryDir, 'privacy-pending');
     if (existsSync(journalDir) && readdirSync(journalDir).length > 0) memoryPending = true;

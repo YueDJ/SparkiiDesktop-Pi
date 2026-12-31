@@ -15,3 +15,8 @@ export function containsSensitiveData(
   text: string,
   options?: { domain?: 'data' | 'sessions' | 'structural'; keepFileNames?: boolean },
 ): boolean;
+export const FILENAME_EXTENSIONS: string;
+export const FILENAME_EXT_RE: RegExp;
+export const QUOTED_FILENAME_RES: readonly RegExp[];
+export function replaceQuotedFileNames(text: string, marker?: string): string;
+export function findFileNameViolations(text: string): boolean;

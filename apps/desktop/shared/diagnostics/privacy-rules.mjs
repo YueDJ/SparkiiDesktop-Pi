@@ -54,11 +54,82 @@ export function findCredentialMatches(text) {
   return hits;
 }
 
+export const FILENAME_EXTENSIONS = 'docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak';
+
+// Prefix/suffix include quotes, escaped JSON quotes, CJK book-title/bracket quotes and
+// normal punctuation so both raw text and JSON.stringify'd strings are tokenized.
+const FILENAME_PREFIX_CLASS = '[\\s(（:：=\\[【"\'`「『《“]';
+const FILENAME_SUFFIX_CLASS = '[\\s,.;:!?，。；：！？）)\\]】」』》”]|\\\\?["\']';
+export const FILENAME_EXT_RE = new RegExp(
+  `(^|${FILENAME_PREFIX_CLASS})((?:[^\\s"\'\\\`<>|，。；：（）()\\[\\]【】《》「」『』“”/\\\\]+\\.(?:${FILENAME_EXTENSIONS})))(?=$|${FILENAME_SUFFIX_CLASS})`,
+  'gi',
+);
+
+// Quoted/bracketed names may contain spaces (e.g. "my report.docx", 《secret.docx》).
+// Each rule keeps the opening delimiter in group 1 and the filename in group 2 (quotes also
+// expose an optional escaped-backslash prefix as group 1 and quote char as group 2/3).
+const QUOTE_RULES = [
+  {
+    source: String.raw`(\\?)(["'\x60])([^"'\x60\r\n]{1,240}?\.(?:${FILENAME_EXTENSIONS}))(?=\\?\2)`,
+    flags: 'gi',
+    prefixGroups: 2,
+  },
+  {
+    source: `(《)([^》\\r\\n]{1,240}?\\.(?:${FILENAME_EXTENSIONS}))(?=》)`,
+    flags: 'g',
+    prefixGroups: 1,
+  },
+  {
+    source: `(「)([^」\\r\\n]{1,240}?\\.(?:${FILENAME_EXTENSIONS}))(?=」)`,
+    flags: 'g',
+    prefixGroups: 1,
+  },
+  {
+    source: `(『)([^』\\r\\n]{1,240}?\\.(?:${FILENAME_EXTENSIONS}))(?=』)`,
+    flags: 'g',
+    prefixGroups: 1,
+  },
+  {
+    source: `(“)([^”\\r\\n]{1,240}?\\.(?:${FILENAME_EXTENSIONS}))(?=”)`,
+    flags: 'g',
+    prefixGroups: 1,
+  },
+  {
+    source: `(【)([^】\\r\\n]{1,240}?\\.(?:${FILENAME_EXTENSIONS}))(?=】)`,
+    flags: 'g',
+    prefixGroups: 1,
+  },
+];
+
+export const QUOTED_FILENAME_RES = QUOTE_RULES.map((rule) => new RegExp(rule.source, rule.flags));
+
+export function replaceQuotedFileNames(text, marker = '<FILE>') {
+  let out = String(text ?? '');
+  for (const rule of QUOTE_RULES) {
+    const re = new RegExp(rule.source, rule.flags);
+    out = out.replace(re, (...args) => {
+      const prefix = args.slice(1, 1 + rule.prefixGroups).join('');
+      return `${prefix}${marker}`;
+    });
+  }
+  return out;
+}
+
+export function findFileNameViolations(text) {
+  const source = String(text ?? '');
+  const plain = new RegExp(FILENAME_EXT_RE.source, FILENAME_EXT_RE.flags);
+  if (plain.test(source)) return true;
+  for (const pattern of QUOTED_FILENAME_RES) {
+    const re = new RegExp(pattern.source, pattern.flags);
+    if (re.test(source)) return true;
+  }
+  return false;
+}
+
 const WINDOWS_PATH_RE = /(?:\\\\\?\\|\\\\|file:\/\/\/?)?[A-Za-z]:(?:[\\/][^\s"'`<>|，。；：）)\]}]*)+/g;
 const UNC_PATH_RE = /(?:\\\\|\/\/)[^\s"'`<>|]+(?:[\\/][^\s"'`<>|]+)*/g;
 const FILE_URL_RE = /\bfile:\/\/[^\s"'`<>]+/gi;
-const UNIX_PATH_RE = /(?:^|[\s(（:：=\[])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'`<>|，。；：）)\]}]*/g;
-const FILENAME_EXT_RE = /(?:^|[\s(（:：=\[【"'`「『])((?:[^\s"'`<>|，。；：（）()\[\]【】/\\]+\.(?:docx?|xlsx?|pptx?|pdf|txt|md|markdown|jsonl?|ya?ml|csv|zip|rar|7z|png|jpe?g|gif|webp|bmp|svg|exe|msi|dll|log|xml|html?|tsx?|jsx?|mjs|cjs|py|java|go|rs|sql|db|sqlite|tmp|bak)))(?=$|[\s,.;:!?，。；：！？）)\]】」』])/gi;
+const UNIX_PATH_RE = /(?:^|[\s(（:：=\[【"'`「『《“])\/(?:Users|home|root|tmp|var|opt|etc|mnt|Volumes|private|data)\/[^\s"'`<>|，。；：）)\]}]*/g;
 
 export function findPrivacyViolations(text, options = {}) {
   const source = String(text ?? '');
@@ -78,12 +149,11 @@ export function findPrivacyViolations(text, options = {}) {
     }
   }
   // Any remaining raw path-like prefix should be folded before packaging.
-  if (/(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+\\|\/Users\/|\/home\/)/.test(source)) {
+  if (/(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+\\|\/Users\/|\/home\/|\/tmp\/)/.test(source)) {
     if (!violations.some((item) => item.rule === 'path')) violations.push({ rule: 'path' });
   }
-  if (!(domain === 'sessions' && keepFileNames)) {
-    const re = new RegExp(FILENAME_EXT_RE.source, FILENAME_EXT_RE.flags);
-    if (re.test(source)) violations.push({ rule: 'filename' });
+  if (!(domain === 'sessions' && keepFileNames) && findFileNameViolations(source)) {
+    violations.push({ rule: 'filename' });
   }
   if (options.expectedTokens) {
     // Optional token domain validation is handled by callers; reserved for verify.

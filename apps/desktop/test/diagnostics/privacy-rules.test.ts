@@ -48,6 +48,36 @@ describe('shared diagnostics privacy rules / path fold (W1)', () => {
     expect(findPrivacyViolations('manifest.json', { domain: 'structural' })).toEqual([]);
   });
 
+  it('B1 quoted/book-title/JSON/escaped filename and quoted POSIX path tokenizer closes fail-open boundaries', () => {
+    const cases = [
+      '请发送 "secret.docx" 给我',
+      "请发送 'secret.docx' 给我",
+      '请发送 《秘密标书.docx》 给我',
+      '请发送 「秘密标书.docx」 给我',
+      '请发送 “my report.docx” 给我',
+      JSON.stringify({ x: 'secret.docx' }),
+      JSON.stringify({ event: 'secret.docx' }),
+      JSON.stringify({ x: '"secret.docx"' }),
+      JSON.stringify({ x: '"my report.docx"' }),
+      '请发送 "C:\\Users\\alice\\秘密标书.docx"',
+      '请发送 "/tmp/secret/report.pdf"',
+      JSON.stringify({ p: '/Users/alice/secret.docx' }),
+    ];
+    for (const input of cases) {
+      expect(findPrivacyViolations(input, { domain: 'sessions', keepFileNames: false }).length, input).toBeGreaterThan(0);
+      const folded = foldSensitiveText(input, { domain: 'sessions', keepFileNames: false });
+      expect(folded, input).not.toMatch(/secret\.docx|秘密标书\.docx|my report\.docx|report\.pdf/);
+      expect(findPrivacyViolations(folded, { domain: 'sessions', keepFileNames: false }), folded).toEqual([]);
+    }
+    // keepFileNames=true only preserves basename in sessions text; quoted paths are still folded.
+    const kept = foldSensitiveText('请发送 "秘密标书.docx" 给我', { domain: 'sessions', keepFileNames: true });
+    expect(kept).toContain('秘密标书.docx');
+    expect(findPrivacyViolations('请发送 "秘密标书.docx" 给我', { domain: 'sessions', keepFileNames: true })).toEqual([]);
+    const keptPath = foldSensitiveText('请发送 "/tmp/secret/秘密标书.docx"', { domain: 'sessions', keepFileNames: true });
+    expect(keptPath).not.toContain('/tmp/secret');
+    expect(findPrivacyViolations(keptPath, { domain: 'sessions', keepFileNames: true })).toEqual([]);
+  });
+
   it('folds known roots, generic paths, and filenames; keepFileNames only applies to sessions text', () => {
     const opts = {
       dataDir: 'C:\\Users\\alice\\AppData\\Local\\SparkiiDesktop\\data',

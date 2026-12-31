@@ -297,6 +297,42 @@ describe('W5 bundle-builder + verify-bundle', () => {
     await expect(verifyBundle(p4)).rejects.toThrow();
   });
 
+  it('B1: sessions keepFileNames=false folds quoted/book-title/JSON filenames; verify rejects leaked quoted filename bundle', async () => {
+    const sid = 'quoted-session';
+    const sessionId = sid;
+    const raw = [
+      JSON.stringify({ type: 'message', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: '请发送 "秘密标书.docx" 给我 《秘密标书.docx》 ' + JSON.stringify({ x: 'my report.docx' }) + ' "/tmp/secret/report.pdf"' } }),
+    ].join('\n') + '\n';
+    const built = await buildBundle(baseInput({
+      request: { range: '24h', includeSessions: true, sessionIds: [sessionId], keepFileNames: false },
+      sessions: [{ sessionId, content: raw }],
+      knownPaths: { dataDir: 'C:\\data', homeDir: 'C:\\Users\\alice', piAgentDir: 'C:\\data\\pi-agent' },
+      problems: { rows: [problemRow(1)], totalGroups: 1, totalOccurrences: 1 },
+    }));
+    const sessionText = built.sessionFiles[0]!.text;
+    for (const secret of ['秘密标书.docx', 'my report.docx', 'report.pdf', '/tmp/secret']) {
+      expect(sessionText, secret).not.toContain(secret);
+    }
+    expect(sessionText).toContain('<FILE>');
+    const zipPath = join(tempDir(), 'quoted-folded.zip');
+    writeFileSync(zipPath, built.zip);
+    expect((await verifyBundle(zipPath)).ok).toBe(true);
+    // Craft a bundle with a leaked quoted filename session row and verify must reject it.
+    const leakedZip = await JSZip.loadAsync(built.zip);
+    const leakedRow = JSON.stringify({ v: 1, ts: 1, role: 'user', sessionId, text: '请发送 "秘密标书.docx" 给我' }) + '\n';
+    const leakedBuf = Buffer.from(leakedRow, 'utf8');
+    leakedZip.file(`sessions/${sessionId}.jsonl`, leakedBuf);
+    const { createHash } = await import('node:crypto');
+    const manifest = JSON.parse(await leakedZip.file('manifest.json')!.async('string'));
+    const meta = manifest.files.find((f: any) => f.path === `sessions/${sessionId}.jsonl`);
+    meta.bytes = leakedBuf.length;
+    meta.sha256 = createHash('sha256').update(leakedBuf).digest('hex');
+    leakedZip.file('manifest.json', JSON.stringify(manifest));
+    const leakedPath = join(tempDir(), 'quoted-leak.zip');
+    writeFileSync(leakedPath, await leakedZip.generateAsync({ type: 'nodebuffer' }));
+    await expect(verifyBundle(leakedPath)).rejects.toThrow();
+  });
+
   it('fails closed with DIAG_PRIVACY_VERIFY_FAILED when manifest/snapshot text violates privacy rules', async () => {
     const bad = snapshot({ environment: { ...snapshot().environment, timezone: 'secret sk-spk-1234567890' } });
     await expect(buildBundle(baseInput({ snapshot: bad, problems: { rows: [problemRow(1)], totalGroups: 1, totalOccurrences: 1 } })))
