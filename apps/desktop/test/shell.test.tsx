@@ -176,21 +176,23 @@ describe('Shell', () => {
     const dialog = screen.getByRole('dialog', { name: '账号' });
     expect(dialog.className).toContain('ui-drawer--sm');
     expect(screen.getByText('admin')).toBeTruthy();
-    expect(screen.getByText(/审核员/)).toBeTruthy();
-    // 本机身份只保留姓名 + 角色 + 一行身份标注。
+    expect(screen.getByText('本机账号')).toBeTruthy();
+    // 本机身份只保留姓名 + 次行「本机账号」；旧分区标签与解释性说明全部移除。
     expect(screen.queryByText(/系统 Keyring/)).toBeNull();
     expect(screen.queryByText(/会话库/)).toBeNull();
-    // 平台连接：未托管就是「未登录」，不再显示旧 RAG 地址 / API Key 状态。
-    expect(screen.getByText('本机身份')).toBeTruthy();
-    expect(screen.getByText('平台连接')).toBeTruthy();
-    expect(screen.getByText(/Desktop 本机账号 · 未登录/)).toBeTruthy();
+    expect(screen.queryByText('本机身份')).toBeNull();
+    expect(screen.queryByText('平台连接')).toBeNull();
+    expect(screen.getByText('未登录')).toBeTruthy();
+    expect(screen.getByText('未登录到平台')).toBeTruthy();
+    expect(screen.queryByText(/Desktop 本机账号 · 未登录/)).toBeNull();
     expect(screen.queryByText('API Key 未配置')).toBeNull();
     expect(screen.queryByRole('button', { name: '去配置' })).toBeNull();
     expect(screen.queryByText(/登录 SparkiiRAG/)).toBeNull();
     expect(screen.queryByText('本机 · 已加密')).toBeNull();
     expect(screen.queryByRole('button', { name: '修改密码' })).toBeNull();
-    // 抽屉只剩一行「设置」门；外观是控件，不是导航行。
-    expect(screen.getByRole('button', { name: /^设置/ })).toBeTruthy();
+    // 抽屉保留设置门 + 反馈问题行；外观是控件，不是导航行。
+    expect(screen.getByTestId('account-settings-row')).toBeTruthy();
+    expect(screen.getByTestId('account-feedback-open')).toBeTruthy();
     expect(screen.getByRole('radiogroup', { name: '外观' })).toBeTruthy();
     expect(screen.queryByText('外观与显示')).toBeNull();
     expect(screen.queryByText('系统设置')).toBeNull();

@@ -41,17 +41,22 @@ describe('W6 feedback entry points', () => {
     };
     render(<Shell {...base} platform={{ state: 'live', managed: true, displayName: '平台用户', baseUrl: 'https://platform.example' }} />);
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    expect(screen.getByTestId('account-feedback-section').textContent).toContain('遇到问题？');
-    expect(screen.getByText(/默认不含对话内容和文件名/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '反馈问题' }));
+    const managedDialog = screen.getByRole('dialog', { name: '账号' });
+    expect(screen.queryByTestId('account-feedback-section')).toBeNull();
+    expect(within(managedDialog).queryByText(/默认不含对话内容和文件名/)).toBeNull();
+    const feedbackRow = screen.getByTestId('account-feedback-open');
+    const settingsRow = screen.getByTestId('account-settings-row');
+    expect(settingsRow.compareDocumentPosition(feedbackRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(feedbackRow);
     expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: '账号' })).toBeNull();
     cleanup();
 
     onOpen.mockClear();
     render(<Shell {...base} />);
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    expect(screen.getByTestId('account-feedback-section')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '反馈问题' }));
+    expect(screen.getByTestId('account-feedback-open')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('account-feedback-open'));
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 

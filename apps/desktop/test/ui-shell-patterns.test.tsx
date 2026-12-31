@@ -150,8 +150,9 @@ describe('ui shell patterns', () => {
     // 1024 宽度下抽屉靠这个壳层标记从顶栏下方展开，窗口控制区不被遮住。
     expect(document.querySelector('.ui-shell')!.className).toContain('ui-shell--account-open');
     expect(screen.getByText('陈晨')).toBeTruthy();
-    expect(screen.getByText('平台身份')).toBeTruthy();
-    expect(screen.getByText('应用设置')).toBeTruthy();
+    expect(screen.getByTestId('account-settings-row')).toBeTruthy();
+    expect(screen.queryByText('平台身份')).toBeNull();
+    expect(screen.queryByText('应用设置')).toBeNull();
     // 本机身份只有姓名 + 角色 + 一行身份标注；旧的「登录凭据 / 会话库未加密 / 审计归属」分项不再占位。
     expect(screen.queryByText(/系统 Keyring/)).toBeNull();
     expect(screen.queryByText('会话库')).toBeNull();
@@ -161,7 +162,10 @@ describe('ui shell patterns', () => {
 
     // 平台身份：显示名/掩码邮箱/状态/平台地址；完整邮箱只放在 title，不默认明文展示。
     expect(screen.getByText('已连接')).toBeTruthy();
-    expect(screen.getByText('服务地址')).toBeTruthy();
+    expect(screen.queryByText('服务地址')).toBeNull();
+    const addr = screen.getByTestId('platform-identity-address');
+    expect(addr.textContent).toBe('平台 · platform.company.example');
+    expect(addr.closest('.ui-account-addr')?.getAttribute('title')).toBe('https://platform.company.example');
     const maskedEmail = screen.getByTestId('platform-identity-email');
     expect(maskedEmail.textContent).toBe('ch***@company.example');
     expect(maskedEmail.getAttribute('title')).toBe('chen@company.example');
@@ -194,13 +198,14 @@ describe('ui shell patterns', () => {
     expect(onOpenSettings).toHaveBeenLastCalledWith();
     expect(screen.queryByRole('dialog', { name: '账号' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    // 托管态不提供「管理知识与数据」死入口，改为平台管理员说明。
+    // 托管态不提供「管理知识与数据」死入口，也不再有平台管理员说明。
     const managedDialog = screen.getByRole('dialog', { name: '账号' });
     expect(within(managedDialog).queryByRole('button', { name: /管理知识与数据/ })).toBeNull();
-    expect(within(managedDialog).getByTestId('platform-managed-note').textContent).toContain('平台管理员');
+    expect(within(managedDialog).queryByTestId('platform-managed-note')).toBeNull();
+    expect(within(managedDialog).queryByText(/平台管理员/)).toBeNull();
   });
 
-  it('account drawer keeps the knowledge shortcut clickable for non-managed installs', () => {
+  it('account drawer keeps the settings entry reachable for non-managed installs', () => {
     const onOpenSettings = vi.fn();
     render(
       <Shell
@@ -226,8 +231,9 @@ describe('ui shell patterns', () => {
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
     const dialog = screen.getByRole('dialog', { name: '账号' });
     expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: /管理知识与数据/ }));
-    expect(onOpenSettings).toHaveBeenCalledWith('knowledge');
+    expect(within(dialog).queryByRole('button', { name: /管理知识与数据/ })).toBeNull();
+    fireEvent.click(within(dialog).getByTestId('account-settings-row'));
+    expect(onOpenSettings).toHaveBeenCalledWith();
   });
 
   it('drawer appearance keeps light as the default checked choice when no theme is wired', () => {
@@ -267,8 +273,9 @@ describe('ui shell patterns', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '账号' }));
-    expect(screen.getByText('本机身份')).toBeTruthy();
-    expect(screen.getByText(/Desktop 本机账号 · 未登录/)).toBeTruthy();
+    expect(screen.getByText('本机账号')).toBeTruthy();
+    expect(screen.getByText('未登录到平台')).toBeTruthy();
+    expect(screen.getByText('未登录')).toBeTruthy();
     expect(screen.queryByText('API Key 未配置')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
     expect(onPlatformLogin).toHaveBeenCalledTimes(1);
