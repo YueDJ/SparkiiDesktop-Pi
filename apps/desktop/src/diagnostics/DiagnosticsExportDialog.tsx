@@ -240,12 +240,16 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
     <Modal open={open} title="导出诊断包" onClose={close} className="ui-modal--diagnostics">
       <div className="diagnostics-dialog" data-testid="diagnostics-export-dialog">
         {phase === 'result' && result ? (
-          <div className="diagnostics-dialog-result" data-testid="diagnostics-export-result">
-            <div className="diagnostics-dialog-title" role="status">导出成功</div>
-            <div className="diagnostics-dialog-meta">编号：<code data-testid="diagnostics-result-bundle-id">{result.bundleId ?? '—'}</code></div>
-            <div className="diagnostics-dialog-meta">大小：{formatBytes(result.bytes)}</div>
-            <div className="diagnostics-dialog-meta">保存位置：{result.filePath ?? '—'}</div>
-            <div className="settings-actions">
+          <>
+            <div className="diagnostics-dialog-scroll" data-testid="diagnostics-dialog-scroll">
+              <div className="diagnostics-dialog-result" data-testid="diagnostics-export-result">
+                <div className="diagnostics-dialog-title" role="status">导出成功</div>
+                <div className="diagnostics-dialog-meta">编号：<code data-testid="diagnostics-result-bundle-id">{result.bundleId ?? '—'}</code></div>
+                <div className="diagnostics-dialog-meta">大小：{formatBytes(result.bytes)}</div>
+                <div className="diagnostics-dialog-meta">保存位置：{result.filePath ?? '—'}</div>
+              </div>
+            </div>
+            <div className="settings-actions diagnostics-dialog-actions" data-testid="diagnostics-dialog-actions">
               <Button
                 size="sm"
                 data-testid="diagnostics-show-in-folder"
@@ -254,9 +258,10 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
               <Button size="sm" data-testid="diagnostics-export-again" onClick={reset}>再导一份</Button>
               <Button size="sm" variant="ghost" onClick={close}>关闭</Button>
             </div>
-          </div>
+          </>
         ) : (
           <>
+            <div className="diagnostics-dialog-scroll" data-testid="diagnostics-dialog-scroll">
             <div className="diagnostics-dialog-section" aria-label="范围">
               <div className="diagnostics-dialog-label">范围</div>
               <div className="diagnostics-dialog-ranges" role="radiogroup" aria-label="诊断范围">
@@ -391,8 +396,9 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
                 {preview.containsSensitive && <div className="ui-muted">本次包含会话内容（将标记为含敏感内容）</div>}
               </div>
             )}
+            </div>
 
-            <div className="settings-actions diagnostics-dialog-actions">
+            <div className="settings-actions diagnostics-dialog-actions" data-testid="diagnostics-dialog-actions">
               <Button size="sm" disabled={!canInteract} onClick={() => void runPreview()}>预览</Button>
               <Button size="sm" variant="primary" loading={phase === 'exporting'} disabled={!canInteract || configBlocked} onClick={() => void runExport(true)}>
                 {phase === 'exporting' ? '正在导出…' : '导出诊断包'}
