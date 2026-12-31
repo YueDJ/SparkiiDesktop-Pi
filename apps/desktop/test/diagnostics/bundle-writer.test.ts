@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanupStagingDir, createDiagnosticsStaging, recoverPendingReplace, sweepStaleStaging, writeBundleZip,
-  type StagingMarker,
 } from '../../electron/main/diagnostics/bundle-writer.js';
 import { DiagnosticsSourceError } from '../../electron/main/diagnostics/source-errors.js';
 

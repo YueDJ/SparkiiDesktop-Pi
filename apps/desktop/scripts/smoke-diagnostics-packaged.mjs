@@ -15,11 +15,10 @@
  */
 import { _electron as electron } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { desktopRoot, resolveAppOutDir, resolveCliPath } from './smoke-cli-paths.mjs';
 
 function parseArgs(argv) {

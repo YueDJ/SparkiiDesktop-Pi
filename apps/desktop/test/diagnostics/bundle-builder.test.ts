@@ -71,7 +71,6 @@ function auditRow(over: Partial<AuditReadRow> = {}): AuditReadRow {
 
 describe('W5 bundle-builder + verify-bundle', () => {
   it('builds schema v1 zip with safe event/audit/error projection, traceIds map, and verify passes', async () => {
-    const now = 3000;
     const rows = [
       problemRow(1, {
         messageTemplate: '接口失败 api_key=supersecret sk-12345678 sk-learn C:/Users/alice/secret.docx',

@@ -2,12 +2,12 @@
 import JSZip from 'jszip';
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { containsWithSnapshot, redactWithSnapshot, snapshotFromParts, type RedactionSnapshot } from '@sparkii/approval';
 import {
   BUNDLE_EXCLUDED, DIAGNOSTICS_SCHEMA_VERSION, ERRORS_MAX_BYTES, ERRORS_MAX_ROWS, EVENT_LINE_MAX_BYTES,
   EVENTS_MAX_BYTES, EVENTS_MAX_ROWS, MANIFEST_MAX_BYTES, MANIFEST_PROBLEMS_MAX, MANIFEST_REDACTION_TOKENS,
-  SESSION_ID_RE, SESSION_MAX_LINES, SESSION_READ_MAX_BYTES, SESSION_TEXT_MAX_BYTES, SHA256_RE,
+  SESSION_MAX_LINES, SESSION_READ_MAX_BYTES, SESSION_TEXT_MAX_BYTES, SHA256_RE,
   SUMMARY_MAX_BYTES, SUMMARY_MAX_PROBLEMS, isErrorCode, isProblemCode, isValidSessionId,
 } from '../../../shared/diagnostics/schema.mjs';
 import { findPrivacyViolations, scrubCredentialShapes } from '../../../shared/diagnostics/privacy-rules.mjs';

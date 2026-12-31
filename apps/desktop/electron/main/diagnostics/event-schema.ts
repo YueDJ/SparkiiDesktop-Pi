@@ -1,6 +1,6 @@
 // Shared event projection/normalization for bundle-builder and verify parity.
 import {
-  AUDIT_ACTOR_ROLES, AUDIT_EVENT_DECISIONS, EVENT_ATTRS, EVENT_FIELDS, EVENT_KINDS, EVENT_LEVELS, EVENT_NAME_RE,
+  AUDIT_EVENT_DECISIONS, EVENT_ATTRS, EVENT_FIELDS, EVENT_KINDS, EVENT_LEVELS, EVENT_NAME_RE,
   ERROR_CODE_RE, FINGERPRINT_RE, ID_RE, PROBLEM_CODE_RE, RESOURCE_SCOPES, SECURITY_RISKS, COMPONENT_RE,
 } from '../../../shared/diagnostics/schema.mjs';
 import type { AuditReadRow } from './audit-readonly.js';

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
-import { ErrorCenterPanel, ErrorProvider, Shell, createMemoryErrorStore, useErrors, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
+import { ErrorCenterPanel, ErrorProvider, Shell, useErrors, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
 import { SettingsView } from '../src/shell/SettingsView.js';
 import { ErrorNotice } from '@sparkii/ui';
 import { SettingsUpdatePane } from '../src/shell/SettingsUpdatePane.js';

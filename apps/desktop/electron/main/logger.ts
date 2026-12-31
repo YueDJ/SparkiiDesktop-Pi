@@ -1803,6 +1803,7 @@ export class Logger {
     if (output.length > MAX_RECENT_SUMMARY) output = `${output.slice(0, MAX_RECENT_SUMMARY - 1)}…`;
     const scrubbed = scrubCredentialShapes(output, '\u0000');
     if (scrubbed !== output || containsWithSnapshot(snapshot, output)) return fallback;
+    if (findPrivacyViolations(output, { domain: 'data' }).length > 0) return fallback;
     return output || fallback;
   }
 

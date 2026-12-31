@@ -25,7 +25,7 @@ export const CREDENTIAL_SHAPES = Object.freeze([
   {
     id: 'userinfo',
     // Bounded userinfo lengths avoid O(n^2) regex backtracking on long log lines while covering real URLs.
-    regex: /\b[A-Za-z0-9._%+-]{1,64}:[^@\s:]{1,64}@[A-Za-z0-9.-]{1,128}\b/g,
+    regex: /\b(?:[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/)?[A-Za-z0-9._%+-]{1,64}:[^@\s:]{1,64}@[A-Za-z0-9.-]{1,128}\b/g,
     replace: (match, _key, marker) => marker,
   },
 ]);

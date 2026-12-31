@@ -1,6 +1,5 @@
 // @vitest-environment node
 import Database from 'better-sqlite3';
-import { createHash } from 'node:crypto';
 import { linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
