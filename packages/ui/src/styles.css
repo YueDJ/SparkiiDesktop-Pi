@@ -118,7 +118,7 @@ button { font: inherit; color: inherit; }
   background: transparent; color: var(--color-textMuted); cursor: pointer;
 }
 .ui-dismiss:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 8%, transparent); }
-.ui-drawer-body, .ui-modal-body { padding: var(--spacing-sm) var(--spacing-md); overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; }
+.ui-drawer-body, .ui-modal-body { padding: var(--spacing-sm) var(--spacing-md); overflow: auto; flex: 1; min-height: 0; }
 /* 模态框（含高风险审批/更新弹窗）必须高于审批抽屉（z-modal+1），否则 960/1024 宽下抽屉会盖住允许按钮。 */
 /* 模态框内容再长也不能超出视口：遮罩留 16px 安全边距，模态框自身是 flex 列，
    头部固定、body 有界纵向滚动，窄窗口不横向溢出。 */

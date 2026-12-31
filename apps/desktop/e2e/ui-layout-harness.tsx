@@ -5,6 +5,7 @@ import '../src/styles.css';
 import { Drawer, ErrorCenterPanel, ErrorNotice, ErrorProvider, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
 import { DiagnosticsExportDialog, type DiagnosticsExportDialogApi } from '../src/diagnostics/DiagnosticsExportDialog.js';
 import { SettingsView } from '../src/shell/SettingsView.js';
+import { UpdateDialog } from '../src/shell/UpdateDialog.js';
 import { initTheme, setTheme } from '../src/shell/theme.js';
 
 initTheme();
@@ -162,6 +163,115 @@ function Harness() {
           <SettingsView api={settingsApiMock() as never} initialPane="runtime" />
         </div>
       </div>
+    );
+  }
+  if (scene === 'settings-update') {
+    const longUrl = `https://example.com/releases/${'verylongsegment'.repeat(60)}?sha512=${'f'.repeat(200)}`;
+    const base = settingsApiMock();
+    const api = {
+      ...base,
+      getUpdateState: async () => ({
+        phase: 'available',
+        currentVersion: '0.2.6',
+        baseUrl: `https://example.com/${'verylongsegment'.repeat(40)}`,
+        autoCheck: true,
+        lastCheckedAt: null,
+        lastSuccessAt: null,
+        remote: {
+          version: '0.2.7',
+          sequence: 7,
+          nonce: 'harness',
+          publishedAt: '2026-12-31T00:00:00.000Z',
+          expiresAt: '2027-12-31T00:00:00.000Z',
+          summary: `修复诊断包导出布局；发布说明地址 ${longUrl} ${'超长连续说明文本'.repeat(20)}`,
+          highlights: [
+            `下载地址 ${longUrl}`,
+            `SHA512 ${'f'.repeat(220)}`,
+            `本地路径 C:\\Users\\Alice\\${'very-long-folder-name\\'.repeat(20)}notes.txt`,
+          ],
+          bytes: 430_618_928,
+          minSupportedVersion: '0.1.0',
+          allowDowngrade: false,
+        },
+        local: null,
+        progress: null,
+        choiceRequired: false,
+        errorCode: null,
+        stateTampered: false,
+        httpWarning: false,
+        pendingApprovals: 0,
+        activeSessions: 0,
+      }),
+      getUpdateSettings: async () => ({
+        baseUrl: `https://example.com/${'verylongsegment'.repeat(40)}`,
+        autoCheck: true,
+        checkIntervalHours: 6,
+        checkOnStartup: true,
+        startupDelaySeconds: 10,
+        checkOnNetworkResume: true,
+        checkOnSystemResume: true,
+        remindIntervalHours: 24,
+        requestTimeoutMs: 15000,
+        autoDownload: false,
+        isHttp: false,
+        source: 'manual',
+      }),
+    };
+    return (
+      <div className="ui-surface" style={{ height: '100vh' }}>
+        <div className="ui-surface-body">
+          <SettingsView api={api as never} initialPane="update" />
+        </div>
+      </div>
+    );
+  }
+  if (scene === 'update-notes') {
+    const longUrl = `https://example.com/releases/${'verylongsegment'.repeat(60)}?sha512=${'f'.repeat(200)}`;
+    const state = {
+      phase: 'available',
+      currentVersion: '0.2.6',
+      baseUrl: 'https://example.com/sparkii-updates/',
+      autoCheck: true,
+      lastCheckedAt: null,
+      lastSuccessAt: null,
+      remote: {
+        version: '0.2.7',
+        sequence: 7,
+        nonce: 'harness',
+        publishedAt: '2026-12-31T00:00:00.000Z',
+        expiresAt: '2027-12-31T00:00:00.000Z',
+        summary: `修复诊断包导出布局；发布说明地址 ${longUrl} ${'超长连续说明文本'.repeat(20)}`,
+        highlights: [
+          `下载地址 ${longUrl}`,
+          `SHA512 ${'f'.repeat(220)}`,
+          `本地路径 C:\\Users\\Alice\\${'very-long-folder-name\\'.repeat(20)}notes.txt`,
+          '修复诊断包导出对话框横向溢出与会话列表撑满屏幕',
+        ],
+        bytes: 430_618_928,
+        minSupportedVersion: '0.1.0',
+        allowDowngrade: false,
+      },
+      local: null,
+      progress: null,
+      choiceRequired: false,
+      errorCode: null,
+      stateTampered: false,
+      httpWarning: false,
+      pendingApprovals: 0,
+      activeSessions: 0,
+    };
+    return (
+      <UpdateDialog
+        open
+        state={state as never}
+        onClose={() => bump('update-close')}
+        api={{
+          checkForUpdate: async () => { bump('update-check'); return { ok: true }; },
+          downloadUpdate: async () => { bump('update-download'); return { ok: true }; },
+          deferUpdate: async () => { bump('update-defer'); return { ok: true }; },
+          skipUpdate: async () => { bump('update-skip'); return { ok: true }; },
+        }}
+      />
     );
   }
   return <DialogHarness scene={scene} />;

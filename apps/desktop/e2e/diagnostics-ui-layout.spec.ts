@@ -350,6 +350,148 @@ test('ErrorCenter drawer in 通知 contains long errors without horizontal overf
   }
 });
 
+test('UpdateDialog long release notes/URL wraps without clipping, body is not overflow-x hidden, actions stay visible and clickable', async () => {
+  test.setTimeout(120_000);
+  const page = await browser.newPage();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      await openScene(page, 'update-notes', 1024, 700, theme);
+      const dialog = page.getByTestId('update-dialog');
+      await expect(dialog).toBeVisible();
+      const m = await page.evaluate(() => {
+        const q = (sel: string) => document.querySelector(sel) as HTMLElement;
+        const metric = (el: HTMLElement) => {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          return {
+            rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
+            clientWidth: el.clientWidth,
+            scrollWidth: el.scrollWidth,
+            clientHeight: el.clientHeight,
+            scrollHeight: el.scrollHeight,
+            overflowX: cs.overflowX,
+            overflowY: cs.overflowY,
+            overflowWrap: cs.overflowWrap,
+            wordBreak: cs.wordBreak,
+            minWidth: cs.minWidth,
+          };
+        };
+        const body = q('.ui-modal-body');
+        const notes = q('.update-dialog-notes');
+        const summary = q('.update-dialog-summary');
+        const highlights = q('.update-dialog-highlights');
+        const actions = q('.update-dialog-actions');
+        const buttons = Array.from(actions.querySelectorAll('button')).map((b) => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent ?? '', top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+        });
+        return {
+          modal: metric(q('.ui-modal')),
+          body: metric(body),
+          notes: metric(notes),
+          summary: metric(summary),
+          highlights: metric(highlights),
+          actions: metric(actions),
+          buttons,
+          notesText: notes.textContent ?? '',
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          docClientWidth: document.documentElement.clientWidth,
+          docScrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      expect(m.notesText).toContain('verylongsegment'.repeat(60));
+      expect(m.notesText).toContain('f'.repeat(220));
+      expect(m.notesText).toContain('very-long-folder-name');
+      expect(m.docScrollWidth, 'documentElement no horizontal scroll').toBeLessThanOrEqual(m.docClientWidth);
+      expect(m.body.overflowX, 'ui-modal-body must not clip horizontally').not.toBe('hidden');
+      expect(m.body.overflowX).toMatch(/auto|scroll/);
+      expect(m.body.scrollWidth, 'modal body no horizontal overflow').toBeLessThanOrEqual(m.body.clientWidth);
+      expect(m.body.scrollHeight, 'long update notes scroll vertically inside modal body').toBeGreaterThan(m.body.clientHeight);
+      for (const [name, el] of [
+        ['notes', m.notes], ['summary', m.summary], ['highlights', m.highlights], ['actions', m.actions],
+      ] as const) {
+        expect(el.scrollWidth, `${name} no horizontal overflow`).toBeLessThanOrEqual(el.clientWidth);
+      }
+      expect(m.summary.rect.left).toBeGreaterThanOrEqual(0);
+      expect(m.summary.rect.right).toBeLessThanOrEqual(m.vw);
+      expect(m.actions.rect.top, 'sticky actions top').toBeGreaterThanOrEqual(0);
+      expect(m.actions.rect.bottom, 'sticky actions bottom').toBeLessThanOrEqual(m.vh);
+      for (const button of m.buttons) {
+        expect(button.top, `${button.text} top`).toBeGreaterThanOrEqual(0);
+        expect(button.bottom, `${button.text} bottom`).toBeLessThanOrEqual(m.vh);
+        expect(button.left).toBeGreaterThanOrEqual(0);
+        expect(button.right).toBeLessThanOrEqual(m.vw);
+      }
+      await page.screenshot({ path: join(evidenceDir, `update-dialog-long-top-1024x700-${theme}.png`) });
+      // Scroll to the bottom: last highlight is reachable and sticky actions remain visible.
+      const scrolled = await page.evaluate(() => {
+        const body = document.querySelector('.ui-modal-body') as HTMLElement;
+        body.scrollTop = body.scrollHeight;
+        const last = document.querySelector('.update-dialog-highlights li:last-child') as HTMLElement;
+        const bodyRect = body.getBoundingClientRect();
+        const lastRect = last.getBoundingClientRect();
+        const actionsRect = (document.querySelector('.update-dialog-actions') as HTMLElement).getBoundingClientRect();
+        return {
+          scrollTop: body.scrollTop,
+          lastVisible: lastRect.bottom <= bodyRect.bottom + 1 && lastRect.top >= bodyRect.top - 1,
+          actionsVisible: actionsRect.top >= 0 && actionsRect.bottom <= window.innerHeight,
+        };
+      });
+      expect(scrolled.scrollTop).toBeGreaterThan(0);
+      expect(scrolled.lastVisible, 'last highlight reachable by scrolling').toBe(true);
+      expect(scrolled.actionsVisible, 'actions remain visible after scroll').toBe(true);
+      await page.screenshot({ path: join(evidenceDir, `update-dialog-long-1024x700-${theme}.png`) });
+      await dialog.getByRole('button', { name: '立即下载' }).click();
+      await dialog.getByRole('button', { name: '稍后提醒' }).click();
+      const clicks = await page.evaluate(() => (window as unknown as { __harnessClicks?: string[] }).__harnessClicks ?? []);
+      expect(clicks).toEqual(expect.arrayContaining(['update-download', 'update-defer', 'update-close']));
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test('Settings update pane long release notes/URL wraps without horizontal overflow', async () => {
+  test.setTimeout(120_000);
+  const page = await browser.newPage();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      await openScene(page, 'settings-update', 1024, 700, theme);
+      const summary = page.locator('.settings-update-summary');
+      await expect(summary).toBeVisible();
+      await expect(summary).toContainText('verylongsegment');
+      const m = await page.evaluate(() => {
+        const surface = document.querySelector('.ui-surface-body') as HTMLElement;
+        const summaryEl = document.querySelector('.settings-update-summary') as HTMLElement;
+        const highlightsEl = document.querySelector('.settings-update-highlights') as HTMLElement;
+        const url = document.querySelector('.settings-update-url') as HTMLTextAreaElement | null;
+        const metric = (el: HTMLElement) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth });
+        return {
+          surface: metric(surface),
+          summary: metric(summaryEl),
+          highlights: metric(highlightsEl),
+          htmlClientWidth: document.documentElement.clientWidth,
+          htmlScrollWidth: document.documentElement.scrollWidth,
+          summaryWrap: getComputedStyle(summaryEl).overflowWrap,
+          highlightsWrap: getComputedStyle(highlightsEl).overflowWrap,
+          urlValueLength: url?.value.length ?? 0,
+        };
+      });
+      expect(m.htmlScrollWidth).toBeLessThanOrEqual(m.htmlClientWidth);
+      expect(m.surface.scrollWidth).toBeLessThanOrEqual(m.surface.clientWidth);
+      expect(m.summary.scrollWidth).toBeLessThanOrEqual(m.summary.clientWidth);
+      expect(m.highlights.scrollWidth).toBeLessThanOrEqual(m.highlights.clientWidth);
+      expect(m.summaryWrap).toBe('anywhere');
+      expect(m.highlightsWrap).toBe('anywhere');
+      expect(m.urlValueLength).toBeGreaterThan(200);
+      await page.screenshot({ path: join(evidenceDir, `settings-update-long-1024x700-${theme}.png`) });
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test('Settings recent diagnostics export history wraps long problem codes/error codes without horizontal overflow', async () => {
   test.setTimeout(120_000);
   const page = await browser.newPage();
