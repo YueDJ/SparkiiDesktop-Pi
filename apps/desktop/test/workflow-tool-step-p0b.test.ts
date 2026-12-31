@@ -53,7 +53,7 @@ describe('P0b-A5 workflow tool steps', () => {
     const ipcSrc = normalizeEol(readIpcSource());
     expect(ipcSrc).toContain('createWorkflowRouteAction({');
     expect(ipcSrc).toContain("getActiveSessionId: () => activeWorkflowSessionId");
-    expect(ipcSrc).toMatch(/routeAction,\s*\},\s*app\.getPath\('documents'\)\);/);
+    expect(ipcSrc).toMatch(/routeAction,\s*\},\s*documentsDir\(\)\);/);
     const workflowSrc = normalizeEol(readFileSync(join(__dirname, '..', 'electron', 'main', 'workflow.ts'), 'utf8'));
     expect(workflowSrc).toContain('}, hooks, new Set(workflowRuntimeTools(pr.profile.agent.tools, rawDef))),');
 
