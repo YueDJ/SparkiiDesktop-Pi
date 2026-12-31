@@ -288,9 +288,15 @@ describe('runtime verification cache', () => {
 });
 
 describe('diagnostics runtime snapshot wiring', () => {
-  it('sparkii:diagnostics reads the cached snapshot instead of spawning verifyRuntime', () => {
+  it('diagnostics snapshot uses cached runtime verification instead of spawning verifyRuntime', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const snapshotPath = path.resolve(import.meta.dirname, '../electron/main/diagnostics/diagnostics-snapshot.ts');
+    const source = fs.readFileSync(snapshotPath, 'utf8');
+    expect(source).toContain('getCachedRuntimeVerification');
+    expect(source).not.toContain('await verifyRuntime(');
     const ipc = readIpcSource();
-    expect(ipc).toContain('runtime: getCachedRuntimeVerification(process.env)');
+    expect(ipc).not.toContain("'sparkii:diagnostics'");
     expect(ipc).not.toContain('runtime: await verifyRuntime(process.env)');
   });
 });

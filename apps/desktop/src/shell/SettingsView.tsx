@@ -36,6 +36,8 @@ import { SettingsPermissionsPane } from './SettingsPermissionsPane.js';
 import { redactSecret } from '../surface/export-feedback.js';
 import { useConfirmModal } from '../../shared/feedback/index.js';
 import type {
+  DiagnosticsExportRecord,
+  RecentLogRow,
   KnowledgeBackendId,
   KnowledgeProbeOverride,
   KnowledgeProbeResult,
@@ -91,7 +93,12 @@ export interface SettingsApi {
   listModels?(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
   testConnection?(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
   queryAudit?(filter: object): Promise<unknown[]>;
-  diagnostics?(): Promise<{ logs: string }>;
+  recentLogs?(opts?: { limit?: number; from?: number; to?: number }): Promise<import('../../electron/preload/api-types.js').RecentLogsResult>;
+  diagnosticsPreview?(request: import('../../electron/preload/api-types.js').DiagnosticsExportRequest): Promise<import('../../electron/preload/api-types.js').DiagnosticsPreview>;
+  diagnosticsExport?(input: { request: import('../../electron/preload/api-types.js').DiagnosticsExportRequest; previewToken: string }): Promise<import('../../electron/preload/api-types.js').DiagnosticsExportResult>;
+  diagnosticsListSessions?(): Promise<import('../../electron/preload/api-types.js').DiagnosticsSessionOption[]>;
+  listDiagnosticsExports?(): Promise<DiagnosticsExportRecord[]>;
+  showDiagnosticsInFolder?(input: { bundleId: string }): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
   listUserSkills?: SkillsPaneApi['listUserSkills'];
   previewUserSkill?: SkillsPaneApi['previewUserSkill'];
   chooseSkillFolder?: SkillsPaneApi['chooseSkillFolder'];
@@ -176,6 +183,8 @@ export interface SettingsViewProps {
   onThemeChange?(choice: ThemeChoice): void;
   /** 登录门的入口：由宿主 App 控制（设置里的「登录 / 重新登录」）。 */
   onOpenPlatformLogin?(): void;
+  /** 打开诊断包导出对话框（关于 / 账号与平台入口）。 */
+  onOpenDiagnosticsExport?(opts?: { problemCode?: string }): void;
 }
 
 /** 一次「打开设置并落到某页」的请求：`nonce` 自增，重复请求同一个 pane 也再生效。 */
@@ -343,7 +352,11 @@ export function SettingsView(props: SettingsViewProps) {
   const [runtimeSaving, setRuntimeSaving] = useState(false);
   const [runtimeError, setRuntimeError] = useState('');
   const [runtimeInfo, setRuntimeInfo] = useState('');
-  const [logRows, setLogRows] = useState<Array<{ ts: number; level: string; msg: string; ctx?: unknown }>>([]);
+  const [logRows, setLogRows] = useState<RecentLogRow[]>([]);
+  const [logError, setLogError] = useState<{ code: string; message: string } | null>(null);
+  const [logLoaded, setLogLoaded] = useState(false);
+  const [exportHistory, setExportHistory] = useState<DiagnosticsExportRecord[]>([]);
+  const [exportHistoryError, setExportHistoryError] = useState('');
   const [appVersion, setAppVersion] = useState('');
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
   const [managedKnowledgeNotice, setManagedKnowledgeNotice] = useState(false);
@@ -578,22 +591,28 @@ export function SettingsView(props: SettingsViewProps) {
   };
 
   const refreshLogs = async () => {
-    const d = await api?.diagnostics?.();
-    if (!d?.logs) return;
-    const rows: Array<{ ts: number; level: string; msg: string; ctx?: unknown }> = [];
-    for (const line of d.logs.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed.ts === 'number' && typeof parsed.level === 'string' && typeof parsed.msg === 'string') {
-          rows.push({ ts: parsed.ts, level: parsed.level, msg: parsed.msg, ctx: parsed.ctx });
-        }
-      } catch {
-        // 跳过损坏行
-      }
+    setLogLoaded(true);
+    if (!api?.recentLogs) {
+      setLogRows([]);
+      setLogError({ code: 'DIAG_ERROR_STORE_UNAVAILABLE', message: '日志暂时不可读取' });
+      return;
     }
-    setLogRows(rows.slice(-100));
+    try {
+      const result = await api.recentLogs({ limit: 100 });
+      if (result && result.ok === true && Array.isArray(result.rows)) {
+        setLogRows(result.rows);
+        setLogError(null);
+      } else if (result && result.ok === false) {
+        setLogRows([]);
+        setLogError({ code: String(result.code ?? 'DIAG_ERROR_STORE_UNAVAILABLE'), message: String(result.message ?? '日志暂时不可读取') });
+      } else {
+        setLogRows([]);
+        setLogError(null);
+      }
+    } catch (e) {
+      setLogRows([]);
+      setLogError({ code: 'DIAG_ERROR_STORE_UNAVAILABLE', message: e instanceof Error ? e.message : '日志暂时不可读取' });
+    }
   };
 
   const paneDirty = (p: Pane): boolean => {
@@ -607,6 +626,28 @@ export function SettingsView(props: SettingsViewProps) {
   const platformManaged = platformGateway?.managed === true;
   const divertedFromKnowledge = platformManaged && pane === 'knowledge';
   const activePane: Pane = divertedFromKnowledge ? 'account' : pane;
+  useEffect(() => {
+    if (activePane !== 'runtime' || !api?.listDiagnosticsExports) return undefined;
+    let cancelled = false;
+    setExportHistoryError('');
+    void api.listDiagnosticsExports().then((rows) => {
+      if (!cancelled) setExportHistory(Array.isArray(rows) ? rows : []);
+    }).catch((e) => {
+      if (!cancelled) setExportHistoryError(e instanceof Error ? e.message : '导出历史读取失败');
+    });
+    return () => { cancelled = true; };
+  }, [activePane, api]);
+
+  const feedbackCard = (testId: string, title = '反馈与支持') => (
+    <SettingsSection title={title}>
+      <div className="settings-actions" data-testid={testId}>
+        <Button variant="primary" size="sm" data-testid={`${testId}-report`} onClick={() => props.onOpenDiagnosticsExport?.()}>反馈问题</Button>
+        <Button variant="secondary" size="sm" data-testid={`${testId}-export`} onClick={() => props.onOpenDiagnosticsExport?.()}>导出诊断包</Button>
+      </div>
+      <p className="ui-muted">遇到问题可导出诊断包发给支持。诊断包保存在本机，需要你自行发给支持，不会自动上传；默认不含对话内容和文件名。</p>
+    </SettingsSection>
+  );
+
   // 跳转与解释提示必须同一次 render 出现：pane 归一化到 account 由 effect 完成，
   // 若只等 effect 里的 state 置位，中间会闪出一帧「已是账号页却无解释」。
   const showManagedKnowledgeNotice = platformManaged && (managedKnowledgeNotice || divertedFromKnowledge);
@@ -922,6 +963,7 @@ export function SettingsView(props: SettingsViewProps) {
       {activePane === 'account' && (
         <>
           <SettingsPageHeader title="账号与平台" />
+          {feedbackCard('account-feedback-card')}
           {showManagedKnowledgeNotice && (
             <p className="ui-muted" role="status" data-testid="managed-knowledge-notice">
               当前由平台管理员统一管理知识与数据，本机无需配置；如需调整请联系平台管理员。
@@ -993,23 +1035,55 @@ export function SettingsView(props: SettingsViewProps) {
                 onChange={(next) => patchRuntime({ logLevel: next as LogLevel })}
               />
             </SettingsRow>
+            <SettingsRow label="诊断包" description="导出诊断包发给支持；默认不含对话内容和文件名。">
+              <div className="settings-actions">
+                <Button size="sm" data-testid="runtime-export-diagnostics" onClick={() => props.onOpenDiagnosticsExport?.()}>导出诊断包…</Button>
+              </div>
+            </SettingsRow>
+            {(exportHistory.length > 0 || exportHistoryError) && (
+              <div className="settings-diagnostics-history" data-testid="diagnostics-export-history">
+                <div className="settings-update-records-title">最近导出</div>
+                {exportHistoryError && <div className="ui-muted" role="alert">{exportHistoryError}</div>}
+                {!exportHistoryError && exportHistory.slice(0, 5).map((rec, idx) => (
+                  <div key={`${rec.bundleId || 'bundle'}-${idx}`} className="settings-diagnostic-row" data-testid="diagnostics-export-history-row">
+                    <span>{new Date(rec.ts || 0).toLocaleString('zh-CN')}</span>
+                    <span>{rec.action} · {rec.range}</span>
+                    {typeof rec.bytes === 'number' && <span>{Math.max(1, Math.round(rec.bytes / 1024))} KB</span>}
+                    {rec.problemCodes.length > 0 && <span>{rec.problemCodes.join(' ')}</span>}
+                    {rec.errorCode && <span>{rec.errorCode}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
             <details className="settings-advanced">
               <summary>高级选项</summary>
               <div className="settings-advanced-body">
                 <div className="settings-actions">
-                  <Button onClick={refreshLogs}>刷新运行日志</Button>
+                  <Button data-testid="refresh-recent-logs" onClick={() => void refreshLogs()}>刷新运行日志</Button>
                 </div>
-                <div className="settings-logs">
-                  {logRows.length === 0 && <div className="ui-muted">暂无日志</div>}
-                  {logRows.map((r, i) => (
-                    <div key={i} className="settings-log-row">
-                      <span className="settings-log-time">{new Date(r.ts).toLocaleString('zh-CN')}</span>
-                      <span className={`settings-log-level settings-log-level-${r.level}`}>{r.level}</span>
-                      <span className="settings-log-msg">{r.msg}</span>
-                      {r.ctx != null && <span className="settings-log-ctx">{JSON.stringify(r.ctx)}</span>}
-                    </div>
-                  ))}
-                </div>
+                {logError && (
+                  <div className="settings-logs-error" role="alert" data-testid="recent-logs-error">
+                    {logError.code} · {logError.message}
+                  </div>
+                )}
+                {!logError && (logLoaded || logRows.length > 0) && logRows.length === 0 && (
+                  <div className="ui-muted" data-testid="recent-logs-empty">暂无日志</div>
+                )}
+                {!logError && logRows.length > 0 && (
+                  <div className="settings-logs" data-testid="recent-logs-list">
+                    {logRows.map((r, i) => (
+                      <div key={i} className={`settings-log-row settings-log-row--${r.kind}`} data-testid="recent-log-row">
+                        <span className="settings-log-time">{new Date(r.ts).toLocaleString('zh-CN')}</span>
+                        <span className={`settings-log-level settings-log-level-${r.level}`}>{r.level}</span>
+                        <span className="settings-log-msg">
+                          {r.kind === 'diag'
+                            ? `${r.event} · ${r.component}${r.errorCode ? ` · ${r.errorCode}` : ''}${r.problemCode ? ` · ${r.problemCode}` : ''}${r.summary ? ` · ${r.summary}` : ''}`
+                            : r.summary}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </details>
           </SettingsSection>
@@ -1058,6 +1132,7 @@ export function SettingsView(props: SettingsViewProps) {
             <SettingsRow label="发布渠道"><span className="ui-kv">{RELEASE_CHANNEL}</span></SettingsRow>
             <SettingsRow label="版本"><span className="ui-kv">{appVersion || '—'}</span></SettingsRow>
           </SettingsSection>
+          {feedbackCard('about-feedback-card', '反馈与支持')}
         </>
       )}
     </SettingsLayout>

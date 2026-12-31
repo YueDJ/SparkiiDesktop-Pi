@@ -1,4 +1,4 @@
-import { ipcMain, dialog } from 'electron';
+import { ipcMain, dialog, app } from 'electron';
 import { basename, extname } from 'node:path';
 import { getDocumentParseSupervisor } from '../document-parse-supervisor.js';
 import { DOCUMENT_PARSE_NOT_READY, ensureDocumentParse, needsDocumentParse } from '../document-parse-layout.js';
@@ -136,7 +136,7 @@ type UpdateServiceLike = {
     },
     'sparkii:chooseDocument': () => {
       ipcMain.handle('sparkii:chooseDocument', async (_e, opts?: ChooseDocumentOptions) => {
-          if (process.env.SPARKII_E2E_DOCUMENT) {
+          if (!app.isPackaged && process.env.SPARKII_E2E_DOCUMENT) {
             grantDocumentPath(process.env.SPARKII_E2E_DOCUMENT, 'chooser');
             return { path: process.env.SPARKII_E2E_DOCUMENT };
           }

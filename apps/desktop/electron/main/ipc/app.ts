@@ -607,7 +607,7 @@ type UpdateServiceLike = {
     },
     'sparkii:chooseSkillFolder': () => {
       ipcMain.handle('sparkii:chooseSkillFolder', async () => {
-          const e2e = process.env.SPARKII_E2E_SKILL_DIR;
+          const e2e = !app.isPackaged ? process.env.SPARKII_E2E_SKILL_DIR : undefined;
           if (e2e) return { path: e2e };
           const win = getWindow();
           const result = win
@@ -998,15 +998,6 @@ type UpdateServiceLike = {
             attributionAvailable: agentsBySession.size > 0,
           };
         });
-    },
-    'sparkii:diagnostics': () => {
-      ipcMain.handle('sparkii:diagnostics', async () => ({
-          logs: await logger.export(),
-          audit: await rt.audit.exportJsonl(),
-          runtime: getCachedRuntimeVerification(process.env),
-          platform: rt.platform.diagnostics(),
-          knowledgeScrub: rt.knowledgeScrub?.diagnostics(),
-        }));
     },
     'sparkii:listErrors': () => {
       ipcMain.handle('sparkii:listErrors', () => rt.errors.list());

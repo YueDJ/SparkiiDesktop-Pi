@@ -596,7 +596,7 @@ const requestApproval = async (action: SecurityAction, _grant: TaskGrant, outcom
 const mainBindSavePath = rt.security
     ? createExportBindSavePath({
       auditMode: 'engine-action',
-      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolvePath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       pathProbe: rt.security.pathProbe,
       buildOldFileSummaryLines: buildOldFileLines,
@@ -613,7 +613,7 @@ const failClosedBusinessBindSavePath: import('@sparkii/approval').ConnectorExpor
 const requestExportBindSavePath = rt.security
     ? createExportBindSavePath({
       auditMode: 'business-proposal',
-      resolvePath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolvePath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       pathProbe: rt.security.pathProbe,
       buildOldFileSummaryLines: buildOldFileLines,
@@ -630,7 +630,7 @@ const connectorActionExecutor: (ConnectorActionExecutor & {
       authorizeTarget: (target, grant) => rt.security!.actionNormalizer.authorizeTarget(target, grant),
       dataDir: rt.dataDir, capabilityGateway: rt.security.capabilityGateway,
       errorStore: rt.errors,
-      resolveExportPath: () => resolveExportPath(getWindow, process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
+      resolveExportPath: () => resolveExportPath(getWindow, app.isPackaged ? {} : process.env, (win, opts) => dialog.showSaveDialog(win as BrowserWindow, opts)),
       external: {
         sessionPromptGuard: rt.sessionPromptGuard,
         invokeTool: async (action, grant, assertOwner) => {

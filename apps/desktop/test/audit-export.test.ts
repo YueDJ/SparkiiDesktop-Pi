@@ -58,7 +58,6 @@ function appApi() {
     deleteChatSession: vi.fn().mockResolvedValue({ ok: true }),
     decideApproval: vi.fn(),
     queryAudit: vi.fn(async () => AUDIT_ROWS),
-    diagnostics: vi.fn(async () => ({ audit: 'DIAGNOSTICS_AUDIT_SHOULD_NOT_BE_USED', logs: 'DIAGNOSTICS_LOG_SHOULD_NOT_BE_USED' })),
   };
 }
 
@@ -114,7 +113,6 @@ describe('audit export', () => {
       expect(exported).not.toContain('agentId');
       expect(exported).not.toContain('agentName');
       expect(exported).not.toContain('DIAGNOSTICS_');
-      expect(api.diagnostics).not.toHaveBeenCalled();
       expect(click).toHaveBeenCalledTimes(1);
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:audit-export');
     } finally {

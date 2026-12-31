@@ -34,6 +34,7 @@ export * from './patterns/SessionList.js';
 export * from './patterns/StatusBar.js';
 export * from './patterns/RuntimeCenter.js';
 export * from './patterns/ErrorCenter.js';
+export * from './patterns/ErrorNotice.js';
 export * from './patterns/Shell.js';
 export * from './patterns/WindowChrome.js';
 export * from './patterns/WorkflowSteps.js';

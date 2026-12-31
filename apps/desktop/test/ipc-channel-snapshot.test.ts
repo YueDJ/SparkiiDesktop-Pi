@@ -92,17 +92,17 @@ function staticChannels(): string[] {
   return [...src.matchAll(/ipcMain\.handle\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]!);
 }
 
-describe('P1-2 IPC channel snapshot (169 channels)', () => {
+describe('P1-2 IPC channel snapshot (174 channels)', () => {
   beforeEach(() => {
     handlers.clear();
     order.length = 0;
   });
 
-  it('snapshot fixture keeps 169 unique channels and key error codes', () => {
+  it('snapshot fixture keeps 174 unique channels and key error codes', () => {
     expect(snapshot.version).toBe(1);
-    expect(snapshot.count).toBe(169);
-    expect(snapshot.channels).toHaveLength(169);
-    expect(new Set(snapshot.channels).size).toBe(169);
+    expect(snapshot.count).toBe(174);
+    expect(snapshot.channels).toHaveLength(174);
+    expect(new Set(snapshot.channels).size).toBe(174);
     expect(snapshot.updateChannels).toHaveLength(12);
     expect(snapshot.keyErrorCodes).toContain('PRIVACY_PENDING_UNKNOWN');
     expect(snapshot.keyErrorCodes).toContain('POINTER_INVALID');
@@ -110,17 +110,17 @@ describe('P1-2 IPC channel snapshot (169 channels)', () => {
 
   it('static regex extraction (including multi-line parseDocumentPreview) equals snapshot', () => {
     const channels = staticChannels();
-    expect(channels).toHaveLength(169);
+    expect(channels).toHaveLength(174);
     // Static extraction is file-grouped; runtime registration below is authoritative for order.
     expect([...channels].sort()).toEqual([...snapshot.channels].sort());
   });
 
-  it('runtime mock registration equals snapshot order, has no duplicates and count 169', () => {
+  it('runtime mock registration equals snapshot order, has no duplicates and count 174', () => {
     registerIpc(fakeRuntime('/tmp/ipc-snapshot-1'), () => null, {
       level: 'info', export: async () => '', log: async () => {},
     } as any);
-    expect(order).toHaveLength(169);
-    expect(new Set(order).size).toBe(169);
+    expect(order).toHaveLength(174);
+    expect(new Set(order).size).toBe(174);
     expect(order).toEqual(snapshot.channels);
     expect([...handlers.keys()].sort()).toEqual([...snapshot.channels].sort());
   });

@@ -78,6 +78,10 @@ export interface ShellProps {
   onPlatformLogout?(): Promise<PlatformLogoutResult>;
   /** 打开设置页并落到指定分组（外观 / 知识库 / 审计）；缺省回落到设置首页。 */
   onOpenSettings?(pane?: string): void;
+  /** 账号抽屉「遇到问题？→反馈问题」/错误中心：打开诊断包导出对话框。 */
+  onOpenDiagnosticsExport?(opts?: { problemCode?: string }): void;
+  /** 外部请求打开通知抽屉（诊断失败提示里的「查看通知」）。 */
+  openNotificationsSignal?: number;
   /**
    * 账号抽屉「外观」三段控件的当前选择。真源在宿主（App），这里只负责显示；
    * 缺省按浅色高亮，保证不传也能渲染。
@@ -426,6 +430,11 @@ export function Shell(props: ShellProps) {
     setDrawer((cur) => (cur === kind ? null : kind));
     if (toast) dismissToast(toast.id);
   };
+  useEffect(() => {
+    if ((props.openNotificationsSignal ?? 0) > 0) openDrawer('errors');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.openNotificationsSignal]);
+
 
   const startNewSession = (agentId: string) => {
     onNewSession(agentId);
@@ -663,6 +672,23 @@ export function Shell(props: ShellProps) {
             </>
           )}
 
+          <section className="ui-account-section" aria-label="遇到问题？" data-testid="account-feedback-section">
+            <div className="ui-account-label">遇到问题？</div>
+            <Button
+              variant="primary"
+              size="sm"
+              className="ui-account-action ui-account-feedback"
+              data-testid="account-feedback-open"
+              onClick={() => {
+                closeDrawer();
+                props.onOpenDiagnosticsExport?.();
+              }}
+            >
+              反馈问题
+            </Button>
+            <p className="ui-account-note">导出诊断包发给支持，默认不含对话内容和文件名</p>
+          </section>
+
           <section className="ui-account-section" aria-label="应用设置">
             <div className="ui-account-label">应用设置</div>
             {/*
@@ -709,7 +735,7 @@ export function Shell(props: ShellProps) {
 
       {/* 铃铛叫「通知」，面板标题也必须是「通知」：条目仍按错误呈现，等有非错误通知再分类。 */}
       <Drawer open={drawer === 'errors'} title="通知" onClose={closeDrawer}>
-        <ErrorCenterPanel />
+        <ErrorCenterPanel onExportDiagnostics={props.onOpenDiagnosticsExport} />
       </Drawer>
 
       {paletteOpen && (

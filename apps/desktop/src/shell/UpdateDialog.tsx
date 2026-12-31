@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal } from '@sparkii/ui';
+import { ErrorNotice, Modal } from '@sparkii/ui';
 import { CheckIcon, DownloadIcon, SparkIcon } from '@sparkii/ui';
 import type {
   SparkiiApi,
@@ -263,6 +263,13 @@ export function UpdateDialog({ open, state, api, onClose }: {
           </div>
         )}
 
+        {phase === 'error' && state?.errorCode !== 'NOT_READY' && (
+          <ErrorNotice
+            message="更新失败，请重试或反馈问题"
+            errorCode={state?.errorCode ?? 'UPDATE_FAILED'}
+            testId="update-error-notice"
+          />
+        )}
         {message && <div className="update-dialog-message" role="status">{message}</div>}
 
         {actions}

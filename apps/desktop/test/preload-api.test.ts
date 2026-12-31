@@ -14,7 +14,7 @@ vi.mock('electron', () => ({
 describe('sparkii api shape', () => {
   it('exposes the expected method names', () => {
     const names = [
-      'getLocalSubject', 'chooseDocument', 'grantDroppedDocument', 'readDocumentBytes', 'parseDocumentPreview', 'runWorkflow', 'prompt', 'listPendingApprovals', 'decideApproval', 'listTrustedDirs', 'addTrustedDir', 'removeTrustedDir', 'queryAudit', 'getSettings', 'saveSettings', 'saveRagSettings', 'saveKnowledgeSettings', 'testRagConnection', 'listRagDatasets', 'testKnowledgeConnection', 'listKnowledgeDatasets', 'getApiKey', 'listModels', 'testConnection', 'listProviders', 'diagnostics', 'on',
+      'getLocalSubject', 'chooseDocument', 'grantDroppedDocument', 'readDocumentBytes', 'parseDocumentPreview', 'runWorkflow', 'prompt', 'listPendingApprovals', 'decideApproval', 'listTrustedDirs', 'addTrustedDir', 'removeTrustedDir', 'queryAudit', 'getSettings', 'saveSettings', 'saveRagSettings', 'saveKnowledgeSettings', 'testRagConnection', 'listRagDatasets', 'testKnowledgeConnection', 'listKnowledgeDatasets', 'getApiKey', 'listModels', 'testConnection', 'listProviders', 'recentLogs', 'diagnosticsPreview', 'diagnosticsListSessions', 'diagnosticsExport', 'listDiagnosticsExports', 'showDiagnosticsInFolder', 'on',
       'workspaceRead', 'workspaceReadBytes', 'workspaceWrite', 'workspaceWriteBytes', 'workspaceList', 'workspaceMkdir', 'workspaceDelete', 'workspaceRename', 'workspaceMove', 'artifactsVersions', 'artifactsResolveWorkspace', 'artifactsSnapshot', 'figureRetry', 'figureKeepManual', 'figureRedraw', 'figureReconcile', 'renderDiagram', 'compileDocx',
       'relocateWorkspace',
       'listMemories', 'addMemory', 'updateMemory', 'deleteMemory', 'resolvePending', 'archiveProject',

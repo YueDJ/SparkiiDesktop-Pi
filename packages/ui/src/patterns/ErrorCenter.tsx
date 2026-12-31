@@ -3,6 +3,7 @@ import { Button } from '../primitives/Button.js';
 import { EmptyState } from '../primitives/EmptyState.js';
 import { IconButton } from '../primitives/IconButton.js';
 import { CloseIcon, WarningIcon } from '../icons/index.js';
+import { ErrorNotice } from './ErrorNotice.js';
 
 export interface ErrorRecord {
   id: string;
@@ -261,6 +262,7 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
   const [totalGroups, setTotalGroups] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [toast, setToast] = useState<ErrorRecord | null>(null);
+  const [appendNotice, setAppendNotice] = useState<{ message: string; retry?: () => void } | null>(null);
   const recordsRef = useRef<ErrorRecord[]>([]);
   const hiddenUnreadRef = useRef(0);
   const hiddenTotalRef = useRef(0);
@@ -388,7 +390,8 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
       publish([optimistic, ...recordsRef.current]);
       setToast(optimistic);
     }
-    store.append(optimistic).then((authoritative) => {
+    const sendAppend = () => {
+      store.append(optimistic).then((authoritative) => {
       // 兼容旧测试 mock 返回空占位：只有带回真实消息/指纹的权威记录才替换乐观行。
       if (!authoritative || (!authoritative.message && !authoritative.fingerprint)) return;
       const outcome = mergeIncoming(recordsRef.current, authoritative, {
@@ -408,7 +411,17 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
         if (authoritative.read || recurringUnread) return null;
         return authoritative;
       });
-    }).catch(() => {});
+      }).catch(() => {
+        setAppendNotice({
+          message: '错误提示未能写入通知中心，请稍后重试',
+          retry: () => {
+            setAppendNotice(null);
+            sendAppend();
+          },
+        });
+      });
+    };
+    sendAppend();
   }, [store, publish, reconcileHiddenCounts]);
 
   const dismissToast = useCallback((id: string) => {
@@ -493,6 +506,15 @@ export function ErrorProvider({ store, children }: { store: ErrorStoreAdapter; c
     <ErrorsContext.Provider value={value}>
       {children}
       <ErrorToaster />
+      {appendNotice && (
+        <ErrorNotice
+          message={appendNotice.message}
+          errorCode="ERROR_APPEND_FAILED"
+          onRetry={appendNotice.retry}
+          onClose={() => setAppendNotice(null)}
+          testId="error-append-notice"
+        />
+      )}
     </ErrorsContext.Provider>
   );
 }
@@ -528,17 +550,21 @@ export function ErrorToaster() {
   );
 }
 
-function copyProblemCode(code: string): void {
+async function copyProblemCode(code: string): Promise<boolean> {
   try {
-    void navigator.clipboard?.writeText(code);
+    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    if (!clip || typeof clip.writeText !== 'function') return false;
+    await clip.writeText(code);
+    return true;
   } catch {
-    // 剪贴板不可用时仍显示编号供手动选中复制。
+    return false;
   }
 }
 
-export function ErrorCenterPanel() {
+export function ErrorCenterPanel({ onExportDiagnostics }: { onExportDiagnostics?: (opts?: { problemCode?: string }) => void } = {}) {
   const { records, unreadCount, clearOne, clearAll, markAllRead, hasMore, loadMore } = useErrors();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [copyFailureKey, setCopyFailureKey] = useState<string | null>(null);
   const toggle = (key: string) => setExpanded((prev) => {
     const next = new Set(prev);
     if (next.has(key)) next.delete(key);
@@ -549,6 +575,7 @@ export function ErrorCenterPanel() {
   return (
     <div className="ui-error-center">
       <div className="ui-error-center-actions">
+        {onExportDiagnostics && <Button size="sm" data-testid="error-center-export-diagnostics" onClick={() => onExportDiagnostics()}>导出诊断包…</Button>}
         <Button size="sm" onClick={markAllRead} disabled={unreadCount === 0}>全部标为已读</Button>
         <Button size="sm" variant="danger" onClick={clearAll} disabled={records.length === 0}>全部清空</Button>
       </div>
@@ -572,15 +599,32 @@ export function ErrorCenterPanel() {
                   </div>
                   <div className="ui-error-center-meta">
                     {r.problemCode && (
-                      <button
-                        type="button"
-                        className="ui-error-problem-code-btn"
-                        data-testid="error-problem-code"
-                        title="复制问题编号"
-                        onClick={() => r.problemCode && copyProblemCode(r.problemCode)}
-                      >
-                        {r.problemCode}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="ui-error-problem-code-btn"
+                          data-testid="error-problem-code"
+                          title="复制问题编号"
+                          onClick={async () => {
+                            setCopyFailureKey(null);
+                            const ok = await copyProblemCode(r.problemCode!);
+                            if (!ok) setCopyFailureKey(key);
+                          }}
+                        >
+                          复制编号 · {r.problemCode}
+                        </button>
+                        {copyFailureKey === key && (
+                          <span className="ui-error-copy-failed" role="status" data-testid="error-copy-failed">复制失败，请手动复制编号</span>
+                        )}
+                        <button
+                          type="button"
+                          className="ui-error-export-problem"
+                          data-testid="error-export-problem"
+                          onClick={() => onExportDiagnostics?.({ problemCode: r.problemCode! })}
+                        >
+                          导出此问题
+                        </button>
+                      </>
                     )}
                     <span> {r.source} · {formatTime(lastSeen)}</span>
                     {occurrences > 1 && <span> · 首次 {formatTime(firstSeen)}</span>}

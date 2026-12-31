@@ -22,6 +22,15 @@ import type {
 import type { DocumentStructure } from '@sparkii/connectors';
 import type { ProjectAccountView, ProjectOwnershipKind } from '../../shared/bid-project/project-ownership.js';
 import type { ProjectSourceSnapshot } from '../../shared/bid-project/project-store.js';
+import type {
+  DiagnosticsExportRecord, DiagnosticsExportRequest, DiagnosticsExportResult, DiagnosticsPreview,
+  DiagnosticsSessionOption, RecentLogRow, RecentLogsResult,
+} from '../../shared/diagnostics/types.js';
+export type {
+  DiagnosticsExportRecord, DiagnosticsExportRequest, DiagnosticsExportResult, DiagnosticsPreview,
+  DiagnosticsProblemSummary, DiagnosticsSessionOption, DiagnosticsPreviewWindow, DiagnosticsRange,
+  RecentLogRow, RecentLogsResult,
+} from '../../shared/diagnostics/types.js';
 
 export interface ProviderEntryInfo {
   id: string;
@@ -172,6 +181,8 @@ export interface ErrorRecord {
   firstSeen?: number;
   lastSeen?: number;
   lastTraceId?: string | null;
+  traceId?: string;
+  sessionId?: string;
 }
 
 export interface ErrorPage {
@@ -179,7 +190,7 @@ export interface ErrorPage {
   totalGroups: number;
   unreadGroups: number;
   hasMore: boolean;
-  nextOffset?: number;
+  nextOffset: number;
 }
 
 export interface OpenChatSessionResult {
@@ -1083,7 +1094,6 @@ export interface SparkiiApi {
   listProviders(): Promise<ProviderEntryInfo[]>;
   listModels(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; models?: string[]; httpStatus?: number; reason?: string; error?: string }>;
   testConnection(provider: string, apiKey?: string | null, override?: ProviderProbeOverrideInput): Promise<{ ok: boolean; latencyMs?: number; httpStatus?: number; reason?: string; error?: string }>;
-  diagnostics(): Promise<{ logs: string; audit: string }>;
   /** 平台登录门的只读状态（不含票面值 / 密码）。 */
   platformStatus(): Promise<PlatformStatusView>;
   platformLogin(input: { baseUrl: string; email: string; password: string; remember?: boolean }): Promise<PlatformLoginResult>;
@@ -1124,10 +1134,16 @@ export interface SparkiiApi {
   contractExport(req: ContractExportRequest): Promise<ContractExportResult>;
   /** @deprecated 兼容旧 IPC：内部会 prune；新代码/通知中心/372 请使用 listErrorsPage。 */
   listErrors(): Promise<ErrorRecord[]>;
+  recentLogs(opts?: { limit?: number; from?: number; to?: number }): Promise<RecentLogsResult>;
+  diagnosticsPreview(request: DiagnosticsExportRequest): Promise<DiagnosticsPreview>;
+  diagnosticsListSessions(): Promise<DiagnosticsSessionOption[]>;
+  diagnosticsExport(input: { request: DiagnosticsExportRequest; previewToken: string }): Promise<DiagnosticsExportResult>;
+  listDiagnosticsExports(): Promise<DiagnosticsExportRecord[]>;
+  showDiagnosticsInFolder(input: { bundleId: string }): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
   listErrorsPage(opts?: { limit?: number; cursor?: number | string; offset?: number }): Promise<ErrorPage>;
   /** @deprecated 旧拼写别名；新代码用 listErrorsPage。 */
   listErrorPage?(opts?: { limit?: number; cursor?: number | string; offset?: number }): Promise<ErrorPage>;
-  appendError(rec: { id: string; message: string; source: string; createdAt: number; component?: string; errorCode?: string; traceId?: string }): Promise<ErrorRecord>;
+  appendError(rec: { id: string; message: string; source: string; createdAt: number; component?: string; errorCode?: string; traceId?: string; sessionId?: string }): Promise<ErrorRecord>;
   clearError(id: string): Promise<{ ok: boolean }>;
   clearErrors(): Promise<{ ok: boolean }>;
   markAllErrorsRead(): Promise<{ ok: boolean }>;
