@@ -116,6 +116,36 @@ export class MemoryService {
   private readonly pendingPrivacyJournalIdentities = new Map<string, string>();
   private privacyJournalFailure = '';
   private readonly recoveryWarnings: string[] = [];
+  private readonly privacyRecoveryWarnings: string[] = [];
+
+  /** W4 read-only health snapshot (no IO writes/recovery/retry; arrays are copies). */
+  privacyHealthSnapshot(): {
+    privacyJournalFailure: string;
+    pendingPrivacy: boolean;
+    truthBlocked: boolean;
+    privacyRecoveryWarnings: string[];
+    recoveryWarnings: string[];
+    privacyRecoveryFailed: boolean;
+  } {
+    const pendingPrivacy = this.pendingPrivacyTexts.size > 0;
+    const truthBlocked = this.truthRecoveryBlocked();
+    return {
+      privacyJournalFailure: this.privacyJournalFailure,
+      pendingPrivacy,
+      truthBlocked,
+      privacyRecoveryWarnings: [...this.privacyRecoveryWarnings],
+      recoveryWarnings: [...this.recoveryWarnings],
+      privacyRecoveryFailed: this.privacyJournalFailure !== ''
+        || pendingPrivacy
+        || truthBlocked
+        || this.privacyRecoveryWarnings.length > 0,
+    };
+  }
+
+  private notePrivacyWarning(message: string): void {
+    this.recoveryWarnings.push(message);
+    this.privacyRecoveryWarnings.push(message);
+  }
 
   constructor(deps: MemoryServiceDeps) {
     this.deps = deps;
@@ -123,12 +153,13 @@ export class MemoryService {
     assertTruthRootSafe(deps.dataDir, deps.probeAttributes);
     this.loadPrivacyWriteBlock();
     this.loadPendingPrivacyJournals();
-    this.registerPendingPrivacySinks();
+    this.registerPendingPrivacySinks({ deferLogger: true });
     const truthRecoveryWarnings = recoverTruthBatch(deps.dataDir, {
       projectFiles: deps.projectWorkspacePathsOf?.().map((workspacePath) => projectMemoryFile(workspacePath)),
       probeAttributes: deps.probeAttributes,
     });
     this.recoveryWarnings.push(...truthRecoveryWarnings);
+    this.privacyRecoveryWarnings.push(...truthRecoveryWarnings);
     if (truthRecoveryWarnings.length && !this.privacyJournalFailure) this.resumePendingPrivacyCarriers();
     try {
       const logger = this.deps.logger as unknown as { scheduleMemoryPromptLogCleanup?: () => void } | undefined;
@@ -161,17 +192,29 @@ export class MemoryService {
       : [];
   }
 
-  private registerPendingPrivacySinks(): void {
+  private registerPendingPrivacySinks(opts: { deferLogger?: boolean } = {}): void {
     for (const [sessionId, texts] of this.pendingPrivacyTexts) {
-      const failures: Array<() => unknown> = [
-        () => this.deps.gate?.redactTexts(texts),
-        () => this.deps.audit?.redactTexts(texts),
-        () => this.deps.errors?.redactTexts(texts),
-        () => this.deps.registerChatSessionRedactions?.(texts),
-        () => this.deps.logger?.redactSession(sessionId, texts),
+      const logger = this.deps.logger as unknown as {
+        redactSession?: (sid: string, values: string[]) => void;
+        redactSessionDeferred?: (sid: string, values: string[]) => void;
+      } | undefined;
+      const failures: Array<[string, () => unknown]> = [
+        ['gate', () => this.deps.gate?.redactTexts(texts)],
+        ['audit', () => this.deps.audit?.redactTexts(texts)],
+        ['errors', () => this.deps.errors?.redactTexts(texts)],
+        ['sessions', () => this.deps.registerChatSessionRedactions?.(texts)],
+        ['logger', () => {
+          if (opts.deferLogger === true && typeof logger?.redactSessionDeferred === 'function') {
+            logger.redactSessionDeferred(sessionId, texts);
+          } else {
+            logger?.redactSession?.(sessionId, texts);
+          }
+        }],
       ];
-      for (const operation of failures) {
-        try { operation(); } catch { /* the pending journal keeps cleanup retryable */ }
+      for (const [name, operation] of failures) {
+        try { operation(); } catch {
+          this.notePrivacyWarning(`隐私删除登记清理未完成：${name}`);
+        }
       }
     }
   }
@@ -181,7 +224,7 @@ export class MemoryService {
       try {
         this.cleanupPrivacyCarriers(sessionId, texts);
       } catch (error) {
-        this.recoveryWarnings.push(`隐私会话载体清理未完成：${error instanceof Error ? error.message : String(error)}`);
+        this.notePrivacyWarning(`隐私会话载体清理未完成：${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
@@ -234,10 +277,10 @@ export class MemoryService {
     for (const [sessionId, workspacePaths] of [...this.pendingPrivacyWorkspaces]) {
       const memoryIds = [...(this.pendingPrivacyMemoryIds.get(sessionId) ?? [])];
       try {
-        this.privacyDeleteBySession(sessionId, workspacePaths, memoryIds[0]);
+        this.privacyDeleteBySessionInternal(sessionId, workspacePaths, memoryIds[0], true);
         for (const id of memoryIds) this.completedPrivacyMemorySessions.set(id, sessionId);
       } catch (error) {
-        this.recoveryWarnings.push(`隐私删除恢复未完成：${error instanceof Error ? error.message : String(error)}`);
+        this.notePrivacyWarning(`隐私删除恢复未完成：${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
@@ -955,11 +998,11 @@ export class MemoryService {
     try {
       lstatSync(this.privacyWriteBlockPath(), { bigint: true });
       this.privacyJournalFailure = '隐私删除恢复日志无法持久化，记忆读取已阻断';
-      this.recoveryWarnings.push(this.privacyJournalFailure);
+      this.notePrivacyWarning(this.privacyJournalFailure);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.privacyJournalFailure = '隐私删除阻断标记无效，记忆读取已阻断';
-        this.recoveryWarnings.push(this.privacyJournalFailure);
+        this.notePrivacyWarning(this.privacyJournalFailure);
       }
     }
   }
@@ -980,7 +1023,7 @@ export class MemoryService {
         rmSync(temp, { force: true });
       } catch { /* the original failure remains fenced in memory */ }
       this.privacyJournalFailure = '隐私删除阻断标记也无法持久化，记忆读取已阻断';
-      this.recoveryWarnings.push(this.privacyJournalFailure);
+      this.notePrivacyWarning(this.privacyJournalFailure);
     }
   }
 
@@ -1043,7 +1086,7 @@ export class MemoryService {
       });
     } catch (error) {
       this.privacyJournalFailure = `隐私删除恢复文件清理失败，记忆读取已阻断：${error instanceof Error ? error.message : String(error)}`;
-      this.recoveryWarnings.push(this.privacyJournalFailure);
+      this.notePrivacyWarning(this.privacyJournalFailure);
       this.persistPrivacyWriteBlock();
       throw new Error(this.privacyJournalFailure);
     } finally {
@@ -1153,7 +1196,7 @@ export class MemoryService {
       }
     } catch (error) {
       this.privacyJournalFailure = `隐私删除恢复日志损坏，记忆读取已阻断：${error instanceof Error ? error.message : String(error)}`;
-      this.recoveryWarnings.push(this.privacyJournalFailure);
+      this.notePrivacyWarning(this.privacyJournalFailure);
       this.persistPrivacyWriteBlock();
       return;
     }
@@ -1178,7 +1221,7 @@ export class MemoryService {
       }
     } catch (error) {
       this.privacyJournalFailure = `隐私删除恢复日志损坏，记忆读取已阻断：${error instanceof Error ? error.message : String(error)}`;
-      this.recoveryWarnings.push(this.privacyJournalFailure);
+      this.notePrivacyWarning(this.privacyJournalFailure);
       this.persistPrivacyWriteBlock();
     }
   }
@@ -1228,6 +1271,15 @@ export class MemoryService {
 
   /** 隐私删除：条目+FTS+episodes+黑名单+JSONL+chat_sessions 全清。 */
   privacyDeleteBySession(sessionId: string, workspacePaths?: string[], memoryId?: string): { ok: true; removed: string[]; invalidatedPending: number } {
+    return this.privacyDeleteBySessionInternal(sessionId, workspacePaths, memoryId, false);
+  }
+
+  private privacyDeleteBySessionInternal(
+    sessionId: string,
+    workspacePaths?: string[],
+    memoryId?: string,
+    deferLogger = false,
+  ): { ok: true; removed: string[]; invalidatedPending: number } {
     if (this.privacyJournalFailure) throw new Error(this.privacyJournalFailure);
     const pendingTexts = this.pendingPrivacyTexts.get(sessionId);
     if (pendingTexts && this.truthRecoveryBlocked()) this.cleanupPrivacyCarriers(sessionId, pendingTexts);
@@ -1262,8 +1314,8 @@ export class MemoryService {
       this.persistPendingPrivacy(sessionId, removedTexts, knownWorkspaces, memoryId);
     } catch (error) {
       this.privacyJournalFailure = `隐私删除恢复日志无法持久化，记忆读取已阻断：${error instanceof Error ? error.message : String(error)}`;
-      this.recoveryWarnings.push(this.privacyJournalFailure);
-      this.registerPendingPrivacySinks();
+      this.notePrivacyWarning(this.privacyJournalFailure);
+      this.registerPendingPrivacySinks({ deferLogger: false });
       this.persistPrivacyWriteBlock();
       throw new Error(this.privacyJournalFailure);
     }
@@ -1289,7 +1341,17 @@ export class MemoryService {
       cleanupError ??= error;
       this.emit('repair_needed', { sessionId, detail: '隐私诊断清理失败' });
     }
-    try { this.deps.logger?.redactSession(sessionId, removedTexts); } catch (error) {
+    try {
+      const logger = this.deps.logger as unknown as {
+        redactSession?: (sid: string, values: string[]) => void;
+        redactSessionDeferred?: (sid: string, values: string[]) => void;
+      } | undefined;
+      if (deferLogger && typeof logger?.redactSessionDeferred === 'function') {
+        logger.redactSessionDeferred(sessionId, removedTexts);
+      } else {
+        logger?.redactSession?.(sessionId, removedTexts);
+      }
+    } catch (error) {
       cleanupError ??= error;
       this.emit('repair_needed', { sessionId, detail: '隐私日志清理失败' });
     }
