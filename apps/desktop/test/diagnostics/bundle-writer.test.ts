@@ -215,6 +215,70 @@ describe('W5 bundle-writer crash safety', () => {
     expect(recoverPendingReplace(dataDir).action).toBe('journal-invalid-cleaned');
   });
 
+  it('B5: cleans partial+journal when partial-ready hook or copy fails before fallback', async () => {
+    const root = tempDir();
+    const dataDir = join(root, 'data');
+    const staging = join(root, 'staged.zip');
+    const target = join(root, 'out', 'bundle.zip');
+    const payload = Buffer.from('pre-journal-payload'.repeat(50));
+    writeFileSync(staging, payload);
+    await expect(writeBundleZip(staging, target, {
+      dataDir, bundleId: 'b9', expectedBytes: payload.length, expectedSha256: sha(payload),
+      onStep: (step) => { if (step === 'partial-ready') throw new Error('partial hook crash'); },
+    })).rejects.toThrow('partial hook crash');
+    expect(existsSync(target)).toBe(false);
+    expect(readdirSync(join(root, 'out'))).toEqual([]);
+    expect(existsSync(join(dataDir, 'diagnostics', 'pending-replace.json'))).toBe(false);
+
+    // Missing staged source (copy failure): journal was written first, both must be cleaned.
+    const missingStaging = join(root, 'missing.zip');
+    await expect(writeBundleZip(missingStaging, target, {
+      dataDir, bundleId: 'b10', expectedBytes: payload.length, expectedSha256: sha(payload),
+    })).rejects.toMatchObject({ code: 'DIAG_WRITE_FAILED' });
+    expect(existsSync(target)).toBe(false);
+    expect(readdirSync(join(root, 'out'))).toEqual([]);
+    expect(existsSync(join(dataDir, 'diagnostics', 'pending-replace.json'))).toBe(false);
+  });
+
+  it('B5: recovery cleans pre-rename prepared partial/journal and orphan partials after invalid journal', () => {
+    const root = tempDir();
+    const dataDir = join(root, 'data');
+    const outDir = join(root, 'out');
+    mkdirSync(outDir, { recursive: true });
+    mkdirSync(join(dataDir, 'diagnostics'), { recursive: true });
+    // Simulate crash after partial copy completed but before rename: journal phase prepared + valid partial.
+    const payload = Buffer.from('complete-partial');
+    const target = join(outDir, 'bundle.zip');
+    const partial = join(outDir, '.b11.partial');
+    writeFileSync(partial, payload);
+    const journal = {
+      v: 2, bundleId: 'b11', target, bak: join(outDir, '.sparkii-diag-bak-b11'), partial,
+      expectedBytes: payload.length, expectedSha256: sha(payload), phase: 'prepared', createdAt: Date.now() - 10,
+    };
+    writeFileSync(join(dataDir, 'diagnostics', 'pending-replace.json'), JSON.stringify(journal));
+    expect(recoverPendingReplace(dataDir)).toEqual({ action: 'completed', recovered: true });
+    expect(readFileSync(target)).toEqual(payload);
+    expect(readdirSync(outDir)).toEqual(['bundle.zip']);
+
+    // Simulate crash mid-copy: partial size/hash invalid -> cleanup without target.
+    const partial2 = join(outDir, '.b12.partial');
+    writeFileSync(partial2, 'truncated');
+    const target2 = join(outDir, 'bundle2.zip');
+    writeFileSync(join(dataDir, 'diagnostics', 'pending-replace.json'), JSON.stringify({
+      ...journal, bundleId: 'b12', target: target2, partial: partial2, expectedBytes: payload.length,
+    }));
+    expect(recoverPendingReplace(dataDir)).toEqual({ action: 'prepared-cleaned', recovered: false });
+    expect(existsSync(partial2)).toBe(false);
+    expect(existsSync(target2)).toBe(false);
+
+    // Invalid journal + orphan partial in known target dir must not leave sensitive residue.
+    const orphanPartial = join(outDir, '.b13.partial');
+    writeFileSync(orphanPartial, 'sensitive-partial');
+    writeFileSync(join(dataDir, 'diagnostics', 'pending-replace.json'), '{invalid');
+    expect(recoverPendingReplace(dataDir, { backupDirs: [outDir] }).action).toBe('journal-invalid-cleaned');
+    expect(existsSync(orphanPartial)).toBe(false);
+  });
+
   it('throws DiagnosticsSourceError-compatible codes on expected size mismatch', async () => {
     const root = tempDir();
     const staging = join(root, 'staged.zip');

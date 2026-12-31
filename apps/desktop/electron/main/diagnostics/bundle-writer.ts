@@ -135,11 +135,37 @@ export async function writeBundleZip(
 ): Promise<{ replaced: 'direct' | 'fallback'; bytes: number; sha256: string }> {
   const absoluteTarget = resolve(targetPath);
   const targetDir = dirname(absoluteTarget);
-  mkdirSync(targetDir, { recursive: true });
   const partial = join(targetDir, `.${opts.bundleId}.partial`);
   const bak = join(targetDir, `.sparkii-diag-bak-${opts.bundleId}`);
-  await copyAndVerifyPartial(stagedZipPath, partial, opts.expectedBytes, opts.expectedSha256);
-  await opts.onStep?.('partial-ready');
+  const journalFile = journalPathFor(opts.dataDir);
+  const baseJournal: PendingReplaceJournal = {
+    v: 2, bundleId: opts.bundleId, target: absoluteTarget, bak, partial,
+    expectedBytes: opts.expectedBytes, expectedSha256: opts.expectedSha256, phase: 'prepared', createdAt: Date.now(),
+  };
+  // B5: write the recovery journal BEFORE creating <targetDir>/.<bundleId>.partial so a crash or failure
+  // during copy leaves no sensitive partial without a recovery record. The journal is removed on success.
+  try {
+    mkdirSync(dirname(journalFile), { recursive: true });
+    writePrivateFileSync(journalFile, JSON.stringify(baseJournal));
+  } catch (error) {
+    throw new DiagnosticsSourceError(mapWriteError(error));
+  }
+  try {
+    mkdirSync(targetDir, { recursive: true });
+    await copyAndVerifyPartial(stagedZipPath, partial, opts.expectedBytes, opts.expectedSha256);
+  } catch (error) {
+    removeFileQuiet(partial);
+    removeFileQuiet(journalFile);
+    if (error instanceof DiagnosticsSourceError) throw error;
+    throw new DiagnosticsSourceError(mapWriteError(error));
+  }
+  try {
+    await opts.onStep?.('partial-ready');
+  } catch (error) {
+    removeFileQuiet(partial);
+    removeFileQuiet(journalFile);
+    throw error;
+  }
   const rename = opts.renameFile ?? renameSync;
   const copyFile = opts.copyFile ?? copyFileSync;
 
@@ -151,26 +177,18 @@ export async function writeBundleZip(
     const code = errorCodeOf(error);
     if (!['EPERM', 'EEXIST', 'EBUSY'].includes(code)) {
       removeFileQuiet(partial);
+      removeFileQuiet(journalFile);
       throw new DiagnosticsSourceError(mapWriteError(error));
     }
   }
   if (directOk) {
+    // Direct replacement committed; no fallback journal/bak needed.
+    removeFileQuiet(journalFile);
     await opts.onStep?.('verified');
     return { replaced: 'direct', bytes: opts.expectedBytes, sha256: opts.expectedSha256 };
   }
 
-  // Fallback: journal before touching target; copy target -> bak (never move).
-  const journalFile = journalPathFor(opts.dataDir);
-  const baseJournal: PendingReplaceJournal = {
-    v: 2, bundleId: opts.bundleId, target: absoluteTarget, bak, partial,
-    expectedBytes: opts.expectedBytes, expectedSha256: opts.expectedSha256, phase: 'prepared', createdAt: Date.now(),
-  };
-  try {
-    writePrivateFileSync(journalFile, JSON.stringify(baseJournal));
-  } catch (error) {
-    removeFileQuiet(partial);
-    throw new DiagnosticsSourceError(mapWriteError(error));
-  }
+  // Fallback: journal already exists (phase prepared); copy target -> bak (never move).
   await opts.onStep?.('journal-prepared');
 
   const targetExisted = existsSync(absoluteTarget);
@@ -373,17 +391,23 @@ export function recoverPendingReplace(
       }
     }
   }
+  const cleanOrphanPartials = result.action === 'none' || result.action === 'journal-invalid-cleaned';
   for (const dir of opts.backupDirs ?? []) {
     try {
       if (!existsSync(dir)) continue;
       for (const name of readdirSync(dir)) {
-        if (!name.startsWith('.sparkii-diag-bak-')) continue;
-        const bak = join(dir, name);
-        const bundleId = name.slice('.sparkii-diag-bak-'.length);
-        const target = join(dir, bundleId);
-        if (existsSync(target)) removeFileQuiet(bak);
-        else {
-          try { renameSync(bak, target); } catch { /* keep for manual recovery */ }
+        if (name.startsWith('.sparkii-diag-bak-')) {
+          const bak = join(dir, name);
+          const bundleId = name.slice('.sparkii-diag-bak-'.length);
+          const target = join(dir, bundleId);
+          if (existsSync(target)) removeFileQuiet(bak);
+          else {
+            try { renameSync(bak, target); } catch { /* keep for manual recovery */ }
+          }
+          continue;
+        }
+        if (cleanOrphanPartials && /^\.[A-Za-z0-9_-]{1,64}\.partial$/.test(name)) {
+          removeFileQuiet(join(dir, name));
         }
       }
     } catch { /* best effort */ }
