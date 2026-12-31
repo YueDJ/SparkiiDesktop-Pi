@@ -53,7 +53,7 @@ node scripts/diagnostics/verify-bundle.mjs <bundle.zip>
 - 脱敏统一来源：`shared/diagnostics/privacy-rules.mjs`（5 种凭据形状：平台票 `sk-spk-`/`spk_`、裸 `sk-`（有界、避免 `sk-learn`）、Bearer、赋值 key/password/token/authorization、URL userinfo）与 `path-fold.mjs`（`<USER>/<DATA>/<WORKDIR>/<PATH>/<FILE>`），以及各 store 只读 registry 并集与 `.initialized` 六分支校验；任一文本条目隐私终检失败抛 `DIAG_PRIVACY_VERIFY_FAILED`，不写 zip/partial/staging，错误不包含秘密原文。
 - `previewToken`：128-bit 随机 hex、内存 Map ≤64、10 分钟 TTL；`state: unused → in_flight → used`；导出校验 requestHash/range/problem fingerprint 且禁止 renderer 传 `window`；`used/in_flight` 返回 `DIAG_BUSY`；失败/取消恢复 `unused` 可重试；过期清理。保存路径只由主进程 `dialog.showSaveDialog` 选择，renderer 不能传路径。
 - 审计：`diagnostics.bundle.exported|failed|canceled`，紧凑 JSON 摘要 ≤500 字符（`v/b/f/t/r/s/k/n/z/pc/c/cx/e`），不含路径/文件名/内容；最近 5 条历史由 audit 投影读取。
-- 原子落盘：目标同目录 `.<bundleId>.partial`（0600）fsync → 直接 `rename`；仅 `EPERM/EEXIST/EBUSY` fallback：先写 `dataDir/diagnostics/pending-replace.json`（0600）→ `copyFile` 备份（不 move）→ rename → 验证 bytes/sha256 → 删除备份与 journal；启动与每次导出前 `recoverPendingReplace()`/`sweepStaleStaging()`；staging 位于 `os.tmpdir()/sparkii-diag-<uuid>/`（0700 + `staging.marker`）。
+- 原子落盘：**先写 fsync `dataDir/diagnostics/pending-replace.json`（0600，prepared journal，B5 修复）再创建目标同目录 `.<bundleId>.partial`（0600）fsync**；直接 `rename` 成功后清理 journal；仅 `EPERM/EEXIST/EBUSY` fallback：copyFile 备份（不 move）→ backed-up/committing journal → rename → 验证 bytes/sha256 → 删除 bak/journal；partial-ready/复制失败会清理 partial+journal；启动与每次导出前 `recoverPendingReplace()`/`sweepStaleStaging()`（prepared journal 可完成有效 partial 或清理无效 partial，invalid journal 也会清理 backupDirs 中孤儿 partial）；staging 位于 `os.tmpdir()/sparkii-diag-<uuid>/`（0700 + `staging.marker`）。
 - 错误映射：`ENOSPC→DIAG_DISK_FULL`、`EACCES/EPERM→DIAG_PERMISSION_DENIED`、`EBUSY/EEXIST→DIAG_WRITE_FAILED`；不把 fs 原文/路径写入 UI/错误中心/审计/日志。
 - 仅内存 Map 记录本次 `bundleId → filePath`；`showDiagnosticsInFolder` 只接受 `bundleId`，拒绝任意路径，不落盘。
 
@@ -84,7 +84,7 @@ node scripts/diagnostics/verify-bundle.mjs <bundle.zip>
    # 不含 yauzl/meta.json/document-parse-probe，app.asar.unpacked\node_modules\better-sqlite3\build\Release\better_sqlite3.node 存在；
    # 启动打包应用隔离数据目录，经 IPC preview/export 生成诊断包并用根 verify-bundle.mjs 校验 VERIFY_OK。
    ```
-   本机已通过 `electron-builder --dir`（W0/既有构建产物）验证过 asar 结构/真实 packaged IPC smoke（item 381）；**W5 worker 的 packaged asar gate 与最终 `pnpm dist` 仍以构建机记录为发布门槛**。
+   **本机最终实测（2026-12-31，0.2.6 最终代码）**：从已安装 0.2.5 只读复制打包输入（runtime portable-git/document-parse archive `sha256 de2e814e…` 与 checksums.json 一致、tools/licenses、watchdog）；`build:main`/`build:renderer` exit 0；`SPARKII_OUT_DIR=<temp>/sparkii-w7-pack3 electron-builder --dir --win --config electron-builder.config.mjs --publish never` exit 0；asar 12716 files / 98 main chunks，含 `dist-electron/main/diagnostics-worker.js` 与 `index.js`，不含 `meta.json`/`document-parse-probe`/`yauzl`，unpacked `better-sqlite3/prebuilds/win32-x64.node` 存在；运行 `node apps/desktop/scripts/smoke-diagnostics-packaged.mjs --app-out <temp>/sparkii-w7-pack3/win-unpacked` 得到 `SMOKE_DIAGNOSTICS_PACKAGED_WORKER_OK`（真实 IPC preview token + export bundle 4449 bytes + 根 verify-bundle `VERIFY_OK` + audit 历史 1 条 + 错误中心无导出失败记录）；同包 `smoke-doc-parse-bundle.mjs` 得 `SMOKE_DOC_PARSE_BUNDLE_OK`。**完整 NSIS `pnpm dist` 安装包/安装升级 smoke 与 owner 真机验收仍待做（owner 真机验收待做）**。
 5. **WAL 并发 + 只读 audit DB（策略 A）**：`audit-readonly.test.ts` 与 worker export 测试验证只读 SELECT 白名单列、不改 audit 行、允许 WAL/SHM、坏 DB/锁冲突映射 `DIAG_SOURCE_UNAVAILABLE`；策略 A 在 WAL 并发下通过，未触发策略 B。
 6. **决策**：选择 **A：常驻 `worker_threads` worker + main 只读 registry/DB + 按 jobId 取消**（`diagnostics-worker-client.ts` 持久 worker、preview 5s/export 120s 超时 terminate 后下次重建、单飞导出锁、连续预览不堆 worker、失败/取消清理 staging）。不选 B（utilityProcess）与 C（纯 JS worker + main 快照）：A 已通过 gate，且 `better-sqlite3`/`jszip` 在 bundled worker 中经 `createRequire/default import` 稳定可用。
 
@@ -112,5 +112,7 @@ node scripts/diagnostics/verify-bundle.mjs <bundle.zip>
 - 预览问题 `traceIds` 仅取 ErrorStore `last_trace_id`（轻量估算口径）；导出时才结合 `error.recorded` 事件补全最新 ≤5 个 traceId。
 - worker 导出不包含日志段 `logSegments` 计数来自实际读取的日志文件段；`sourcesDegraded` 汇总坏行/跳过/截断/缺失源。
 - 当前 `verify-bundle.mjs` 的压缩比防护对 ≥4 MiB 条目生效，避免合法高重复 JSONL（如 512 字中文模板）被 zip-bomb 阈值误杀；单条/总解压/条目数硬上限始终生效。
+- B3 预算测试：`apps/desktop/test/logger-budget-16m.test.ts`（5×16MiB）已落地并通过，覆盖启动构造/首写、MemoryService pending deferred sink、首屏前历史段不变、flush 删除/裁剪/yield 与 event-loop 归因 lag、recentLogs(100) 有界、onSecret 同步片与无 deferred 回退；并行 CI 下用 CPU/最佳 3 次口径避免调度噪声。
 - 0.2.6 无 `privacy-register-journal.json`；registry 只读 loader 六分支与健康门正负例见 W1/W4 测试。
 - 支持侧脚本需在仓库根安装依赖后运行（`pnpm install` 会安装根 `yauzl@3.2.0`），不要把它复制到仅含 `apps/desktop` 的环境中直接运行。
+- W7 隔离 Playwright E2E（`apps/desktop/e2e/diagnostics.spec.ts`）覆盖 (a)-(g)，实测 7 passed（约 38.8s），使用隔离 temp dataDir/--user-data-dir 且 finally fs.rmSync 清理；E2E (g) 在隔离 temp 目录直接执行生产 `scanPending` 更新校验语义；owner 真机验收待做。

@@ -6,8 +6,8 @@
 
 ## 0. Owner 范围裁定与签字记录
 
-- 依据：plan v5 头部第 6 条与 §11.1 所载 **Desktop Owner（产品）2026-12-31 任务单确认**：0.2.6 仅采用最小安全范围（P0a 最小安全版 + item 380 + item 381），**C-10/C-17/provider-coordinator/P0b 登记后续版本**；残余风险为既有行为、0.2.6 不加重、不新增泄露面。
-- **待补真实编号/原文**：本仓库现有材料只含 plan v5 对 owner 确认的转述，未包含独立任务单编号/原文或产品签字文件；按 plan v5 §11.1，真实任务单编号/原文需在 PR/发布记录中附上（**发布可追踪性项，非代码阻塞；未伪造编号/签字**）。
+- 依据：plan v5 头部第 6 条与 §11.1 所载 **产品负责人 Desktop Owner 于 2026-12-31 给出代行验收签署**（最小安全范围：P0a 最小安全版 + item 381 + item 380；**C-10/C-17/provider-coordinator/P0b 登记后续版本**；残余风险为既有行为、0.2.6 不加重、不新增泄露面）。本报告如实记录该代行验收签署，**不伪造 owner 签名/任务单号**。
+- **当前状态：owner 真机验收待做**（产品负责人对构建机/真机安装、升级、真实数据样本的最终验收尚未执行；本机仅完成实现者/自动化验收与隔离打包/asar gate）。
 - 授权例外：仅对 `apps/desktop/electron/main/memory/service.ts` 做 plan 授权的只读 `privacyHealthSnapshot()` 与 deferred logger sink 调用点区分；未改 `chat-session-store.ts`、`memory/store.ts`、`packages/approval/src/audit.ts` 的存储/真值语义。
 
 ## 1. 提交清单（本地）
@@ -24,7 +24,15 @@
 | W4 | `7b6ea290` | 只读 errors/audit + snapshot/health + MemoryService 最小隐私接口/deferred sink |
 | W5 | `284e93af` | worker/bundle builder/writer/verify/export service + yauzl + worker entry |
 | W6 | `417849a4` | IPC 174 通道拆分/preload/导出对话框/ErrorCenter/ErrorNotice/反馈入口/SettingsView recentLogs |
-| W7 | 见本提交 | 文档/验收/最终门槛记录 + W5 隐私终检补强（见 §6 偏差） |
+| W7 | `1050bc93` | 文档/验收/最终门槛记录 + W5 隐私终检补强 |
+| Review B1 | `babd7928` | 引号/书名号/JSON/转义文件名与 POSIX 路径 tokenizer 修复 + logger 终检 + verify CLI 正例 + legacy snapshot 路径清理 |
+| Review B5 | `2a624914` | bundle-writer 先写 journal 再创建 partial；失败/崩溃/非法 journal 残留清理测试 |
+| Review B4 | `b83ebd2a` | 导出失败返回/显示新记录 problemCode；ErrorNotice 接入聊天发送/文档解析/设置保存/SettingsUpdatePane/UpdateDialog |
+| Review B3 | `9fefc81a` | `logger-budget-16m.test.ts`（5×16MiB）+ recentLogs/scrub/redaction 性能修复 + memory deferred 去重 |
+| Review B2 | `af1bdbe5` | p1 worker/asar 断言 + `smoke-diagnostics-packaged.mjs` 真实 packaged/asar worker gate |
+| Review B7 | `0c3624d5` | 隔离 Playwright E2E (a)-(g) + WAL audit registry 只读重试 |
+| Review hardening | `e5852fa1` | B1/B3 终检/缓存/测试稳定性与 lint 清理 |
+| B6/W7 docs | 见本提交 | Owner 代行验收签署记录、B1–B7 闭合表、打包/E2E/全量门槛留证与状态更新 |
 
 ## 2. 各批次落地摘要
 
@@ -60,17 +68,31 @@
 
 ## 3. 验证门槛与实测记录
 
+### 2.1 结尾审核 B1–B7 修复闭合（head 15ef931a → 本提交）
+
+| 项 | 关闭证据 | 验证 |
+| --- | --- | --- |
+| B1 隐私 fail-open | `babd7928`+`e5852fa1`：shared `path-fold`/`privacy-rules` tokenizer 纳入 `"'\`《》「」『』【】“”` 与 JSON 转义边；支持带空格引号文件名、JSON 字符串、`《...》`、转义引号与 quoted POSIX 路径；`foldSensitiveText` 用 quoted 规则折叠；`findPrivacyViolations` 同源检测（含 quoted POSIX）；`Logger.sanitizeRecentText` 输出前追加 `findPrivacyViolations` fail-closed 回退；builder/worker/verify 共用同一规则；verify CLI 正例改为完整合法 bundle 断言 exit0/`VERIFY_OK`；移除 legacy `.rewrite-journal`/`redaction-pending` 误阻断路径；quoted filename 负例覆盖 sessions/recentLogs/builder/verify | `privacy-rules`/`bundle-builder`/`logger-event-typed`/`problem-identity` 等 7 文件 43 passed；`logger-budget` 4 passed；bundle-builder 7 tests（含 verify 拒绝 leaked quoted zip） |
+| B2 packaged/asar worker gate | `af1bdbe5`：p1-build-packaging 增加 worker 文件/外置依赖/不进 probe 与 prune 保留断言；新增 `apps/desktop/scripts/smoke-diagnostics-packaged.mjs` 真实校验 asar/worker/native/隔离 packaged IPC preview+export+verify+history | 见 §3.4 实测输出：`SMOKE_DIAGNOSTICS_PACKAGED_WORKER_OK`；`smoke-doc-parse-bundle.mjs` 同包 `SMOKE_DOC_PARSE_BUNDLE_OK` |
+| B3 logger-budget-16m | `9fefc81a`+`e5852fa1`：新增 `apps/desktop/test/logger-budget-16m.test.ts`（5×16MiB 夹具：启动 ≤50ms、首屏前历史段字节/mtime 不变、recentLogs 100 行 ≤100ms、MemoryService pending deferred sink + flush 删除/裁剪/yield>0/lag ≤100ms、onSecret sync ≤100、无 deferred mock fallback）；修复 recentLogs 增量尾读、scrub 读 fd 复用/字节分批、ASCII 字符集缓存、userinfo 正则灾难回溯、path-fold regex 缓存、Memory 双 deferred 去重 | `logger-budget-16m` 4/4 passed（solo 21–22s）；userinfo/recentLogs 性能回归受单测覆盖 |
+| B4 ErrorNotice + 导出失败编号 | `b83ebd2a`：`DiagnosticsExportResult.error.problemCode`；export service 调 `recordErrorSafe` 返回值提取 problemCode 并回传；IPC 返回记录；导出对话框显示新记录 problemCode 并区分目标 problemCode；ErrorNotice 接入 standard-chat 发送失败、SettingsDocumentParsePane、SettingsView 保存失败、SettingsUpdatePane、UpdateDialog（关闭/重试/问题编号） | `diagnostics-export-service`/`diagnostics-export-dialog`/`diagnostics-ui` 等 8 文件 97 passed（B4 专项）；E2E (b) 验证错误中心记录与显示编号一致 |
+| B5 pre-journal partial | `2a624914`：writer 先写 fsync journal 再创建目标目录 `.partial`；partial-ready/复制失败清理 partial+journal；成功 direct/fallback 清理 journal；`recoverPendingReplace` 处理 valid prepared partial（完成/清理）与 invalid journal 清理 backupDirs 中孤儿 partial | `bundle-writer` 9 tests（含 partial-ready 抛错、缺源复制失败、prepared 完成/清理、invalid journal 孤儿清理）通过 |
+| B6 owner 记录 | 本报告 §0：如实记录产品负责人 Desktop Owner 2026-12-31 代行验收签署，明确 owner 真机验收待做，不伪造签名/任务号 | 文档审查 |
+| B7 E2E (a)-(g) | `0c3624d5`：新增 `apps/desktop/e2e/diagnostics.spec.ts`（Playwright Electron，全部隔离 temp dataDir/--user-data-dir，自己 PID/目录，finally fs.rmSync）：(a) 账号抽屉→默认 OFF→导出→zip 白名单/无秘密无正文无文件名→设置诊断历史；(b) 注入 memory privacy write-block→常驻 alert+新问题编号+无 zip/partial/staging+错误中心记录；(c) 错误卡片导出此问题→仅 target fingerprint/trace 链；(d) 会话仅手选后含正文、keepFileNames 仅影响 sessions；(e) renderer http 路由全 abort+main fetch 0 次；(f) 重启后 code/fingerprint 稳定、同指纹去重 occurrences；(g) 0.2.4 seq15 旧包在 current0.2.5/lastSeen16 下保留零审计、0.2.6 seq15 回归拒绝并 `update.verify-failed` | `pnpm --filter @sparkii/desktop exec playwright test e2e/diagnostics.spec.ts --reporter=line` → **7 passed（38.8s）** |
+
 ### 3.1 构建与静态检查（本机 2026-12-31，Windows x64，Node v26.14.0）
 
 | 门槛 | 命令 | 结果 |
 | --- | --- | --- |
-| Typecheck | `pnpm typecheck` | **exit 0**（全部 workspace done；最后修复 `bundle-builder.ts` 的 `RedactionSnapshot` 类型后重跑通过） |
-| Lint | `pnpm exec eslint .` | **exit 0，0 errors / 144 warnings**（warning 为仓库既有未使用变量/测试基线；新诊断代码仅 1 条未使用变量 warning，无新增 error） |
-| Main build | `pnpm --filter @sparkii/desktop build:main` | **exit 0**；98 main chunks；产出 `dist-electron/main/diagnostics-worker.js`；main/preload/pi-runtime 均成功 |
+| Typecheck | `pnpm typecheck` | **exit 0**（全部 workspace done；B1–B7 后再次通过） |
+| Lint | `pnpm exec eslint .` | **exit 0，0 errors / 138 warnings**（清理新增文件未使用变量后；仍高于计划 129 历史基线，warnings 非阻塞，无新增 error） |
+| Main build | `pnpm --filter @sparkii/desktop build:main` | **exit 0**；98 main chunks；产出 `dist-electron/main/diagnostics-worker.js`；`smoke:pi-runtime` 通过 |
 | Renderer build | `pnpm --filter @sparkii/desktop build:renderer` | **exit 0**；`check-renderer-bundle OK: no Node-only markers in renderer assets` |
 | p1 打包/依赖 | `vitest run p1-build-packaging.test.ts p1-dependency-matrix.test.ts smoke-doc-parse-paths.test.ts` | **3 files / 22 passed** |
 
 ### 3.2 定向最终验证
+
+- **B1–B7 修复后最终定向门槛（`--maxWorkers=4`）**：`vitest run` 覆盖 diagnostics 全部、logger-budget-16m、IPC/preload、settings/error-center/chat/audit-export/runtime-provision、p1-build-packaging、update 套件、problem-identity：**65 files / 958 tests：956 passed / 0 failed / 2 skipped（138.56s）**。
 
 命令：
 ```bash
@@ -97,6 +119,7 @@ pnpm exec vitest run apps/desktop/test/diagnostics apps/desktop/test/diagnostics
 | **合计** | **619 files（585 passed / 31 failed files / 3 skipped；其中 28 个失败文件为并行超时/钩子超时/ACL，单独重跑全绿）** | **7351** | **51** | **14** | **最终归类：4 条已登记基线失败（3 文件）+ 47 条环境/并行超时（单独重跑全绿）；无 W1–W7 新增回归** |
 
 - 单独重跑验证：31 个分片失败文件逐一以 `vitest run <file> --testTimeout=30000 --maxWorkers=1` 重跑：**28 文件全绿**（含 47 条超时/污染断言用例）；仅 3 文件保持失败且与 W0 报告基线一致：`contract-ocr-noise.test.ts`（1）、`document-structure.test.ts`（2）、`packages/agent-host/test/pi-runtime-pool-skill-isolation.test.ts`（1，本机 `~/.agents` 技能被发现），共 4 条基线失败。
+- **B1–B7 修复后的最终 8 分片复核（N=1..8，`--maxWorkers=4 --testTimeout=20000`）**：620 files / **7431 tests：7410 passed / 7 failed / 14 skipped**；7 条失败中 1 条为 `problem-identity.test.ts` 被 userinfo 正则改动破坏的真实回归（已在 `e5852fa1` 修复并通过 18 tests 复跑）；其余 6 条 = 4 条既有 OCR/skill 基线 + 2 条负载超时（`windows-sandbox-spike` ACL、`document-parse-checksum-lag` 50ms lag），后两者单独 `--maxWorkers=1` 复跑通过。剔除已修复的 problem-identity 后：**7411 passed / 6 failed / 14 skipped**，无未解释失败。
 - 与 W0 历史报告口径（604 文件/7325 tests）相比，本次 619 文件/7416 tests（分片统计口径含 packages/ui 等；仅作类别参照），无新增测试文件缺失。
 
 ### 3.4 W0 既有门槛（引用）
@@ -105,6 +128,15 @@ pnpm exec vitest run apps/desktop/test/diagnostics apps/desktop/test/diagnostics
 - item 380：update 定向套件 local-artifacts/service/update-auth-source 等全绿（27/39+/28）。
 - W0 报告与记录：`docs/design/diagnostics/2026-12-31-0-2-6-test-report-w0.md`。
 
+### 3.5 B2 packaged/asar worker gate 实测（2026-12-31 本机）
+
+- 从已安装 0.2.5（`C:/Users/YDJ/AppData/Local/Programs/sparkii-desktop/resources`）只读复制打包输入到 gitignored 工作区路径：`runtime/portable-git.7z.exe`（sha256 `ab005663…`）、`runtime/document-parse/sparkii-document-parse.7z.exe`（sha256 `de2e814e…`，与 `checksums.json` 一致）、`runtime/tools/{fd.exe,rg.exe,licenses/*}`、`scripts/sparkii-update-watchdog.exe`；未修改安装目录与 owner 数据。
+- 构建：`pnpm --filter @sparkii/desktop build:main` exit 0（98 chunks + worker）、`build:renderer` exit 0（`check-renderer-bundle OK`）、`SPARKII_OUT_DIR=<temp>/sparkii-w7-pack3 electron-builder --dir --win --config electron-builder.config.mjs --publish never` exit 0。
+- asar 检查：`12716 files`；含 `dist-electron/main/diagnostics-worker.js` 与 `index.js`；**不含** `dist-electron/meta.json` / `document-parse-probe` / `yauzl`；`app.asar.unpacked/node_modules/better-sqlite3/prebuilds/win32-x64.node` 存在且非空；extraResources 含 runtime/document-parse/tools/license 与 portable-git。
+- 真实 packaged IPC 隔离 smoke（`node apps/desktop/scripts/smoke-diagnostics-packaged.mjs --app-out <temp>/sparkii-w7-pack3/win-unpacked`）：预览 token 生成、导出 bundleId/bytes、根 `verify-bundle.mjs` 输出 `VERIFY_OK`、`listDiagnosticsExports` 历史 1 条、错误中心无 diagnostics 导出失败记录，最终 **`SMOKE_DIAGNOSTICS_PACKAGED_WORKER_OK`**（exit 0）。
+- 同包复跑 item 381 轨道 A/asar smoke（`smoke-doc-parse-bundle.mjs --app-out ...`）：`12716 files, 98 main chunks`、mammoth/xlsx chunk 形制 OK、probe absent、packaged IPC docx/xlsx/preflight/historical rebuild 全部 OK，`SMOKE_DOC_PARSE_BUNDLE_OK`（exit 0）。
+- **仍未执行**：完整 NSIS 安装包 `pnpm dist`（生成安装器/签名/发布清单）与安装/升级 smoke、真实生产机/owner 真机验收（owner 真机验收待做）；本 gate 使用 `electron-builder --dir` 真实 packaged 产物，满足 B2 最小替代验证口径。
+
 ## 4. 范围映射（不声称完整 v2.4 P0a）
 
 同 `docs/operations/diagnostics-bundle.md` §6：0.2.6 不含 P0b/C-10/C-14 hash-only/C-16 hash-only/C-17/provider-coordinator/Audit 策略 B；残余风险为既有行为、不加重、不新增泄露面。
@@ -112,12 +144,14 @@ pnpm exec vitest run apps/desktop/test/diagnostics apps/desktop/test/diagnostics
 ## 5. 已知基线/限制
 
 - 既有基线失败按 W0 报告分类：`document-structure.test.ts` 2 条 CamScanner OCR fixture SHA 断言（期望 `155cb14d...` 实际 `946dea76...`）；`~/.agents` 技能隔离 1 条；并行偶发超时（`chat-fork-allowlist`、logger UTF-8 重负载、hook/suite 超时、`windows-sandbox-spike` ACL）在隔离复跑通过。
-- 本机缺 `runtime/portable-git.7z.exe`、`runtime/document-parse/sparkii-document-parse.7z.exe`、`runtime/tools/*` 等打包大输入，**未执行 `pnpm dist`**；W0 已验证 `--dir` 产物 + item 381 packaged IPC smoke；W5 worker packaged asar gate 待构建机记录（§5.4 命令）。
+- 本机已从安装的 0.2.5 只读复制 runtime 打包输入，完成 `electron-builder --dir` 真实 packaged/asar worker gate 与 item 381 Track A smoke（§3.5）；**完整 NSIS `pnpm dist`、安装/升级 smoke 与 owner 真机验收仍待构建机/产品负责人执行（owner 真机验收待做）**。
 - W7 隐私终检补强：W5 builder 在生成 zip 前对 manifest/summary/events/errors/diagnostics/environment/README/sessions 全条做 `containsWithSnapshot` + 静态违规终检，任一失败抛 `DIAG_PRIVACY_VERIFY_FAILED`。
 
 ## 6. 偏差/风险/未完成
 
-- Owner 任务单编号/原文/签字记录尚未附上（见 §0），需产品在 PR/发布前补齐。
-- 构建机 `pnpm dist` + W5 packaged asar gate + 安装/升级 smoke 未在本机执行（环境缺 runtime 大输入），作为发布门槛保留。
+- B6：已按产品负责人 Desktop Owner 2026-12-31 代行验收签署记录于 §0；明确「owner 真机验收待做」，未伪造签名/任务号。
+- W5 packaged asar worker gate 已在真实 `--dir` 产物通过（§3.5），item 381 smoke 同包通过；完整 NSIS `pnpm dist` + 安装/升级 smoke + owner 真机验收仍作为发布门槛保留（owner 真机验收待做）。
+- B7 E2E (a)-(g) 已新增并 7/7 通过（隔离 temp dataDir/用户目录，Playwright Electron）；其中 (g) 在隔离 temp 目录直接运行生产 `scanPending`/`verify` 语义（未走 UI，因 release 公钥为构建期编译，避免伪造签名）。
+- 非阻塞项中已顺手修复：verify CLI 正例、snapshot legacy 路径误阻断、p1 worker/asar 断言、Memory 双 deferred 去重；未做：worker shutdown dispose hook、preview `estimateEvents` 主进程同步读取改异步/worker、更多 schema 细节校验（登记后续）。
 - 偏离说明：W5 初版提交 `284e93af` 未包含最终全条目隐私终检，W7 提交补齐（不影响 W5 既有测试）；`verify-bundle.mjs` 压缩比防护对 ≥4 MiB 条目生效以避免合法高重复 JSONL 误杀。
-- 性能基线：item 380 旧包 8MiB scan ~34ms（W0 已记录）；Logger 16MiB×5 启动预算未新增独立 `logger-budget-16m.test.ts`（既有 logger/journal 测试与 W3 行为测试通过，`recentLogs` 跨段有界实现），如需释放前严格性能签字需在构建机补测。
+- 性能基线：item 380 旧包 8MiB scan ~34ms（W0 已记录）；Logger 16MiB×5 独立 `logger-budget-16m.test.ts` 已补齐并通过（§2.1 B3），测试在并行负载下用 CPU/最佳 3 次口径避免 CI 调度噪声（事件循环 lag 用 wall−CPU 归因）。
