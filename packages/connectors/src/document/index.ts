@@ -3,6 +3,7 @@ import { basename, extname } from 'node:path';
 import { ConnectorError, type Connector, type ToolHandler } from '../types.js';
 import { PDF_TABLE_UNSUPPORTED_WARNING, docxToMarkdown, workbookToMarkdown } from './native-markdown.js';
 import { buildTextStructure, parseDocxWithStructure } from './structure.js';
+import { unwrapCjsDefaultExport } from './cjs-interop.js';
 import type { ParsedDocument } from './types.js';
 
 export type {
@@ -28,6 +29,7 @@ export {
 } from './native-markdown.js';
 export type { PdfPageText, PdfTextItem } from './native-markdown.js';
 export { htmlToMarkdown, htmlToMarkdownChunks, parseHtml } from './html-markdown.js';
+export { unwrapCjsDefaultExport } from './cjs-interop.js';
 export {
   DOC_STRUCTURE_PARSER_VERSION,
   buildDocxStructureFromHtml,
@@ -160,7 +162,7 @@ async function parseXlsx(
   fileName: string,
   includeStructure: boolean,
 ): Promise<ParsedDocument> {
-  const XLSX = await import('xlsx');
+  const XLSX = unwrapCjsDefaultExport(await import('xlsx'));
   const wb = XLSX.read(buf, { type: 'buffer' });
   const text = workbookToMarkdown(wb);
   const doc: ParsedDocument = { text, kind: 'xlsx', engine: 'native', meta: { fileName } };

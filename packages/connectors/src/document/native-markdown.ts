@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { CellObject, WorkBook, WorkSheet } from 'xlsx';
 import { ConnectorError } from '../types.js';
 import { htmlToMarkdown } from './html-markdown.js';
+import { unwrapCjsDefaultExport } from './cjs-interop.js';
 
 /** PDF 只做文本层抽取，没有表格结构识别：单元格会被拍平成一行文字。 */
 export function pdfPagesToMarkdown(pages: string[]): string {
@@ -127,7 +128,7 @@ export async function xlsxToMarkdown(path: string): Promise<string> {
   const buf = await readFile(path).catch((e) => {
     throw new ConnectorError('CONNECTOR_IO', `cannot read ${path}: ${(e as Error).message}`);
   });
-  const XLSX = await import('xlsx');
+  const XLSX = unwrapCjsDefaultExport(await import('xlsx'));
   const wb = XLSX.read(buf, { type: 'buffer' });
   return workbookToMarkdown(wb);
 }
@@ -139,7 +140,7 @@ export async function xlsxToMarkdown(path: string): Promise<string> {
  * 图片不落文本（与 extractRawText 一致），只保留其它文字。
  */
 export async function docxToMarkdown(buf: Buffer): Promise<string> {
-  const mammoth = await import('mammoth');
+  const mammoth = unwrapCjsDefaultExport(await import('mammoth'));
   const { value: html } = await mammoth.convertToHtml(
     { buffer: buf },
     // 占位 src：图片不落 Markdown，这里只是避免 mammoth 把 base64 内联进 HTML。
