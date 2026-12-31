@@ -206,13 +206,13 @@ test('real Electron app: account feedback entry, 20 sessions, all viewports/them
     const drawerMetrics = await page.evaluate(() => {
       const drawerEl = document.querySelector('.ui-drawer') as HTMLElement;
       const body = document.querySelector('.ui-drawer-body') as HTMLElement;
-      const section = document.querySelector('[data-testid="account-feedback-section"]') as HTMLElement;
+      const row = document.querySelector('[data-testid="account-feedback-open"]') as HTMLElement;
       const dr = drawerEl.getBoundingClientRect();
       const br = body.getBoundingClientRect();
       return {
         drawer: { top: dr.top, bottom: dr.bottom, left: dr.left, right: dr.right, clientWidth: drawerEl.clientWidth, scrollWidth: drawerEl.scrollWidth },
         body: { top: br.top, bottom: br.bottom, clientWidth: body.clientWidth, scrollWidth: body.scrollWidth, overflowX: getComputedStyle(body).overflowX, overflowY: getComputedStyle(body).overflowY },
-        section: { clientWidth: section.clientWidth, scrollWidth: section.scrollWidth },
+        row: { clientWidth: row.clientWidth, scrollWidth: row.scrollWidth },
         vw: window.innerWidth, vh: window.innerHeight,
       };
     });
@@ -220,7 +220,7 @@ test('real Electron app: account feedback entry, 20 sessions, all viewports/them
     expect(drawerMetrics.drawer.left).toBeGreaterThanOrEqual(0);
     expect(drawerMetrics.drawer.bottom).toBeLessThanOrEqual(drawerMetrics.vh);
     expect(drawerMetrics.body.scrollWidth).toBeLessThanOrEqual(drawerMetrics.body.clientWidth);
-    expect(drawerMetrics.section.scrollWidth).toBeLessThanOrEqual(drawerMetrics.section.clientWidth);
+    expect(drawerMetrics.row.scrollWidth).toBeLessThanOrEqual(drawerMetrics.row.clientWidth);
     await page.screenshot({ path: join(evidenceDir, 'electron-account-drawer-1024x700-light.png') });
     await feedbackButton.click();
 

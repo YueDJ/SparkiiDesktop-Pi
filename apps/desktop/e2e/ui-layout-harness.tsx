@@ -2,7 +2,7 @@ import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@sparkii/ui/styles.css';
 import '../src/styles.css';
-import { Drawer, ErrorCenterPanel, ErrorNotice, ErrorProvider, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
+import { Drawer, ErrorCenterPanel, ErrorNotice, ErrorProvider, Shell, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
 import { DiagnosticsExportDialog, type DiagnosticsExportDialogApi } from '../src/diagnostics/DiagnosticsExportDialog.js';
 import { SettingsView } from '../src/shell/SettingsView.js';
 import { UpdateDialog } from '../src/shell/UpdateDialog.js';
@@ -131,8 +131,54 @@ function settingsApiMock() {
   };
 }
 
+function AccountDrawerHarness({ params }: { params: URLSearchParams }) {
+  const state = params.get('state') ?? 'live';
+  const longHost = params.get('long') === '1';
+  const baseUrl = longHost
+    ? `http://${'very-long-platform-host-'.repeat(10)}company.example:9380/api`
+    : state === 'local' ? 'https://platform.company.example' : 'http://10.0.0.12:9380';
+  const [platform, setPlatform] = useState<any>(() => state === 'local'
+    ? { state: 'loggedOut', managed: false, baseUrl, source: 'local' }
+    : {
+      state,
+      managed: true,
+      baseUrl,
+      displayName: '陈伟',
+      email: 'chenwei@yuyuexs.com',
+      source: 'platform',
+    });
+  return (
+    <Shell
+      active="home"
+      agents={[{ id: 'general', name: '通用智能体', status: 'idle' }]}
+      sessions={{}}
+      pendingApprovals={0}
+      statusText=""
+      userName="陈伟"
+      userRole="审核员"
+      platform={platform}
+      themeChoice={(params.get('theme') ?? (document.documentElement.classList.contains('dark') ? 'dark' : 'light')) === 'dark' ? 'dark' : 'light'}
+      onThemeChange={(choice) => setTheme(choice)}
+      onPlatformLogin={() => bump('platform-login')}
+      onPlatformLogout={async () => {
+        bump('platform-logout');
+        setPlatform({ state: 'loggedOut', managed: false, baseUrl, source: 'local' });
+        return { ok: true };
+      }}
+      onOpenSettings={() => bump('settings-open')}
+      onOpenDiagnosticsExport={() => bump('feedback-open')}
+      onNavigate={() => {}}
+      onNewSession={() => {}}
+    >
+      <div />
+    </Shell>
+  );
+}
+
 function Harness() {
-  const scene = new URLSearchParams(location.search).get('scene') ?? 'dialog-config';
+  const params = new URLSearchParams(location.search);
+  const scene = params.get('scene') ?? 'dialog-config';
+  if (scene === 'account-drawer') return <AccountDrawerHarness params={params} />;
   if (scene === 'error-notice') {
     return (
       <ErrorNotice

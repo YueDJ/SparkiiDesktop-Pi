@@ -5,7 +5,7 @@ button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--color-primaryText); outline-offset: 2px; }
 /* 控件（按钮 / 抽屉行 / 输入框）的焦点是契约里的 3px 环 + 1px 强调边：
    只靠 2px 外描边在大圆角按钮上会与边线混在一起，环靠 box-shadow 才能不推挤布局。 */
-.ui-btn:focus-visible, .ui-icon-btn:focus-visible, .ui-account-action:focus-visible,
+.ui-btn:focus-visible, .ui-icon-btn:focus-visible, .ui-account-row:focus-visible, .ui-account-logout:focus-visible,
 .ui-dismiss:focus-visible, .ui-window-btn:focus-visible {
   outline: none;
   border-color: var(--color-primaryText);
@@ -643,66 +643,50 @@ button { font: inherit; color: inherit; }
 .ui-runtime-parse-sub { color: var(--color-textSecondary); font-size: var(--font-size-sm); }
 .ui-runtime-parse-wait { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ui-runtime-progress { width: 100%; height: 6px; margin-top: 2px; }
-.ui-account { display: flex; flex-direction: column; gap: var(--spacing-md); }
-.ui-account-section { display: flex; flex-direction: column; gap: var(--spacing-xs); min-width: 0; }
-.ui-account-label { color: var(--color-textMuted); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); letter-spacing: .02em; }
-.ui-account-identity { display: flex; align-items: center; gap: var(--spacing-sm); min-width: 0; }
-.ui-account-identity-copy { min-width: 0; }
+/* 账号抽屉：头固定 / body 可滚 / footer 钉底的三段 flex 列；360px 宽，不产生横向滚动。 */
+.ui-account-drawer { background: var(--color-surfaceElevated); }
+.ui-account-drawer .ui-drawer-head { min-height: 56px; }
+.ui-account-drawer .ui-drawer-body { padding: 0; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.ui-account { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; gap: 0; }
+.ui-account-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.ui-account-ident { display: grid; gap: 10px; padding: 16px 16px 14px; min-width: 0; }
+.ui-account-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ui-account-identity-copy { flex: 1 1 auto; min-width: 0; }
 .ui-account-avatar {
   display: flex; align-items: center; justify-content: center;
-  width: 40px; height: 40px; border-radius: 50%;
-  background: var(--color-primaryBg); color: var(--color-primaryInk);
-  font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); flex: none;
+  width: 36px; height: 36px; border-radius: 10px;
+  background: var(--color-primary); color: var(--color-onPrimary);
+  font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); flex: none;
 }
-.ui-account-name { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-account-avatar.is-local { background: var(--color-surfaceMuted); color: var(--color-textSecondary); }
+.ui-account-name { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-account-role {
   display: block; margin-top: 2px;
-  color: var(--color-textSecondary); font-size: var(--font-size-xs);
+  color: var(--color-textMuted); font-size: var(--font-size-sm);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ui-account-facts { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; }
-.ui-account-facts > div { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); font-size: var(--font-size-sm); }
-.ui-account-facts dt { display: inline-flex; align-items: center; gap: 6px; color: var(--color-textSecondary); margin: 0; }
-.ui-account-facts dd { margin: 0; color: var(--color-text); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-account-connection {
-  display: flex; flex-direction: column; gap: var(--spacing-sm);
-  padding: var(--spacing-sm); border: 1px solid var(--color-border); border-radius: var(--radius-card);
-  background: var(--color-controlBg);
-}
-.ui-account-connection-head { display: flex; align-items: center; gap: var(--spacing-xs); min-width: 0; }
-.ui-account-service-logo {
-  display: inline-flex; align-items: center; justify-content: center; flex: none;
-  width: 30px; height: 30px; border-radius: var(--radius-control);
-  background: var(--color-primaryBg); color: var(--color-primaryInk);
-  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
-}
-.ui-account-connection-copy { flex: 1 1 auto; min-width: 0; }
-.ui-account-service-name { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
-.ui-account-service-sub { color: var(--color-textSecondary); font-size: var(--font-size-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-account-state {
-  display: inline-flex; align-items: center; flex: none; padding: 2px 8px; border-radius: var(--radius-pill);
-  border: 1px solid var(--color-border); font-size: var(--font-size-xs);
+  display: inline-flex; align-items: center; gap: 5px; flex: none; height: 22px; padding: 0 8px; border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border); font-size: var(--font-size-xs); white-space: nowrap;
 }
+/* 状态圆点与地址行点同构：已连接用 --color-ok，其余中性 --color-textMuted。 */
+.ui-account-state::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--color-textMuted); flex: none; }
+.ui-account-state.is-ok::before { background: var(--color-ok); }
+/* 浅色下 --color-ok on --color-okBg 只有 4.39:1；改用既有 --color-okInk 达到 AA（深色两者同值）。 */
 .ui-account-state.is-ok { background: var(--color-okBg); border-color: var(--color-okBorder); color: var(--color-okInk); }
 .ui-account-state.is-idle { background: var(--color-surface); color: var(--color-textMuted); }
-.ui-account-actions { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
-.ui-account-action {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); width: 100%;
-  padding: var(--spacing-sm); border: 1px solid var(--color-border); border-radius: var(--radius-card);
-  background: var(--color-surface); color: var(--color-text); font-size: var(--font-size-md);
-  cursor: pointer; text-align: left;
-}
-.ui-account-action:hover { background: var(--color-controlBg); }
-.ui-account-action-name { display: block; }
-.ui-account-action-sub { display: block; margin-top: 2px; color: var(--color-textMuted); font-size: var(--font-size-xs); }
-/* 抽屉「外观」：一行标签 + 三段控件。行高与 .ui-account-action 对齐，360px 抽屉内不换行。 */
+.ui-account-addr { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--color-textMuted); font-size: var(--font-size-sm); line-height: 1.5; }
+.ui-account-addr-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
+.ui-account-addr-dot.is-off { background: var(--color-textMuted); }
+.ui-account-addr-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.ui-account-ident-acts { display: flex; gap: 8px; }
+.ui-account-list { border-top: 1px solid var(--color-border); padding: 6px 8px; display: flex; flex-direction: column; min-width: 0; }
+/* 抽屉「外观」：一行标签 + 三段控件（控件本身不动）。行高 48，360px 抽屉内不换行。 */
 .ui-account-theme {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-sm); min-width: 0;
-  min-height: 46px; padding: var(--spacing-xs) var(--spacing-xs) var(--spacing-xs) var(--spacing-sm);
-  border: 1px solid var(--color-border); border-radius: var(--radius-card); background: var(--color-surface);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
+  min-height: 48px; padding: 0 10px; border-radius: 10px;
 }
 .ui-account-theme-label { flex: 1 1 auto; min-width: 0; color: var(--color-text); font-size: var(--font-size-md); }
-/* 三段控件（浅色 / 深色 / 跟随系统）：账号抽屉与 设置 → 外观 共用同一副外观，
-   抽屉里靠 white-space 与不缩的 flex 保证 360px 内不换行、不截断。 */
 .ui-seg {
   display: flex; flex: none; gap: 2px; padding: 2px;
   border: 1px solid var(--color-borderStrong); border-radius: var(--radius-control);
@@ -721,9 +705,31 @@ button { font: inherit; color: inherit; }
   /* 浅色下两档灰白相差很小，用一层描边把选中态坐实（不新增 token）。 */
   box-shadow: inset 0 0 0 1px var(--color-border);
 }
-.ui-account-note { margin: 0; color: var(--color-textMuted); font-size: var(--font-size-xs); line-height: 1.5; }
+/* 设置 / 反馈问题同形：44px 行、13px 字、右侧 ›、无副标题。 */
+.ui-account-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 10px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--color-text);
+  font-size: var(--font-size-md); text-align: left; cursor: pointer;
+}
+.ui-account-row:hover { background: var(--color-surfaceMuted); }
+.ui-account-row-label { flex: 1 1 auto; min-width: 0; }
+.ui-account-row > svg { flex: none; color: var(--color-textMuted); }
+/* 退出登录钉底：独立分隔线，未登录态整块不渲染。 */
+.ui-account-foot { flex: none; border-top: 1px solid var(--color-border); padding: 8px; background: var(--color-surfaceElevated); }
+.ui-account-logout {
+  display: flex; align-items: center; width: 100%; min-height: 44px; padding: 0 10px;
+  border: 0; border-radius: 10px; background: transparent;
+  color: var(--color-risk); font-size: var(--font-size-md); text-align: left; cursor: pointer;
+}
+.ui-account-logout:hover { background: var(--color-riskBg); }
+.ui-account-logout:disabled { opacity: .5; cursor: not-allowed; }
+.ui-account-confirm { padding: 4px 2px; }
+.ui-account-confirm-q { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.ui-account-confirm-why { margin-top: 3px; color: var(--color-textMuted); font-size: var(--font-size-sm); line-height: 1.5; }
+.ui-account-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 /* 退出登录失败只回一行行内错误：抽屉不关、不弹整页。 */
 .ui-account-error { margin: 0; color: var(--color-risk); font-size: var(--font-size-xs); line-height: 1.5; }
+.ui-account > .ui-account-error { flex: none; padding: 0 16px 10px; }
 
 /* 1024 宽度下账号抽屉从顶栏下方展开，窗口控制区仍然可点。 */
 @media (max-width: 1100px) {

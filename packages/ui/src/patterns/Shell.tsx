@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../primitives/Button.js';
 import { IconButton } from '../primitives/IconButton.js';
 import { Badge } from '../primitives/Badge.js';
@@ -8,7 +8,7 @@ import { SessionList, type SessionGroup, type SessionListItem } from './SessionL
 import { StatusBar, type UpdateStatusSummary } from './StatusBar.js';
 import { EMPTY_DOCUMENT_PARSE, RuntimeCenter, type DocumentParseSnapshot, type RuntimePoolSummary } from './RuntimeCenter.js';
 import { ErrorCenterPanel, useErrors } from './ErrorCenter.js';
-import { maskAccountEmail, platformSourceCopy } from './platform-source.js';
+import { maskAccountEmail } from './platform-source.js';
 import { TextField } from '../primitives/TextField.js';
 import { UserIcon, ShieldIcon, ChevronRightIcon, SearchIcon, BellIcon, SparkiiMark } from '../icons/index.js';
 import { WindowControls, useWindowControls } from './WindowChrome.js';
@@ -175,21 +175,37 @@ function platformStateLabel(platform: ShellPlatformIdentity): string {
   switch (platform.state) {
     case 'live': return '已连接';
     case 'probing': return '正在连接';
-    case 'degraded': return '无法连接平台';
-    case 'expired': return '登录已失效';
+    case 'degraded': return '未连接';
+    case 'expired': return '已过期';
     case 'revoked': return '已被注销';
     default: return '未登录';
   }
 }
 
-/** 来源文案由 `platformSourceCopy` 统一提供（抽屉与设置页共用）。 */
+/** 服务地址只展示 host（保留端口），协议与路径不进抽屉；完整 URL 放在 title。 */
+function platformHost(baseUrl?: string): string {
+  const raw = (baseUrl ?? '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.host) return parsed.host;
+  } catch { /* 没写协议的地址走下面的纯文本回退 */ }
+  return raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[/?#].*$/, '');
+}
+
+function platformAddressText(platform: ShellPlatformIdentity): string {
+  const host = platformHost(platform.baseUrl);
+  const base = host ? `平台 · ${host}` : '未配置';
+  const offline = platform.state !== 'live' && platform.state !== 'probing';
+  return offline ? `${base}（连接已过期）` : base;
+}
 
 function isRunningStatus(status: string | undefined): boolean {
   return status === 'running' || status === 'waiting-approval' || status === 'streaming' || status === 'starting';
 }
 
 export function Shell(props: ShellProps) {
-  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', userRole = '审核员', platform, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
+  const { active, agents, sessions, pendingApprovals, statusText = '', runtimePool, documentParse = EMPTY_DOCUMENT_PARSE, userName = 'admin', platform, themeChoice = 'light', onNavigate, onNewSession, onOpenSession, children } = props;
   const { unreadCount, totalGroups, toast, dismissToast } = useErrors();
   const [drawer, setDrawer] = useState<DrawerKind>(null);
   const [renaming, setRenaming] = useState<{ agentId: string; sessionId: string } | null>(null);
@@ -200,6 +216,12 @@ export function Shell(props: ShellProps) {
   // 退出登录的一次性本地状态：成功不留痕（视图随 platform.managed 翻转），失败只回一行行内错误。
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  // 退出登录两段式确认：第一次点击只把 footer 换成确认区，确认后才调宿主入口。
+  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const logoutButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelLogoutButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmLogoutButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasLogoutConfirmingRef = useRef(false);
   // 命令面板挂在 Shell 上，所有表面（首页 / 合同 / 标书 / 雷达 / 采购）共用。
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -400,7 +422,51 @@ export function Shell(props: ShellProps) {
   useEffect(() => {
     setLogoutBusy(false);
     setLogoutError('');
+    setLogoutConfirm(false);
   }, [platform?.managed, drawer]);
+
+  // 确认态：焦点默认落在「取消」；退出确认时（取消 / Esc）焦点回到「退出登录」。
+  useLayoutEffect(() => {
+    if (drawer !== 'account' || !platform?.managed) {
+      wasLogoutConfirmingRef.current = false;
+      return;
+    }
+    if (logoutConfirm) {
+      cancelLogoutButtonRef.current?.focus();
+    } else if (wasLogoutConfirmingRef.current) {
+      logoutButtonRef.current?.focus();
+    }
+    wasLogoutConfirmingRef.current = logoutConfirm;
+  }, [drawer, logoutConfirm, platform?.managed]);
+
+  // 确认态捕获 Esc 与 Tab：Esc 只回退确认（不关抽屉），Tab 在 取消 ⇄ 退出登录 间循环。
+  // 用 window 捕获阶段，确保先于 Drawer 的 document Esc 监听处理。
+  useEffect(() => {
+    if (drawer !== 'account' || !logoutConfirm) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setLogoutConfirm(false);
+        setLogoutError('');
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const cancelButton = cancelLogoutButtonRef.current;
+      const confirmButton = confirmLogoutButtonRef.current;
+      if (!cancelButton || !confirmButton) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        (active === confirmButton ? cancelButton : confirmButton).focus();
+      } else {
+        (active === cancelButton ? confirmButton : cancelButton).focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [drawer, logoutConfirm]);
 
   const logoutPlatform = async () => {
     if (!props.onPlatformLogout || logoutBusy) return;
@@ -417,15 +483,6 @@ export function Shell(props: ShellProps) {
     }
   };
 
-  const openSettingsPane = (pane?: string) => {
-    closeDrawer();
-    if (!props.onOpenSettings) {
-      onNavigate('settings');
-      return;
-    }
-    if (pane) props.onOpenSettings(pane);
-    else props.onOpenSettings();
-  };
   const openDrawer = (kind: Exclude<DrawerKind, null>) => {
     setDrawer((cur) => (cur === kind ? null : kind));
     if (toast) dismissToast(toast.id);
@@ -570,165 +627,171 @@ export function Shell(props: ShellProps) {
 
       <Drawer open={drawer === 'account'} title="账号" size="sm" onClose={closeDrawer} className="ui-account-drawer">
         <div className="ui-account">
-          {platform?.managed ? (
-            <section className="ui-account-section" aria-label="平台身份">
-              <div className="ui-account-label">平台身份</div>
-              <div className="ui-account-identity">
-                <div className="ui-account-avatar" aria-hidden="true">
-                  {(platform.displayName || platform.email || '平').trim().slice(0, 1) || '?'}
-                </div>
-                <div className="ui-account-identity-copy">
-                  <div
-                    className="ui-account-name"
-                    data-testid="platform-identity-name"
-                    title={!platform.displayName && platform.email ? platform.email : undefined}
-                  >
-                    {platform.displayName || (platform.email ? maskAccountEmail(platform.email) : '平台账号')}
+          <div className="ui-account-body">
+            {platform?.managed ? (
+              <section className="ui-account-ident" aria-label="账号">
+                <div className="ui-account-identity">
+                  <div className="ui-account-avatar" aria-hidden="true">
+                    {(platform.displayName || platform.email || '平').trim().slice(0, 1) || '?'}
                   </div>
-                  <span className="ui-account-role">
-                    {platform.email && platform.displayName ? (
-                      <span data-testid="platform-identity-email" title={platform.email}>
+                  <div className="ui-account-identity-copy">
+                    <div
+                      className="ui-account-name"
+                      data-testid="platform-identity-name"
+                      title={!platform.displayName && platform.email ? platform.email : undefined}
+                    >
+                      {platform.displayName || '平台账号'}
+                    </div>
+                    {platform.email && (
+                      <span className="ui-account-role" data-testid="platform-identity-email" title={platform.email}>
                         {maskAccountEmail(platform.email)}
                       </span>
-                    ) : (platform.state === 'live' ? '由平台提供' : '由平台托管')}
+                    )}
+                  </div>
+                  <span className={`ui-account-state ${platform.state === 'live' ? 'is-ok' : 'is-idle'}`} data-testid="platform-identity-state">
+                    {platformStateLabel(platform)}
                   </span>
                 </div>
-                <span className={`ui-account-state ${platform.state === 'live' ? 'is-ok' : 'is-idle'}`} data-testid="platform-identity-state">
-                  {platformStateLabel(platform)}
-                </span>
-              </div>
-              <dl className="ui-account-facts">
-                <div><dt>服务地址</dt><dd title={platform.baseUrl || undefined} data-testid="platform-identity-address">{platform.baseUrl || '未配置'}</dd></div>
-                <div><dt>来源</dt><dd>{platformSourceCopy(platform)}</dd></div>
-              </dl>
-              {platform.managedSaveFailed && (
-                <p className="ui-muted" role="alert">登录状态无法保存，重启后可能需要重新登录。</p>
-              )}
-              {/*
-                托管态下设置里的「知识与数据」已隐藏，这里不能再给一个会落到别的页面的死入口；
-                改成平台管理员统一管理的说明。
-              */}
-              <p className="ui-account-note" data-testid="platform-managed-note">
-                知识与数据由平台管理员统一管理，本机无需配置。
-              </p>
-              <div className="ui-account-actions">
+                <div className="ui-account-addr" title={platform.baseUrl || undefined}>
+                  <span className={`ui-account-addr-dot${platform.state === 'live' ? '' : ' is-off'}`} aria-hidden="true" />
+                  <span className="ui-account-addr-txt" data-testid="platform-identity-address">{platformAddressText(platform)}</span>
+                </div>
                 {platform.state !== 'live' && props.onPlatformLogin && (
-                  <Button variant="ghost" size="sm" onClick={() => props.onPlatformLogin?.()}>
-                    重新登录
-                  </Button>
+                  <div className="ui-account-ident-acts">
+                    <Button variant="ghost" size="sm" onClick={() => props.onPlatformLogin?.()}>
+                      重新登录
+                    </Button>
+                  </div>
                 )}
-                {/*
-                  退出登录是抽屉里的常驻出口，不是设置里的隐藏项：必须是带文字的按钮（不是图标），
-                  用比「管理知识与数据」更弱的一档，和主行动作分开。点了就地变未登录，所以不弹二次确认。
-                */}
-                {props.onPlatformLogout && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="ui-account-logout"
-                    data-testid="platform-logout"
-                    onClick={() => void logoutPlatform()}
-                    disabled={logoutBusy}
-                  >
-                    {logoutBusy ? '退出中…' : '退出登录'}
-                  </Button>
+                {platform.managedSaveFailed && (
+                  <p className="ui-account-error" role="alert">登录状态无法保存，重启后可能需要重新登录。</p>
                 )}
-              </div>
-              <p className="ui-account-note" data-testid="platform-logout-note">
-                退出后知识库与招标雷达需重新登录
-              </p>
-              {logoutError && <p className="ui-account-error" role="alert" data-testid="platform-logout-error">{logoutError}</p>}
-            </section>
-          ) : (
-            <>
-              <section className="ui-account-section" aria-label="本机身份">
-                <div className="ui-account-label">本机身份</div>
+              </section>
+            ) : (
+              <section className="ui-account-ident" aria-label="账号">
                 <div className="ui-account-identity">
-                  <div className="ui-account-avatar" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
+                  <div className="ui-account-avatar is-local" aria-hidden="true">{userName.trim().slice(0, 1) || '?'}</div>
                   <div className="ui-account-identity-copy">
                     <div className="ui-account-name">{userName}</div>
-                    <span className="ui-account-role">{userRole} · Desktop 本机账号 · 未登录</span>
+                    <span className="ui-account-role">本机账号</span>
                   </div>
+                  <span className="ui-account-state is-idle" data-testid="platform-identity-state">未登录</span>
                 </div>
-              </section>
-
-              <section className="ui-account-section" aria-label="平台连接">
-                <div className="ui-account-label">平台连接</div>
-                <p className="ui-account-service-sub">未登录。登录后知识库与招标雷达由平台下发。</p>
+                <div className="ui-account-addr">
+                  <span className="ui-account-addr-dot is-off" aria-hidden="true" />
+                  <span className="ui-account-addr-txt" data-testid="platform-identity-address">未登录到平台</span>
+                </div>
                 {props.onPlatformLogin && (
-                  <Button variant="primary" size="sm" onClick={() => props.onPlatformLogin?.()}>
-                    登录
-                  </Button>
+                  <div className="ui-account-ident-acts">
+                    <Button variant="primary" size="sm" onClick={() => props.onPlatformLogin?.()}>
+                      登录
+                    </Button>
+                  </div>
                 )}
               </section>
+            )}
 
-              <section className="ui-account-section" aria-label="知识与数据">
-                <div className="ui-account-label">知识与数据</div>
-                <Button variant="secondary" size="sm" onClick={() => openSettingsPane('knowledge')}>
-                  管理知识与数据
-                </Button>
-              </section>
-            </>
-          )}
-
-          <section className="ui-account-section" aria-label="遇到问题？" data-testid="account-feedback-section">
-            <div className="ui-account-label">遇到问题？</div>
-            <Button
-              variant="primary"
-              size="sm"
-              className="ui-account-action ui-account-feedback"
-              data-testid="account-feedback-open"
-              onClick={() => {
-                closeDrawer();
-                props.onOpenDiagnosticsExport?.();
-              }}
-            >
-              反馈问题
-            </Button>
-            <p className="ui-account-note">导出诊断包发给支持，默认不含对话内容和文件名</p>
-          </section>
-
-          <section className="ui-account-section" aria-label="应用设置">
-            <div className="ui-account-label">应用设置</div>
-            {/*
-              外观是控件，不是入口：外形（三档控件、没有 ›）必须等于行为（点了就地生效）。
-              不关抽屉、不导航 —— 改完就想看到结果，跳页只会让人改完再退回来。
-            */}
-            <div className="ui-account-theme">
-              <span className="ui-account-theme-label">外观</span>
-              <div className="ui-seg" role="radiogroup" aria-label="外观">
-                {THEME_CHOICES.map((choice) => (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={themeChoice === choice.value}
-                    className={`ui-seg-btn${themeChoice === choice.value ? ' is-on' : ''}`}
-                    onClick={() => props.onThemeChange?.(choice.value)}
-                  >
-                    {choice.label}
-                  </button>
-                ))}
+            <section className="ui-account-list" aria-label="外观与入口">
+              {/*
+                外观是控件，不是入口：外形（三档控件、没有 ›）必须等于行为（点了就地生效）。
+                不关抽屉、不导航 —— 改完就想看到结果，跳页只会让人改完再退回来。
+              */}
+              <div className="ui-account-theme">
+                <span className="ui-account-theme-label">外观</span>
+                <div className="ui-seg" role="radiogroup" aria-label="外观">
+                  {THEME_CHOICES.map((choice) => (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={themeChoice === choice.value}
+                      className={`ui-seg-btn${themeChoice === choice.value ? ' is-on' : ''}`}
+                      onClick={() => props.onThemeChange?.(choice.value)}
+                    >
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-            {/* 设置只有一个门：门上的名字就是页面的名字。导出审计记录只在 设置 → 审计。 */}
-            <button
-              type="button"
-              className="ui-account-action"
-              onClick={() => {
-                closeDrawer();
-                if (props.onOpenSettings) props.onOpenSettings();
-                else onNavigate('settings');
-              }}
-            >
-              <span><span className="ui-account-action-name">设置</span><span className="ui-account-action-sub">模型 · 知识库 · 审计 · 关于</span></span>
-              <ChevronRightIcon />
-            </button>
-          </section>
+              {/* 设置只有一个门：门上的名字就是页面的名字。导出审计记录只在 设置 → 审计。 */}
+              <button
+                type="button"
+                className="ui-account-row"
+                data-testid="account-settings-row"
+                onClick={() => {
+                  closeDrawer();
+                  if (props.onOpenSettings) props.onOpenSettings();
+                  else onNavigate('settings');
+                }}
+              >
+                <span className="ui-account-row-label">设置</span>
+                <ChevronRightIcon />
+              </button>
+              <button
+                type="button"
+                className="ui-account-row"
+                data-testid="account-feedback-open"
+                onClick={() => {
+                  closeDrawer();
+                  props.onOpenDiagnosticsExport?.();
+                }}
+              >
+                <span className="ui-account-row-label">反馈问题</span>
+                <ChevronRightIcon />
+              </button>
+            </section>
+          </div>
 
-          <p className="ui-account-note">
-            凭据保存在主进程安全存储，智能体不可读取。信任状态由账号、审计与异常提示承载，不再写进顶栏。
-          </p>
+          {logoutError && <p className="ui-account-error" role="alert" data-testid="platform-logout-error">{logoutError}</p>}
+          {(platform?.managed ?? false) && props.onPlatformLogout && (
+            <div className="ui-account-foot">
+              {logoutConfirm ? (
+                <div className="ui-account-confirm">
+                  <div className="ui-account-confirm-q" aria-live="polite">确定退出登录？</div>
+                  <div className="ui-account-confirm-why" id="account-logout-confirm-why" data-testid="platform-logout-note">
+                    知识库与招标雷达需重新登录
+                  </div>
+                  <div className="ui-account-confirm-actions">
+                    <button
+                      ref={cancelLogoutButtonRef}
+                      type="button"
+                      className="ui-btn ui-btn--secondary ui-btn--sm"
+                      onClick={() => {
+                        setLogoutConfirm(false);
+                        setLogoutError('');
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      ref={confirmLogoutButtonRef}
+                      type="button"
+                      className="ui-btn ui-btn--danger ui-btn--sm"
+                      data-testid="platform-logout-confirm"
+                      aria-describedby="account-logout-confirm-why"
+                      disabled={logoutBusy}
+                      onClick={() => void logoutPlatform()}
+                    >
+                      {logoutBusy ? '退出中…' : '退出登录'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  ref={logoutButtonRef}
+                  type="button"
+                  className="ui-account-logout"
+                  data-testid="platform-logout"
+                  onClick={() => {
+                    setLogoutError('');
+                    setLogoutConfirm(true);
+                  }}
+                >
+                  退出登录
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </Drawer>
 

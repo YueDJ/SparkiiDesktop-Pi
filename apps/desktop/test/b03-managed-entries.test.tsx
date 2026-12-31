@@ -55,13 +55,12 @@ describe('B-03 账号抽屉在托管 / 非托管 / 登录失效三态下的知�
   it.each([
     ['managed live', MANAGED_LIVE],
     ['managed expired', MANAGED_EXPIRED],
-  ])('hides the dead knowledge entry and explains platform management (%s)', (_label, platform) => {
+  ])('hides the dead knowledge entry and drops the old managed note (%s)', (_label, platform) => {
     render(<Shell {...shellProps({ platform, onPlatformLogin: vi.fn() })} />);
     const dialog = openAccountDrawer();
     expect(within(dialog).queryByRole('button', { name: '管理知识与数据' })).toBeNull();
-    const note = within(dialog).getByTestId('platform-managed-note');
-    expect(note.textContent).toContain('平台管理员');
-    expect(note.textContent).toContain('知识与数据');
+    expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
+    expect(within(dialog).queryByText(/平台管理员/)).toBeNull();
   });
 
   it('masks the platform email in the account drawer and keeps the full account in title', () => {
@@ -73,14 +72,15 @@ describe('B-03 账号抽屉在托管 / 非托管 / 登录失效三态下的知�
     expect(masked.getAttribute('title')).toBe('chen@company.example');
   });
 
-  it('keeps the non-managed account drawer login entry and clickable knowledge shortcut', () => {
+  it('keeps the non-managed account drawer login entry and settings shortcut', () => {
     const onOpenSettings = vi.fn();
     render(<Shell {...shellProps({ platform: UNMANAGED, onPlatformLogin: vi.fn(), onOpenSettings })} />);
     const dialog = openAccountDrawer();
     expect(within(dialog).getByRole('button', { name: '登录' })).toBeTruthy();
     expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: '管理知识与数据' }));
-    expect(onOpenSettings).toHaveBeenCalledWith('knowledge');
+    expect(within(dialog).queryByRole('button', { name: '管理知识与数据' })).toBeNull();
+    fireEvent.click(within(dialog).getByTestId('account-settings-row'));
+    expect(onOpenSettings).toHaveBeenCalledWith();
   });
 });
 

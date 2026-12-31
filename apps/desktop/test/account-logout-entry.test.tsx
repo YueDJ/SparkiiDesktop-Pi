@@ -44,7 +44,7 @@ function openAccountDrawer() {
 }
 
 describe('账号抽屉的退出登录入口', () => {
-  it('托管时在平台身份卡里给出带文字的「退出登录」按钮和一句说明', () => {
+  it('托管时 footer 给出带文字的「退出登录」，点一次才出现确认句 + 取消/确认', () => {
     render(
       <Shell
         {...shellProps({
@@ -55,24 +55,36 @@ describe('账号抽屉的退出登录入口', () => {
       />,
     );
     const dialog = openAccountDrawer();
-    expect(within(dialog).getByText('平台身份')).toBeTruthy();
+    expect(within(dialog).getByTestId('platform-identity-name').textContent).toContain('陈晨');
 
     const button = within(dialog).getByTestId('platform-logout');
     // 必须是文字按钮（不是图标按钮）：owner 要一眼看见「退出登录」四个字。
     expect(button.textContent).toContain('退出登录');
     expect(button.querySelector('svg')).toBeNull();
-    // 退出登录用 ghost 一档，且与平台身份区的动作同排。
-    expect(button.className).toContain('ui-btn--ghost');
-    const actions = button.parentElement as HTMLElement;
-    expect(within(actions).getByTestId('platform-logout')).toBe(button);
-    // 托管态不提供「管理知识与数据」死入口，改成平台管理员统一管理的说明。
+    expect(button.className).toContain('ui-account-logout');
+    // 退出登录钉在抽屉底部 footer，独立分隔线之下。
+    const footer = button.parentElement as HTMLElement;
+    expect(footer.className).toContain('ui-account-foot');
+    expect(within(footer).getByTestId('platform-logout')).toBe(button);
+    // 托管态不提供「管理知识与数据」死入口，也不再写平台管理员说明。
     expect(within(dialog).queryByRole('button', { name: '管理知识与数据' })).toBeNull();
-    const note = within(dialog).getByTestId('platform-managed-note');
-    expect(note.textContent).toContain('平台管理员');
-    expect(note.textContent).toContain('知识与数据');
+    expect(within(dialog).queryByTestId('platform-managed-note')).toBeNull();
+    expect(within(dialog).queryByText(/平台管理员/)).toBeNull();
 
-    // 按钮下方一行小字说明退出后的代价。
-    expect(within(dialog).getByTestId('platform-logout-note').textContent).toContain('退出后知识库与招标雷达需重新登录');
+    // 第 1 步不常驻后果说明；点一次后原位换成确认区。
+    expect(within(dialog).queryByTestId('platform-logout-note')).toBeNull();
+    expect(within(dialog).queryByText('确定退出登录？')).toBeNull();
+    fireEvent.click(button);
+    expect(within(dialog).queryByTestId('platform-logout')).toBeNull();
+    expect(within(dialog).getByText('确定退出登录？')).toBeTruthy();
+    expect(within(dialog).getByTestId('platform-logout-note').textContent).toContain('知识库与招标雷达需重新登录');
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeTruthy();
+    const confirm = within(dialog).getByTestId('platform-logout-confirm');
+    expect(confirm.textContent).toContain('退出登录');
+    expect(confirm.className).toContain('ui-btn--danger');
+    expect(confirm.getAttribute('aria-describedby')).toBe('account-logout-confirm-why');
+    // 安全默认：焦点落在「取消」。
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: '取消' }));
   });
 
   it('点击后调用宿主给的退出入口，抽屉不关、平台身份就地消失', async () => {
@@ -85,16 +97,19 @@ describe('账号抽屉的退出登录入口', () => {
     const { rerender } = render(<Shell {...base} />);
     const dialog = openAccountDrawer();
     fireEvent.click(within(dialog).getByTestId('platform-logout'));
+    // 第 1 步只进确认态，不调宿主入口。
+    expect(onPlatformLogout).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('platform-logout-confirm'));
     await waitFor(() => expect(onPlatformLogout).toHaveBeenCalledTimes(1));
-    // 不需要二次确认：一次点击就是一次退出。
     expect(onPlatformLogout).toHaveBeenCalledWith();
 
     // platform-status 把 managed 翻成 false 之后，同一个抽屉原地换成未登录视图。
     rerender(<Shell {...base} platform={UNMANAGED} />);
     const after = screen.getByRole('dialog', { name: '账号' });
-    expect(within(after).queryByText('平台身份')).toBeNull();
-    expect(within(after).getByText('本机身份')).toBeTruthy();
-    expect(within(after).getByText(/Desktop 本机账号 · 未登录/)).toBeTruthy();
+    expect(within(after).queryByTestId('platform-identity-name')).toBeNull();
+    expect(within(after).getByText('本机账号')).toBeTruthy();
+    expect(within(after).getByText('未登录')).toBeTruthy();
+    expect(within(after).getByTestId('platform-identity-address').textContent).toBe('未登录到平台');
     expect(within(after).getByRole('button', { name: '登录' })).toBeTruthy();
     expect(within(after).queryByTestId('platform-logout')).toBeNull();
   });
@@ -104,10 +119,11 @@ describe('账号抽屉的退出登录入口', () => {
     render(<Shell {...shellProps({ platform: MANAGED_LIVE, onPlatformLogin: vi.fn(), onPlatformLogout })} />);
     const dialog = openAccountDrawer();
     fireEvent.click(within(dialog).getByTestId('platform-logout'));
+    fireEvent.click(within(dialog).getByTestId('platform-logout-confirm'));
     const alert = await within(dialog).findByRole('alert');
     expect(alert.textContent).toContain('退出登录失败');
     expect(screen.getByRole('dialog', { name: '账号' })).toBeTruthy();
-    expect(within(dialog).getByText('平台身份')).toBeTruthy();
+    expect(within(dialog).getByTestId('platform-identity-name').textContent).toContain('陈晨');
   });
 
   it('未托管时不给退出登录（本来就没登录）', () => {
@@ -116,6 +132,7 @@ describe('账号抽屉的退出登录入口', () => {
     expect(within(dialog).queryByTestId('platform-logout')).toBeNull();
     expect(within(dialog).queryByTestId('platform-logout-note')).toBeNull();
     expect(within(dialog).queryByText('退出登录')).toBeNull();
+    expect(dialog.querySelector('.ui-account-foot')).toBeNull();
   });
 });
 
@@ -166,9 +183,11 @@ describe('App 把抽屉的退出登录一路接到 IPC', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: '账号' })).toBeTruthy());
     const dialog = openAccountDrawer();
-    await within(dialog).findByText('平台身份');
+    await within(dialog).findByTestId('platform-identity-name');
 
     fireEvent.click(within(dialog).getByTestId('platform-logout'));
+    expect(api.platformLogout).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('platform-logout-confirm'));
     await waitFor(() => expect(api.platformLogout).toHaveBeenCalledTimes(1));
     // 抽屉这一路必须带 clearManaged:true；不传就只清票、留下托管标记，界面永远回不到本机视图。
     expect(api.platformLogout).toHaveBeenCalledWith({ clearManaged: true });
@@ -185,8 +204,8 @@ describe('App 把抽屉的退出登录一路接到 IPC', () => {
     }));
 
     const after = await screen.findByRole('dialog', { name: '账号' });
-    await waitFor(() => expect(within(after).getByText('本机身份')).toBeTruthy());
-    expect(within(after).queryByText('平台身份')).toBeNull();
+    await waitFor(() => expect(within(after).getByText('本机账号')).toBeTruthy());
+    expect(within(after).queryByTestId('platform-identity-name')).toBeNull();
     expect(within(after).queryByText(/chen@company\.example/)).toBeNull();
     expect(within(after).queryByText(/platform\.company\.example/)).toBeNull();
     expect(within(after).queryByText(/API Key/)).toBeNull();
