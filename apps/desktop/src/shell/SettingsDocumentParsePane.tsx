@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Button,
+  ErrorNotice,
   SettingsPageHeader,
   SettingsRow,
   SettingsSaveBar,
@@ -59,6 +60,11 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [parseNotice, setParseNotice] = useState<{ message: string; errorCode?: string; retry?: () => void } | null>(null);
+  const reportParseFailure = (message: string, retry?: () => void, errorCode = 'DOCUMENT_PARSE_FAILED') => {
+    reportError(message, { source: '文档解析' });
+    setParseNotice({ message: `文档解析失败：${message}`, errorCode, ...(retry ? { retry } : {}) });
+  };
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -72,13 +78,13 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
       setKeepResident(dp.keepResident === true);
       setDirty(false);
     } catch (e) {
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : String(e), () => { void load(); });
     }
     try {
       const listed = await api?.listDocumentParseModules?.();
       if (listed && listed.length > 0) setModules(listed);
     } catch (e) {
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : String(e), () => { void load(); });
     }
     try {
       const snap = await api?.getDocumentParse?.();
@@ -100,9 +106,10 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
       await api.saveDocumentParseSettings({ idleMinutes, keepResident });
       setDirty(false);
       setInfo('设置已保存');
+      setParseNotice(null);
     } catch (e) {
       setSaveError('保存失败，请稍后重试');
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : '保存失败，请稍后重试', () => { void save(); }, 'DOCUMENT_PARSE_SAVE_FAILED');
     } finally {
       setSaving(false);
     }
@@ -115,7 +122,7 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
       const snap = await api?.getDocumentParse?.();
       if (snap) setStatus(STATUS_LABEL[snap.status] ?? '未启动');
     } catch (e) {
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : '重新加载失败', () => { void reload(); });
     }
   };
 
@@ -124,14 +131,14 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
       const result = await api?.importDocumentParseModule?.();
       if (!result) return;
       if (!result.ok) {
-        reportError(result.error ?? '无法识别该离线包。', { source: '文档解析' });
+        reportParseFailure(result.error ?? '无法识别该离线包。', () => { void importOffline(); });
         return;
       }
       setInfo('已导入离线包');
       const listed = await api?.listDocumentParseModules?.();
       if (listed && listed.length > 0) setModules(listed);
     } catch (e) {
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : '导入失败', () => { void importOffline(); });
     }
   };
 
@@ -140,20 +147,29 @@ export function SettingsDocumentParsePane({ api, onDirtyChange }: {
       const result = await api?.downloadDocumentParseModule?.(id);
       if (!result) return;
       if (!result.ok) {
-        reportError(result.error ?? '网络不可达，请改用导入离线包。', { source: '文档解析' });
+        reportParseFailure(result.error ?? '网络不可达，请改用导入离线包。', () => { void download(id); });
         return;
       }
       setInfo('已下载');
       const listed = await api?.listDocumentParseModules?.();
       if (listed && listed.length > 0) setModules(listed);
     } catch (e) {
-      reportError(e instanceof Error ? e.message : String(e), { source: '文档解析' });
+      reportParseFailure(e instanceof Error ? e.message : '下载失败', () => { void download(id); });
     }
   };
 
   return (
     <>
       <SettingsPageHeader title="文档解析" />
+      {parseNotice && (
+        <ErrorNotice
+          message={parseNotice.message}
+          errorCode={parseNotice.errorCode}
+          onClose={() => setParseNotice(null)}
+          onRetry={parseNotice.retry}
+          testId="document-parse-error-notice"
+        />
+      )}
 
       <SettingsSection title="运行">
         <SettingsRow label="当前状态">

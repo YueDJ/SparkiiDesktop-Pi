@@ -35,6 +35,7 @@ export function UpdateDialog({ open, state, api, onClose }: {
   const [message, setMessage] = useState('');
   const [confirmWork, setConfirmWork] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
 
   const phase = state?.phase ?? 'idle';
 
@@ -44,12 +45,14 @@ export function UpdateDialog({ open, state, api, onClose }: {
       setMessage('');
       setConfirmWork(false);
       setInstalling(null);
+      setNoticeDismissed(false);
     }
   }, [open]);
 
   // 状态被外部推进（下载完成 / 用户取消）后，不再停留在「确认关闭智能体」那一屏。
   useEffect(() => {
     if (phase !== 'readyToInstall') setConfirmWork(false);
+    if (phase !== 'error') setNoticeDismissed(false);
   }, [phase]);
 
   const tampered = state?.stateTampered === true;
@@ -263,10 +266,13 @@ export function UpdateDialog({ open, state, api, onClose }: {
           </div>
         )}
 
-        {phase === 'error' && state?.errorCode !== 'NOT_READY' && (
+        {phase === 'error' && state?.errorCode !== 'NOT_READY' && !noticeDismissed && (
           <ErrorNotice
             message="更新失败，请重试或反馈问题"
             errorCode={state?.errorCode ?? 'UPDATE_FAILED'}
+            problemCode={typeof (state as unknown as { problemCode?: unknown } | null)?.problemCode === 'string' ? (state as unknown as { problemCode: string }).problemCode : undefined}
+            onClose={() => setNoticeDismissed(true)}
+            onRetry={api.checkForUpdate ? () => { setNoticeDismissed(false); void run('检查更新', () => api.checkForUpdate?.(true)); } : undefined}
             testId="update-error-notice"
           />
         )}

@@ -60,7 +60,7 @@ export interface DiagnosticsExportResult {
   filePath?: string;
   bytes?: number;
   manifestSha256?: string;
-  error?: { code: string; message: string; retryable?: boolean };
+  error?: { code: string; message: string; retryable?: boolean; problemCode?: string };
 }
 
 export interface DiagnosticsExportRecord {

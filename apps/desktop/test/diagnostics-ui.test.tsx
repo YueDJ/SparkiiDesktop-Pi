@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { ErrorCenterPanel, ErrorProvider, Shell, createMemoryErrorStore, useErrors, type ErrorRecord, type ErrorStoreAdapter } from '@sparkii/ui';
 import { SettingsView } from '../src/shell/SettingsView.js';
 import { ErrorNotice } from '@sparkii/ui';
+import { SettingsUpdatePane } from '../src/shell/SettingsUpdatePane.js';
+import { UpdateDialog } from '../src/shell/UpdateDialog.js';
+import { StandardChatSurface } from '../src/surface/standard-chat.js';
 
 afterEach(() => {
   cleanup();
@@ -182,5 +185,106 @@ describe('W6 ErrorCenter copy failure/export and ErrorNotice persistence', () =>
     expect(screen.getByRole('alert').textContent).toContain('DIAG_WORKER_FAILED');
     fireEvent.click(screen.getByRole('button', { name: '复制编号' }));
     expect(await screen.findByText(/复制失败/)).toBeTruthy();
+  });
+});
+
+describe('B4 persistent ErrorNotice integrations', () => {
+  it('SettingsView save failure renders persistent ErrorNotice with code/retry/close (no auto-dismiss)', async () => {
+    const api = baseSettingsApi({ saveSettings: vi.fn().mockRejectedValue(new Error('disk full')) });
+    render(<SettingsView api={api} initialPane="runtime" />);
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    await screen.findByTestId('log-level-select');
+    fireEvent.click(screen.getByTestId('log-level-select'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '调试' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const notice = await screen.findByTestId('settings-error-notice');
+    expect(notice.getAttribute('role')).toBe('alert');
+    expect(notice.getAttribute('aria-live')).toBe('assertive');
+    expect(notice.textContent).toContain('SETTINGS_SAVE_FAILED');
+    expect(notice.textContent).toContain('disk full');
+    vi.useFakeTimers();
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByTestId('settings-error-notice')).toBeTruthy();
+    vi.useRealTimers();
+    fireEvent.click(notice.querySelector('button[aria-label="关闭"]')!);
+    expect(screen.queryByTestId('settings-error-notice')).toBeNull();
+  });
+
+  it('SettingsDocumentParsePane save failure shows persistent ErrorNotice with retry', async () => {
+    const saveDocumentParseSettings = vi.fn().mockRejectedValue(new Error('permission denied'));
+    const api = baseSettingsApi({
+      documentParse: { idleMinutes: 5, keepResident: false },
+      saveDocumentParseSettings,
+      listDocumentParseModules: vi.fn().mockResolvedValue([]),
+      getDocumentParse: vi.fn().mockResolvedValue({ status: 'stopped', waiting: [] }),
+    });
+    render(<SettingsView api={api} initialPane="documentParse" />);
+    await screen.findByRole('heading', { name: '文档解析' });
+    fireEvent.change(screen.getByTestId('document-parse-idle-minutes'), { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const notice = await screen.findByTestId('document-parse-error-notice');
+    expect(notice.textContent).toContain('DOCUMENT_PARSE_SAVE_FAILED');
+    expect(notice.textContent).toContain('permission denied');
+    fireEvent.click(within(notice).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(saveDocumentParseSettings).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId('document-parse-error-notice').querySelector('button[aria-label="关闭"]')!);
+    expect(screen.queryByTestId('document-parse-error-notice')).toBeNull();
+  });
+
+  it('SettingsUpdatePane failures use persistent ErrorNotice and keep human-readable reason', async () => {
+    const checkForUpdate = vi.fn().mockResolvedValue({ ok: false, reason: 'BACKOFF' });
+    render(<SettingsUpdatePane api={{ getUpdateState: vi.fn().mockResolvedValue({ phase: 'idle', currentVersion: '0.2.6' }), getUpdateSettings: vi.fn().mockResolvedValue({ baseUrl: '', autoCheck: false }), getAppVersion: vi.fn().mockResolvedValue('0.2.6'), checkForUpdate }} />);
+    fireEvent.click(await screen.findByRole('button', { name: '立即检查更新' }));
+    const notice = await screen.findByTestId('settings-update-error-notice');
+    expect(notice.textContent).toContain('刚刚检查过，请稍后再试');
+    expect(notice.textContent).toContain('BACKOFF');
+    fireEvent.click(within(notice).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(checkForUpdate).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId('settings-update-error-notice').querySelector('button[aria-label="关闭"]')!);
+    expect(screen.queryByTestId('settings-update-error-notice')).toBeNull();
+  });
+
+  it('UpdateDialog error notice is persistent, dismissible and retryable', async () => {
+    const checkForUpdate = vi.fn().mockResolvedValue({ ok: true });
+    render(<UpdateDialog open state={{ phase: 'error', currentVersion: '0.2.6', errorCode: 'DOWNLOAD_FAILED' } as any} api={{ checkForUpdate }} onClose={() => {}} />);
+    const notice = screen.getByTestId('update-error-notice');
+    expect(notice.textContent).toContain('DOWNLOAD_FAILED');
+    fireEvent.click(within(notice).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(checkForUpdate).toHaveBeenCalledWith(true));
+    fireEvent.click(screen.getByTestId('update-error-notice').querySelector('button[aria-label="关闭"]')!);
+    expect(screen.queryByTestId('update-error-notice')).toBeNull();
+  });
+
+  it('standard chat send failure renders persistent ErrorNotice with error code while keeping send-blocked', async () => {
+    const channels: Record<string, (p: any) => void> = {};
+    const api = {
+      on: vi.fn((channel: string, cb: (p: any) => void) => { channels[channel] = cb; return () => {}; }),
+      openChatSession: vi.fn().mockResolvedValue({ entries: [], streamingMessage: null, streaming: false }),
+      getChatSession: vi.fn().mockResolvedValue({ model: null }),
+      getChatMessages: vi.fn().mockResolvedValue([]),
+      getChatState: vi.fn().mockResolvedValue({ streaming: false, steering: [], followUp: [] }),
+      promptSession: vi.fn().mockResolvedValue({ ok: false, code: 'CONNECTOR_IO', error: '网络不可达', problemCode: 'E-CCCCCCCCCCCC' }),
+      abortChat: vi.fn().mockResolvedValue({ ok: true, cleared: { steering: [], followUp: [] } }),
+      queueMutate: vi.fn().mockResolvedValue({ ok: true }),
+      getModelOptions: vi.fn().mockResolvedValue({ defaultModel: 'deepseek-v4-flash', models: ['deepseek-v4-flash'], provider: 'deepseek' }),
+      getSettings: vi.fn().mockResolvedValue({ chatDetailLevel: 'standard' }),
+      listAgentSkills: vi.fn().mockResolvedValue({ skills: [] }),
+    };
+    (globalThis as any).window.sparkii = api;
+    render(<StandardChatSurface agent={{ id: 'knowledge-qa', name: '法规问答', surfaceType: 'chat' }} sessionId="s1" mode="live" active session={{ entries: [], streaming: false, meta: {} }} actions={{ openSettings: vi.fn(), newSession: vi.fn(), openSession: vi.fn(), startWorkflow: vi.fn(), review: vi.fn(), requestExport: vi.fn(), chooseDocument: vi.fn(), readDocumentBytes: vi.fn() } as any} />);
+    const input = await screen.findByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '测试发送' } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    const notice = await screen.findByTestId('chat-error-notice');
+    expect(notice.getAttribute('role')).toBe('alert');
+    expect(notice.textContent).toContain('CONNECTOR_IO');
+    expect(notice.textContent).toContain('E-CCCCCCCCCCCC');
+    expect(screen.getByTestId('send-blocked')).toBeTruthy();
+    vi.useFakeTimers();
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByTestId('chat-error-notice')).toBeTruthy();
+    vi.useRealTimers();
+    fireEvent.click(notice.querySelector('button[aria-label="关闭"]')!);
+    expect(screen.queryByTestId('chat-error-notice')).toBeNull();
   });
 });

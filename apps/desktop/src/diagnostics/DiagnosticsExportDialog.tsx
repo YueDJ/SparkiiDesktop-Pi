@@ -64,7 +64,7 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
   const [preview, setPreview] = useState<DiagnosticsPreview | null>(null);
   const [previewKey, setPreviewKey] = useState('');
   const [phase, setPhase] = useState<'config' | 'exporting' | 'result'>('config');
-  const [failure, setFailure] = useState<{ code: string; message: string; problemCode?: string } | null>(null);
+  const [failure, setFailure] = useState<{ code: string; message: string; problemCode?: string; targetProblemCode?: string } | null>(null);
   const [result, setResult] = useState<DiagnosticsExportResult | null>(null);
 
   const reset = () => {
@@ -202,11 +202,18 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
       const code = res?.error?.code ?? 'DIAG_WORKER_FAILED';
       const message = res?.error?.message ?? '诊断包导出失败，请重试';
       setPhase('config');
-      setFailure({ code, message, ...(request.range === 'problem' ? { problemCode: request.problemCode } : {}) });
+      setFailure({
+        code, message,
+        ...(res?.error?.problemCode ? { problemCode: res.error.problemCode } : {}),
+        ...(request.range === 'problem' && request.problemCode ? { targetProblemCode: request.problemCode } : {}),
+      });
     } catch (error) {
       const code = errorCodeOf(error);
       setPhase('config');
-      setFailure({ code, message: '诊断包导出失败，请重试', ...(request.range === 'problem' ? { problemCode: request.problemCode } : {}) });
+      setFailure({
+        code, message: '诊断包导出失败，请重试',
+        ...(request.range === 'problem' && request.problemCode ? { targetProblemCode: request.problemCode } : {}),
+      });
     }
   };
 
@@ -351,7 +358,12 @@ export function DiagnosticsExportDialog({ open, onClose, api, initialProblemCode
               <div className="diagnostics-dialog-failure" role="alert" aria-live="assertive" data-testid="diagnostics-export-error">
                 <div className="diagnostics-dialog-failure-title">诊断包导出失败</div>
                 <div>错误码：<code>{failure.code}</code></div>
-                {failure.problemCode && <div>问题编号：<code>{failure.problemCode}</code></div>}
+                {(failure.problemCode ?? failure.targetProblemCode) && (
+                  <div>问题编号：<code data-testid="diagnostics-export-problem-code">{failure.problemCode ?? failure.targetProblemCode}</code></div>
+                )}
+                {failure.problemCode && failure.targetProblemCode && failure.problemCode !== failure.targetProblemCode && (
+                  <div>目标问题编号：<code>{failure.targetProblemCode}</code></div>
+                )}
                 <div>{failure.message}</div>
                 <div className="settings-actions">
                   <Button size="sm" data-testid="diagnostics-export-retry" onClick={() => void runExport(false)}>重试</Button>

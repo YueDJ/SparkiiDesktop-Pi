@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Button,
+  ErrorNotice,
   SelectMenu,
   SettingsLayout,
   SettingsNavGroup,
@@ -352,6 +353,7 @@ export function SettingsView(props: SettingsViewProps) {
   const [runtimeSaving, setRuntimeSaving] = useState(false);
   const [runtimeError, setRuntimeError] = useState('');
   const [runtimeInfo, setRuntimeInfo] = useState('');
+  const [settingsNotice, setSettingsNotice] = useState<{ message: string; errorCode?: string; retry?: () => void } | null>(null);
   const [logRows, setLogRows] = useState<RecentLogRow[]>([]);
   const [logError, setLogError] = useState<{ code: string; message: string } | null>(null);
   const [logLoaded, setLogLoaded] = useState(false);
@@ -527,8 +529,12 @@ export function SettingsView(props: SettingsViewProps) {
     }
   };
 
+  const notifySettingsFailure = (raw: string, retry: () => void) => {
+    setSettingsNotice({ message: `设置保存失败：${raw}`, errorCode: 'SETTINGS_SAVE_FAILED', retry });
+  };
+
   const saveLlm = async () => {
-    if (!api?.saveSettings) { setLlmError('IPC 未连接，无法保存'); reportError('IPC 未连接，无法保存', { source: '系统设置' }); return; }
+    if (!api?.saveSettings) { setLlmError('IPC 未连接，无法保存'); reportError('IPC 未连接，无法保存', { source: '系统设置' }); notifySettingsFailure('IPC 未连接，无法保存', () => { void saveLlm(); }); return; }
     const nextCustom = active?.kind === 'custom'
       ? [...llm.customProviders.filter((p) => p.id !== llm.providerId), { id: llm.providerId, name: active.name, baseUrl: llm.customBaseUrl, api: llm.customApi }]
       : llm.customProviders;
@@ -547,23 +553,26 @@ export function SettingsView(props: SettingsViewProps) {
         setLlmError(result.error ?? '设置未保存');
         setInfo('设置未保存');
         reportError(result.error ?? '设置未保存', { source: '系统设置' });
+        notifySettingsFailure(result.error ?? '设置未保存', () => { void saveLlm(); });
         return;
       }
       const saved: LlmState = { ...llm, customProviders: nextCustom };
       setLlm(saved);
       setLlmSaved(saved);
       setLlmDirty(false);
+      setSettingsNotice(null);
       setInfo('设置已保存');
     } catch (e) {
       setLlmError('保存失败，请稍后重试');
       reportError(e instanceof Error ? e.message : String(e), { source: '系统设置' });
+      notifySettingsFailure(e instanceof Error ? e.message : '保存失败，请稍后重试', () => { void saveLlm(); });
     } finally {
       setLlmSaving(false);
     }
   };
 
   const saveRuntime = async () => {
-    if (!api?.saveSettings) { setRuntimeError('IPC 未连接，无法保存'); reportError('IPC 未连接，无法保存', { source: '系统设置' }); return; }
+    if (!api?.saveSettings) { setRuntimeError('IPC 未连接，无法保存'); reportError('IPC 未连接，无法保存', { source: '系统设置' }); notifySettingsFailure('IPC 未连接，无法保存', () => { void saveRuntime(); }); return; }
     setRuntimeSaving(true);
     setRuntimeError('');
     try {
@@ -577,14 +586,17 @@ export function SettingsView(props: SettingsViewProps) {
         setRuntimeError(result.error ?? '设置未保存');
         setRuntimeInfo('设置未保存');
         reportError(result.error ?? '设置未保存', { source: '系统设置' });
+        notifySettingsFailure(result.error ?? '设置未保存', () => { void saveRuntime(); });
         return;
       }
       setRuntimeSaved(runtime);
       setRuntimeDirty(false);
+      setSettingsNotice(null);
       setRuntimeInfo('设置已保存');
     } catch (e) {
       setRuntimeError('保存失败，请稍后重试');
       reportError(e instanceof Error ? e.message : String(e), { source: '系统设置' });
+      notifySettingsFailure(e instanceof Error ? e.message : '保存失败，请稍后重试', () => { void saveRuntime(); });
     } finally {
       setRuntimeSaving(false);
     }
@@ -741,6 +753,15 @@ export function SettingsView(props: SettingsViewProps) {
 
   return (
     <>
+    {settingsNotice && (
+      <ErrorNotice
+        message={settingsNotice.message}
+        errorCode={settingsNotice.errorCode}
+        onClose={() => setSettingsNotice(null)}
+        onRetry={settingsNotice.retry}
+        testId="settings-error-notice"
+      />
+    )}
     <SettingsLayout nav={nav}>
       {activePane === 'llm' && (
         <>

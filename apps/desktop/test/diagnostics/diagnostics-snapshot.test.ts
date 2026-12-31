@@ -111,6 +111,29 @@ describe('W4 diagnostics snapshot DTO + privacy health gate', () => {
     }
   });
 
+  it('ignores legacy/unused pending paths (rewrite-journal/redaction-pending) to avoid permanent false blocks', async () => {
+    const dataDir = tempDir();
+    seedDbs(dataDir);
+    mkdirSync(join(dataDir, 'logs'), { recursive: true });
+    mkdirSync(join(dataDir, 'memory'), { recursive: true });
+    writeFileSync(join(dataDir, 'logs', '.rewrite-journal.json'), '{}');
+    writeFileSync(join(dataDir, 'errors.db.redaction-pending.json'), '{}');
+    writeFileSync(join(dataDir, 'audit.db.redaction-pending.json'), '{}');
+    writeFileSync(join(dataDir, 'sessions.db.redaction-pending.json'), '{}');
+    writeFileSync(join(dataDir, 'memory', '.redaction-pending.json'), '{}');
+    const snap = await collectDiagnosticsSnapshot({
+      dataDir,
+      platform: { status: () => ({ state: 'loggedOut' }), managedByPlatform: () => false, diagnostics: () => ({}) },
+      logger: { privacyHealth: () => ({ ok: true, segments: 0 }), hasPendingScrub: () => false, hasBlockingPrivacyCorruption: () => false },
+      errors: { hasPendingScrub: () => false, hasBlockingPrivacyCorruption: () => false },
+      audit: { hasPendingBackfill: () => false, hasBlockingPrivacyCorruption: () => false },
+      memory: { privacyHealthSnapshot: () => ({ privacyJournalFailure: '', pendingPrivacy: false, truthBlocked: false, privacyRecoveryWarnings: [], recoveryWarnings: [], privacyRecoveryFailed: false }) },
+      settings: {},
+    });
+    expect(snap.health.privacyRecoveryFailed).toBe(false);
+    expect(snap.health.privacyRecoveryCodes).toEqual([]);
+  });
+
   it('aggregates privacy failures from pending files/getters but ignores normal -state.json and active truth-batch journal', async () => {
     const dataDir = tempDir();
     seedDbs(dataDir);
@@ -140,8 +163,7 @@ describe('W4 diagnostics snapshot DTO + privacy health gate', () => {
     const cases: Array<[string, () => void, string]> = [
       ['logger', () => writeFileSync(join(dataDir, 'logs', '.scrub-pending.marker'), '{}'), 'logger'],
       ['errors', () => writeFileSync(join(dataDir, 'errors.db.scrub-pending.json'), '{}'), 'errors'],
-      ['audit', () => writeFileSync(join(dataDir, 'audit.db.redaction-pending.json'), '{}'), 'audit'],
-      ['sessions', () => writeFileSync(join(dataDir, 'sessions.db.redaction-pending.json'), '{}'), 'sessions'],
+      ['audit', () => writeFileSync(join(dataDir, 'audit.db.scrub-pending.json'), '{}'), 'audit'],
       ['memory', () => writeFileSync(join(dataDir, 'memory', '.privacy-write-block.json'), '{}'), 'memory'],
       ['register', () => writeFileSync(join(dataDir, 'privacy-register-journal.json'), '{}'), 'register'],
     ];

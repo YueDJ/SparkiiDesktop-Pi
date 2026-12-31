@@ -151,6 +151,23 @@ describe('W6 DiagnosticsExportDialog', () => {
     expect(screen.getByTestId('diagnostics-export-result').textContent).toContain('bundle-ok');
   });
 
+  it('B4: export failure shows new recorded problemCode (and distinguishes target problemCode)', async () => {
+    const api = makeApi({
+      diagnosticsExport: vi.fn(async () => ({
+        ok: false,
+        error: { code: 'DIAG_WORKER_FAILED', message: '诊断包生成失败', retryable: true, problemCode: 'E-DDDDDDDDDDDD' },
+      })),
+    });
+    render(<DiagnosticsExportDialog open initialProblemCode="E-AAAAAAAAAAAA" api={api} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: '导出诊断包' }));
+    const alert = await screen.findByTestId('diagnostics-export-error');
+    expect(alert.textContent).toContain('DIAG_WORKER_FAILED');
+    expect(alert.textContent).toContain('E-DDDDDDDDDDDD');
+    expect(alert.textContent).toContain('目标问题编号');
+    expect(alert.textContent).toContain('E-AAAAAAAAAAAA');
+    expect(screen.getByTestId('diagnostics-export-problem-code').textContent).toBe('E-DDDDDDDDDDDD');
+  });
+
   it('preview blocking disables export and surfaces error; result and cancel callbacks behave', async () => {
     const api = makeApi({
       diagnosticsPreview: vi.fn(async () => preview({ previewToken: '', blocking: { code: 'DIAG_SESSION_NOT_FOUND', message: '所选会话不存在或不可读取' } })),

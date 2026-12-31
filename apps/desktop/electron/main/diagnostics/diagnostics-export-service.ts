@@ -41,7 +41,7 @@ export interface DiagnosticsExportServiceDeps {
   now?: () => number;
   recovery?: () => Promise<void> | void;
   showInFolder?: (filePath: string) => void;
-  recordErrorSafe?: (input: { message: string; source: string; component?: string; errorCode?: string; sessionId?: string }) => void;
+  recordErrorSafe?: (input: { message: string; source: string; component?: string; errorCode?: string; sessionId?: string }) => unknown;
   writeOnStep?: (step: string) => void | Promise<void>;
 }
 
@@ -518,15 +518,26 @@ export class DiagnosticsExportService {
       if (request) {
         await writeExportAudit(this.deps.audit, 'failed', { ...auditInfo, errorCode: code });
       }
+      let failureProblemCode: string | undefined;
       try {
-        this.deps.recordErrorSafe?.({
+        const recorded = this.deps.recordErrorSafe?.({
           message: `诊断包导出失败（${code}）`,
           source: 'main',
           component: 'main',
           errorCode: 'DIAGNOSTICS_EXPORT_FAILED',
-        });
+        }) as { problemCode?: unknown; record?: { problemCode?: unknown } } | undefined;
+        const candidate = recorded?.problemCode ?? recorded?.record?.problemCode;
+        if (typeof candidate === 'string' && PROBLEM_CODE_RE.test(candidate)) failureProblemCode = candidate;
       } catch { /* best effort */ }
-      return { ok: false, error: { code, message: messageForCode(code), retryable: retryableCode(code) } };
+      return {
+        ok: false,
+        error: {
+          code,
+          message: messageForCode(code),
+          retryable: retryableCode(code),
+          ...(failureProblemCode ? { problemCode: failureProblemCode } : {}),
+        },
+      };
     } finally {
       this.exportInFlight = false;
     }

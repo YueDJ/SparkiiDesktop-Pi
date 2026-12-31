@@ -82,7 +82,7 @@ function getService(ctx: IpcContext): DiagnosticsExportService {
     },
     audit: rt.audit as never,
     showInFolder: (filePath) => { try { shell.showItemInFolder(filePath); } catch { /* best effort */ } },
-    recordErrorSafe: (input) => { recordErrorSafe(rt.errors, input); },
+    recordErrorSafe: (input) => recordErrorSafe(rt.errors, input),
     recovery: async () => { try { recoverPendingReplace(rt.dataDir); } catch { /* ignore */ } },
   });
   services.set(key, service);

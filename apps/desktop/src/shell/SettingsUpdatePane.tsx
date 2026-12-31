@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  ErrorNotice,
   Modal,
   SettingsPageHeader,
   SettingsRow,
@@ -88,6 +89,7 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
   const [records, setRecords] = useState<AuditRowLike[] | null>(null);
   const [recordsError, setRecordsError] = useState('');
   const [message, setMessage] = useState('');
+  const [updateNotice, setUpdateNotice] = useState<{ message: string; errorCode?: string; retry?: () => void } | null>(null);
 
   const seedDrafts = (cfg: UpdateSettingsPublic, nextState: UpdateState | null) => {
     setSettings(cfg);
@@ -187,15 +189,24 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
   };
 
   const run = async (label: string, fn?: () => Promise<UpdateActionResult> | undefined) => {
-    if (!fn) { setMessage(`${label}不可用`); return; }
+    const fail = (text: string, errorCode?: string) => {
+      setMessage('');
+      setUpdateNotice({ message: text, ...(errorCode ? { errorCode } : {}), ...(fn ? { retry: () => { setUpdateNotice(null); void run(label, fn); } } : {}) });
+    };
+    if (!fn) { fail(`${label}不可用`, 'UPDATE_UNAVAILABLE'); return; }
     const p = fn();
-    if (!p) { setMessage(`${label}不可用`); return; }
+    if (!p) { fail(`${label}不可用`, 'UPDATE_UNAVAILABLE'); return; }
     setBusy(true);
     try {
       const r = await p;
-      setMessage(r && !r.ok ? (r.message ?? updateFailureText(r.reason) ?? `${label}未完成`) : '');
+      if (r && !r.ok) {
+        fail(r.message ?? updateFailureText(r.reason) ?? `${label}未完成`, r.reason ?? 'UPDATE_FAILED');
+      } else {
+        setUpdateNotice(null);
+        setMessage('');
+      }
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : String(e));
+      fail(e instanceof Error ? e.message : String(e), 'UPDATE_EXCEPTION');
     } finally {
       await refresh();
       setBusy(false);
@@ -234,6 +245,15 @@ export function SettingsUpdatePane({ api, onDirtyChange }: {
   return (
     <>
       <SettingsPageHeader title="软件更新" />
+      {updateNotice && (
+        <ErrorNotice
+          message={updateNotice.message}
+          errorCode={updateNotice.errorCode}
+          onClose={() => setUpdateNotice(null)}
+          onRetry={updateNotice.retry}
+          testId="settings-update-error-notice"
+        />
+      )}
 
       {tampered && (
         <div className="settings-update-alert" role="alert">本地 update-state 校验失败，需手动恢复</div>

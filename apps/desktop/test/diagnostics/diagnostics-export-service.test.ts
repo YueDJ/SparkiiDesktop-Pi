@@ -130,7 +130,10 @@ function makeService(fx: Fixture, over: {
     audit,
     now: over.now,
     showInFolder: (file) => { over.shown?.push(file); },
-    recordErrorSafe: (input) => { over.errors?.push(input as unknown as Record<string, unknown>); },
+    recordErrorSafe: (input) => {
+      over.errors?.push(input as unknown as Record<string, unknown>);
+      return { record: { problemCode: 'E-123456789ABC' } };
+    },
   });
   return { service, captured, appended, getDest: () => dest, setDest: (p: string) => { dest = p; } };
 }
@@ -245,6 +248,7 @@ describe('W5 diagnostics export service previewToken + export flow', () => {
     const failed = await service.export({ request: { range: '24h' }, previewToken: p.previewToken });
     expect(failed.ok).toBe(false);
     expect(failed.error?.code).toBe('DIAG_WORKER_FAILED');
+    expect(failed.error?.problemCode).toBe('E-123456789ABC');
     expect(appended.at(-1)).toMatchObject({ action: 'diagnostics.bundle.failed', payloadSummary: expect.stringContaining('DIAG_WORKER_FAILED') });
     failWorker = false;
     let retryPath = '';
