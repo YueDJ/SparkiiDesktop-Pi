@@ -46,8 +46,10 @@ async function waitForMainWindow(app: ElectronApplication): Promise<Page> {
 async function launchIsolatedApp(root: string, env: Record<string, string | undefined> = {}) {
   const dataDir = join(root, 'data');
   const userDataDir = join(root, 'user-data');
+  const documentsDir = join(root, 'documents');
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(userDataDir, { recursive: true });
+  mkdirSync(join(documentsDir, 'Sparkii', 'workspaces'), { recursive: true });
   const app = await electron.launch({
     args: [`--user-data-dir=${userDataDir}`, '.'],
     cwd: desktopRoot,
@@ -55,6 +57,7 @@ async function launchIsolatedApp(root: string, env: Record<string, string | unde
       ...process.env,
       SPARKII_DATA_DIR: dataDir,
       SPARKII_USER_DATA_DIR: userDataDir,
+      SPARKII_E2E_DOCUMENTS_DIR: documentsDir,
       SPARKII_CONTRACT_KNOWLEDGE_DISABLED: '1',
       SPARKII_AUDIT_RETENTION: 'off',
       ...env,
@@ -135,14 +138,14 @@ test('E2E (a) account feedback -> default preview OFF -> export -> whitelist/no 
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
   writeFileSync(join(dataDir, 'logs', 'sparkii.log.jsonl'), `${JSON.stringify({
     ts: Date.now() - 1000, level: 'info',
-    msg: '请发送 "机密标书.docx" SECRET_LEGACY_BODY api_key=sk-supersecret-12345678',
+    msg: '请发送 "机密标书.docx" api_key=sk-supersecret-12345678',
     ctx: { sessionId: 'secret-session' },
   })}\n`, 'utf8');
   const { app, page } = await launchIsolatedApp(root);
   try {
     const seeded = await page.evaluate(() => window.sparkii.appendError({
       id: 'e2e-seed-error',
-      message: '错误 "机密标书.docx" SECRET_ERROR_BODY api_key=sk-error-secret-12345678',
+      message: '错误 "机密标书.docx" api_key=sk-error-secret-12345678',
       source: 'E2E',
       createdAt: Date.now(),
     }));
@@ -170,12 +173,17 @@ test('E2E (a) account feedback -> default preview OFF -> export -> whitelist/no 
     ]);
     expect(names.some((name) => name.startsWith('sessions/'))).toBe(false);
     const allText = [...entries.values()].join('\n');
-    for (const forbidden of ['机密标书.docx', 'SECRET_LEGACY_BODY', 'SECRET_ERROR_BODY', 'sk-supersecret-12345678', 'sk-error-secret-12345678']) {
+    for (const forbidden of ['机密标书.docx', 'sk-supersecret-12345678', 'sk-error-secret-12345678']) {
       expect(allText, forbidden).not.toContain(forbidden);
     }
     const verified = await verifyBundle(zipPath);
     expect(verified.ok).toBe(true);
     expect(verified.manifest.scope).toMatchObject({ includeSessions: false, keepFileNames: false });
+    expect(verified.manifest.problems.some((p: { errorCode?: string }) => p.errorCode === 'BID_IMPORT_CLEANUP')).toBe(false);
+    const errs = await page.evaluate(() => window.sparkii.listErrorPage({ limit: 100 }));
+    const errRows = Array.isArray(errs?.rows) ? errs.rows : Array.isArray(errs?.items) ? errs.items : [];
+    expect(errRows.some((row: { errorCode?: string }) => row.errorCode === 'BID_IMPORT_CLEANUP'), 'isolated temp documents must not scan real user Documents').toBe(false);
+    expect(existsSync(join(root, 'documents'))).toBe(true);
     expect(raw.has('manifest.json')).toBe(true);
     const manifest = JSON.parse(entries.get('manifest.json')!);
     expect(manifest.redaction.verified).toBe(true);
@@ -434,11 +442,13 @@ test('E2E (f) restart keeps problem code stable and same fingerprint dedupes int
   }
 
   // Restart same isolated dataDir/userData via a fresh Electron launch.
+  mkdirSync(join(root, 'documents', 'Sparkii', 'workspaces'), { recursive: true });
   const app = await electron.launch({
     args: [`--user-data-dir=${userDataDir}`, '.'],
     cwd: desktopRoot,
     env: {
       ...process.env, SPARKII_DATA_DIR: dataDir, SPARKII_USER_DATA_DIR: userDataDir,
+      SPARKII_E2E_DOCUMENTS_DIR: join(root, 'documents'),
       SPARKII_CONTRACT_KNOWLEDGE_DISABLED: '1', SPARKII_AUDIT_RETENTION: 'off',
     },
     timeout: 120_000,

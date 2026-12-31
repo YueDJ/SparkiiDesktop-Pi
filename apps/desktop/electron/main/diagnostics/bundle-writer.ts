@@ -326,11 +326,23 @@ export function recoverPendingReplace(
   opts: { backupDirs?: string[] } = {},
 ): { action: string; recovered: boolean } {
   const journalFile = journalPathFor(dataDir);
+  const backupDirs = new Set(opts.backupDirs ?? []);
   let result: { action: string; recovered: boolean } = { action: 'none', recovered: false };
   if (existsSync(journalFile)) {
     let journal: PendingReplaceJournal | null = null;
     try { journal = validateJournal(JSON.parse(readFileSync(journalFile, 'utf8'))); } catch { journal = null; }
     if (!journal) {
+      // Even when the journal JSON is corrupted/truncated, salvage any target/partial/bak paths still present in
+      // the raw text so production callers do not need to know every previous save directory for orphan cleanup.
+      try {
+        const raw = readFileSync(journalFile, 'utf8');
+        for (const match of raw.matchAll(/"(?:target|partial|bak)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) {
+          try {
+            const decoded = JSON.parse(`"${match[1]}"`) as string;
+            if (decoded) backupDirs.add(dirname(decoded));
+          } catch { /* ignore malformed path fragment */ }
+        }
+      } catch { /* ignore unreadable journal */ }
       removeFileQuiet(journalFile);
       result = { action: 'journal-invalid-cleaned', recovered: false };
     } else {
@@ -392,7 +404,7 @@ export function recoverPendingReplace(
     }
   }
   const cleanOrphanPartials = result.action === 'none' || result.action === 'journal-invalid-cleaned';
-  for (const dir of opts.backupDirs ?? []) {
+  for (const dir of backupDirs) {
     try {
       if (!existsSync(dir)) continue;
       for (const name of readdirSync(dir)) {

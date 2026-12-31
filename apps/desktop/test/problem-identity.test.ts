@@ -164,6 +164,10 @@ describe('C-11 shared credential shapes (bare sk- parity)', () => {
     expect(normalizeMessageTemplate('token sk-12345678 end')).toBe('token <REDACTED> end');
     expect(normalizeMessageTemplate('Bearer tok_zzz')).toBe('<REDACTED>');
     expect(normalizeMessageTemplate('postgres://user:pass@db.example.com/x')).toContain('<REDACTED>');
+    const colonPassword = normalizeMessageTemplate('postgres://user:abc:def:ghi@db.example.com/x');
+    expect(colonPassword).toContain('<REDACTED>');
+    for (const part of ['abc', 'def', 'ghi']) expect(colonPassword).not.toContain(part);
+    expect(normalizeMessageTemplate('api_key=<REDACTED>')).toBe('api_key=<REDACTED>');
     expect(normalizeMessageTemplate('api_key=supersecret')).toBe('api_key=<REDACTED>');
   });
 });

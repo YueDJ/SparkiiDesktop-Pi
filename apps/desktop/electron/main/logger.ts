@@ -1892,19 +1892,23 @@ export class Logger {
       const size = Number(info.size);
       const maxSegmentBudget = Math.min(size, maxBytes - bytesRead);
       if (maxSegmentBudget <= 0) { truncated = true; break; }
-      // Read the tail incrementally (start 128 KiB) so we do not over-read/scan 1 MiB for normal 100-row queries.
-      let sliceLen = Math.min(maxSegmentBudget, 128 * 1024);
+      // Read the tail incrementally (start 128 KiB) WITHOUT re-reading earlier bytes: each expansion reads only
+      // the newly prepended earlier chunk, and total physical read bytes are bounded by maxSegmentBudget/1MiB.
+      let targetLen = Math.min(maxSegmentBudget, 128 * 1024);
+      let loadedLen = 0;
+      let data = Buffer.alloc(0);
       let segmentRows: RecentLogRow[] = [];
       let usedBytes = 0;
       for (;;) {
-        const start = size - sliceLen;
-        const buffer = Buffer.allocUnsafe(sliceLen);
+        const chunkLen = targetLen - loadedLen;
+        const start = size - targetLen;
+        const buffer = Buffer.allocUnsafe(chunkLen);
         let fd: number | null = null;
         let offset = 0;
         try {
           fd = openSync(segment.path, 'r');
-          while (offset < sliceLen) {
-            const read = readSync(fd, buffer, offset, sliceLen - offset, start + offset);
+          while (offset < chunkLen) {
+            const read = readSync(fd, buffer, offset, chunkLen - offset, start + offset);
             if (read <= 0) break;
             offset += read;
           }
@@ -1913,18 +1917,21 @@ export class Logger {
         } finally {
           if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
         }
-        let data = buffer.subarray(0, offset);
+        data = data.length === 0 ? buffer.subarray(0, offset) : Buffer.concat([buffer.subarray(0, offset), data], offset + data.length);
+        loadedLen = targetLen;
+        usedBytes = loadedLen;
+        let parseData = data;
         if (start > 0) {
-          const nl = data.indexOf(0x0a);
-          if (nl < 0) data = data.subarray(data.length);
-          else data = data.subarray(nl + 1);
+          const nl = parseData.indexOf(0x0a);
+          if (nl < 0) parseData = parseData.subarray(parseData.length);
+          else parseData = parseData.subarray(nl + 1);
         }
         const local: RecentLogRow[] = [];
-        let lineEnd = data.length;
+        let lineEnd = parseData.length;
         while (lineEnd > 0 && selected.length + local.length < limit) {
-          const newlineAt = data.lastIndexOf(0x0a, lineEnd - 1);
+          const newlineAt = parseData.lastIndexOf(0x0a, lineEnd - 1);
           const lineStart = newlineAt + 1;
-          let lineBytes = data.subarray(lineStart, lineEnd);
+          let lineBytes = parseData.subarray(lineStart, lineEnd);
           lineEnd = newlineAt < 0 ? 0 : newlineAt;
           if (lineBytes.length > 0 && lineBytes[lineBytes.length - 1] === 0x0d) lineBytes = lineBytes.subarray(0, lineBytes.length - 1);
           if (lineBytes.length === 0) continue;
@@ -1943,11 +1950,9 @@ export class Logger {
           local.push(row);
         }
         segmentRows = local;
-        if (selected.length + segmentRows.length >= limit || sliceLen >= maxSegmentBudget || start === 0) {
-          usedBytes = sliceLen;
-          break;
-        }
-        sliceLen = Math.min(maxSegmentBudget, sliceLen * 2);
+        if (selected.length + segmentRows.length >= limit || loadedLen >= maxSegmentBudget || start === 0) break;
+        targetLen = Math.min(maxSegmentBudget, loadedLen * 2);
+        if (targetLen <= loadedLen) break;
       }
       bytesRead += usedBytes;
       if (usedBytes < size) truncated = true;

@@ -1,4 +1,5 @@
 import { dialog, app, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { documentsDir } from '../documents-dir.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
@@ -2598,7 +2599,7 @@ async function openOrCreateSession(
     if (!profileId) throw new Error('profileId is required');
     const requestedPath = context.workspacePath?.trim();
     const workspacePath = requestedPath
-      || allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
+      || allocateAutoWorkspace(documentsDir(), profileId).workspacePath;
     const autoAllocated = !requestedPath;
     const workspaceKind = requestedPath
       ? (context.workspaceKind === 'user' ? 'user' : 'auto')
@@ -2872,7 +2873,7 @@ const bidImportHost: BidImportHost = {
     openExisting: (sessionId) => { notifyContextOpened(BID_IMPORT_AGENT, sessionId); },
     createSession: async ({ agentId, promptContext, files }) => {
       // 先分配工作区（import 永远走 auto 分配），再建会话：fenced 写盘要求会话先存在。
-      const allocation = allocateAutoWorkspace(app.getPath('documents'), agentId);
+      const allocation = allocateAutoWorkspace(documentsDir(), agentId);
       const workspacePath = allocation.workspacePath;
       let sessionId = '';
       let contextDir = '';
@@ -2989,7 +2990,7 @@ const bidImportHost: BidImportHost = {
 const bidImporter = createBidImportCommand(bidImportHost);
 const reportImportOrphans = (): void => {
     try {
-      const workspacesRoot = join(app.getPath('documents'), 'Sparkii', 'workspaces', BID_IMPORT_AGENT);
+      const workspacesRoot = join(documentsDir(), 'Sparkii', 'workspaces', BID_IMPORT_AGENT);
       const orphans = findOrphanImportWorkspaces({
         workspacesRoot,
         sessionWorkspacePaths: rt.chatSessions.list()

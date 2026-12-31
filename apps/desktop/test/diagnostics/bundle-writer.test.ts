@@ -270,12 +270,18 @@ describe('W5 bundle-writer crash safety', () => {
     expect(existsSync(partial2)).toBe(false);
     expect(existsSync(target2)).toBe(false);
 
-    // Invalid journal + orphan partial in known target dir must not leave sensitive residue.
+    // Invalid/truncated journal still exposes target partial dir in raw text -> cleanup without caller backupDirs.
     const orphanPartial = join(outDir, '.b13.partial');
     writeFileSync(orphanPartial, 'sensitive-partial');
+    writeFileSync(join(dataDir, 'diagnostics', 'pending-replace.json'), `{"bundleId":"b13","target":${JSON.stringify(target)},"partial":${JSON.stringify(orphanPartial)}`);
+    expect(recoverPendingReplace(dataDir).action).toBe('journal-invalid-cleaned');
+    expect(existsSync(orphanPartial)).toBe(false);
+    // Explicit backupDirs path remains supported for fully unparseable journal text.
+    const orphan2 = join(outDir, '.b14.partial');
+    writeFileSync(orphan2, 'sensitive-partial-2');
     writeFileSync(join(dataDir, 'diagnostics', 'pending-replace.json'), '{invalid');
     expect(recoverPendingReplace(dataDir, { backupDirs: [outDir] }).action).toBe('journal-invalid-cleaned');
-    expect(existsSync(orphanPartial)).toBe(false);
+    expect(existsSync(orphan2)).toBe(false);
   });
 
   it('throws DiagnosticsSourceError-compatible codes on expected size mismatch', async () => {

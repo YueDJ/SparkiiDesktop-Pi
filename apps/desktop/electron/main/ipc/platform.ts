@@ -23,6 +23,7 @@ import { type TaskGrant } from '@sparkii/approval';
 import type { TaskAdmissionToken } from '../security/task-lifecycle.js';
 
 import type { IpcContext } from './context.js';
+import { documentsDir } from '../documents-dir.js';
 
 export function createPlatformIpcRegistrars(ctx: IpcContext): Record<string, () => void> {
 type OpenSession = {
@@ -459,7 +460,7 @@ type UpdateServiceLike = {
             ? input.workspacePath
             : undefined;
           const workspacePath = requestedWorkspace
-            ?? allocateAutoWorkspace(app.getPath('documents'), profileId).workspacePath;
+            ?? allocateAutoWorkspace(documentsDir(), profileId).workspacePath;
           let activeWorkflowSessionId: string | undefined;
           const routeAction: WorkflowRunHooks['routeAction'] = createWorkflowRouteAction({
             getActiveSessionId: () => activeWorkflowSessionId,
@@ -520,7 +521,7 @@ type UpdateServiceLike = {
               return true;
             },
             routeAction,
-          }, app.getPath('documents'));
+          }, documentsDir());
           return { ok: true, sessionId };
         });
     },

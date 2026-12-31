@@ -1,7 +1,7 @@
 // W5/W6 diagnostics previewToken + export service (main process only; save dialog in main).
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   PREVIEW_PROBLEMS_MAX, PREVIEW_TOKEN_MAX, PREVIEW_TOKEN_TTL_MS, PROBLEM_CODE_RE, PROBLEM_WINDOW_MAX_MS,
   PROBLEM_WINDOW_PAD_MS, SESSION_FILES_MAX, SESSION_ID_RE, TRACE_ID_RE, isValidSessionId,
@@ -161,6 +161,7 @@ export class DiagnosticsExportService {
   private readonly piAgentDir: string;
   private readonly tokens = new Map<string, PreviewTokenRecord>();
   private readonly recentBundles = new Map<string, string>();
+  private readonly knownSaveDirs = new Set<string>();
   private exportInFlight = false;
   private worker: DiagnosticsWorkerLike | null;
   private readonly ownsWorker: boolean;
@@ -432,7 +433,7 @@ export class DiagnosticsExportService {
       if (sessions.blocking) throw new DiagnosticsSourceError('DIAG_SESSION_NOT_FOUND');
       tokenRecord.state = 'in_flight';
       try { await this.deps.recovery?.(); } catch { /* snapshot gate above remains authoritative */ }
-      recoverPendingReplace(this.dataDir);
+      recoverPendingReplace(this.dataDir, { backupDirs: [...this.knownSaveDirs] });
       sweepStaleStaging(this.dataDir);
 
       const bundleId = randomBytes(16).toString('hex');
@@ -450,6 +451,8 @@ export class DiagnosticsExportService {
         return { ok: false, canceled: true, bundleId, error: { code: 'DIAG_CANCELED', message: messageForCode('DIAG_CANCELED'), retryable: true } };
       }
 
+      this.knownSaveDirs.add(dirname(savePath.filePath));
+      recoverPendingReplace(this.dataDir, { backupDirs: [dirname(savePath.filePath)] });
       const staging = createDiagnosticsStaging(this.dataDir);
       stagingDir = staging.dir;
       const result = await this.worker!.runExport({
@@ -488,6 +491,7 @@ export class DiagnosticsExportService {
       stagingDir = '';
       tokenRecord.state = 'used';
       this.recentBundles.set(bundleId, savePath.filePath);
+      this.knownSaveDirs.add(dirname(savePath.filePath));
       while (this.recentBundles.size > 64) {
         const first = this.recentBundles.keys().next();
         if (first.done) break;
@@ -549,6 +553,10 @@ export class DiagnosticsExportService {
       .filter((item) => isValidSessionId(item.sessionId) && Number.isFinite(item.updatedAt))
       .map((item) => ({ sessionId: item.sessionId, updatedAt: item.updatedAt }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  knownSaveDirsSnapshot(): string[] {
+    return [...this.knownSaveDirs];
   }
 
   async listExports(limit = 5): Promise<DiagnosticsExportRecord[]> {

@@ -2,6 +2,7 @@ import { app, dialog, ipcMain, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IpcContext } from './context.js';
+import { documentsDir } from '../documents-dir.js';
 import { loadSettings } from '../settings.js';
 import { recordErrorSafe } from '../error-store.js';
 import { collectDiagnosticsSnapshot } from '../diagnostics/diagnostics-snapshot.js';
@@ -67,7 +68,7 @@ function getService(ctx: IpcContext): DiagnosticsExportService {
     },
     showSaveDialog: async (defaultName: string) => {
       let defaultDir = '';
-      try { defaultDir = app.getPath('documents'); } catch { defaultDir = ''; }
+      try { defaultDir = documentsDir(); } catch { defaultDir = ''; }
       const options: import('electron').SaveDialogOptions = {
         title: '保存诊断包',
         defaultPath: defaultDir ? join(defaultDir, defaultName) : defaultName,
@@ -83,7 +84,7 @@ function getService(ctx: IpcContext): DiagnosticsExportService {
     audit: rt.audit as never,
     showInFolder: (filePath) => { try { shell.showItemInFolder(filePath); } catch { /* best effort */ } },
     recordErrorSafe: (input) => recordErrorSafe(rt.errors, input),
-    recovery: async () => { try { recoverPendingReplace(rt.dataDir); } catch { /* ignore */ } },
+    recovery: async () => { try { recoverPendingReplace(rt.dataDir, { backupDirs: service.knownSaveDirsSnapshot() }); } catch { /* ignore */ } },
   });
   services.set(key, service);
   return service;

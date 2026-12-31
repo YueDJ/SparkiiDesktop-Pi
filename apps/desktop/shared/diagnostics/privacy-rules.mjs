@@ -19,13 +19,14 @@ export const CREDENTIAL_SHAPES = Object.freeze([
   },
   {
     id: 'assignment',
-    regex: /\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*[^\s,;]+/gi,
+    // Quoted values keep internal spaces/colons; unquoted values stop at whitespace, comma/semicolon, or JSON closing quotes/braces.
+    regex: /\b(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*(?:"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}'|[^\s,;}"']{1,512})/gi,
     replace: (match, key, marker) => `${key}=${marker}`,
   },
   {
     id: 'userinfo',
     // Bounded userinfo lengths avoid O(n^2) regex backtracking on long log lines while covering real URLs.
-    regex: /\b(?:[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/)?[A-Za-z0-9._%+-]{1,64}:[^@\s:]{1,64}@[A-Za-z0-9.-]{1,128}\b/g,
+    regex: /\b(?:[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/)?[A-Za-z0-9._%+-]{1,64}:[^\s@]{1,128}@[A-Za-z0-9.-]{1,128}\b/g,
     replace: (match, _key, marker) => marker,
   },
 ]);
@@ -39,7 +40,7 @@ export function scrubCredentialShapes(text, marker = '<REDACTED>') {
   return output;
 }
 
-const ALREADY_REDACTED_RE = /(?:[:=]\s*)?(?:<REDACTED>|<[A-Z]+>|\[已删除\]|\[REDACTED\]|\[removed\])$/;
+const ALREADY_REDACTED_RE = /(?:[:=]\s*)(?:<REDACTED>|<[A-Z]+>|\[已删除\]|\[REDACTED\]|\[removed\])(?:\\?["']|[}\])])?$/;
 
 export function findCredentialMatches(text) {
   const source = String(text ?? '');

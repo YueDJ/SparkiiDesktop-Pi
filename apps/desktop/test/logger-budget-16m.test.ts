@@ -8,6 +8,74 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const SEGMENT_BYTES = 16 * 1024 * 1024;
 const SEGMENTS = 5;
 const dirs: string[] = [];
+
+interface FsSyncProbe {
+  enabled: boolean;
+  logsDir: string;
+  readCalls: number;
+  readBytes: number;
+  writeCalls: number;
+  rewriteCalls: number;
+  opened: Map<number, string>;
+}
+function installFsSyncProbe(): FsSyncProbe {
+  const probe: FsSyncProbe = { enabled: false, logsDir: '', readCalls: 0, readBytes: 0, writeCalls: 0, rewriteCalls: 0, opened: new Map() };
+  (globalThis as unknown as { __sparkiiFsSyncProbe?: FsSyncProbe }).__sparkiiFsSyncProbe = probe;
+  vi.doMock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    const G = (globalThis as unknown as { __sparkiiFsSyncProbe?: FsSyncProbe }).__sparkiiFsSyncProbe!;
+    const isHist = (value: unknown): value is string => typeof value === 'string'
+      && G.logsDir !== '' && value.startsWith(G.logsDir) && /sparkii\.log\.\d+\.jsonl$/.test(value);
+    const activeLog = (value: unknown): boolean => typeof value === 'string' && G.logsDir !== ''
+      && value === join(G.logsDir, 'sparkii.log.jsonl');
+    return {
+      ...actual,
+      openSync: (path: Parameters<typeof actual.openSync>[0], ...rest: unknown[]) => {
+        const fd = (actual.openSync as (...args: unknown[]) => number)(path, ...rest);
+        if (G.enabled && isHist(path)) G.opened.set(fd, path);
+        return fd;
+      },
+      closeSync: (fd: number) => {
+        G.opened.delete(fd);
+        return actual.closeSync(fd);
+      },
+      readSync: (fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | bigint | null) => {
+        if (G.enabled && G.opened.has(fd)) {
+          G.readCalls += 1;
+          G.readBytes += length;
+        }
+        return actual.readSync(fd, buffer, offset, length, position as never);
+      },
+      readFileSync: (path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+        const out = (actual.readFileSync as (...args: unknown[]) => string | Buffer)(path, ...rest);
+        if (G.enabled && isHist(path)) {
+          G.readCalls += 1;
+          G.readBytes += Buffer.isBuffer(out) ? out.length : Buffer.byteLength(String(out), 'utf8');
+        }
+        return out;
+      },
+      writeFileSync: (path: Parameters<typeof actual.writeFileSync>[0], ...rest: unknown[]) => {
+        if (G.enabled && isHist(path)) G.writeCalls += 1;
+        return (actual.writeFileSync as (...args: unknown[]) => void)(path, ...rest);
+      },
+      renameSync: (from: Parameters<typeof actual.renameSync>[0], to: Parameters<typeof actual.renameSync>[1]) => {
+        // Active -> historical rename is the allowed O(1) freeze at pending creation; only rewriting an
+        // existing historical segment counts as a historical rewrite.
+        const activeFreeze = activeLog(from) && isHist(to);
+        if (G.enabled && !activeFreeze && (isHist(from) || isHist(to))) G.rewriteCalls += 1;
+        return actual.renameSync(from, to);
+      },
+    };
+  });
+  return probe;
+}
+function resetProbe(probe: FsSyncProbe): void {
+  probe.readCalls = 0;
+  probe.readBytes = 0;
+  probe.writeCalls = 0;
+  probe.rewriteCalls = 0;
+  probe.opened.clear();
+}
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'sparkii-logger-budget-'));
   dirs.push(dir);
@@ -15,7 +83,9 @@ function tempDir(): string {
 }
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.doUnmock('node:fs');
   vi.resetModules();
+  delete (globalThis as unknown as { __sparkiiFsSyncProbe?: FsSyncProbe }).__sparkiiFsSyncProbe;
   for (const dir of dirs.splice(0)) { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* best effort */ } }
 });
 
@@ -53,9 +123,13 @@ function cpuMsSince(start: NodeJS.CpuUsage): number {
 describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
   it('clean startup: Logger construct+first write <=50ms, zero historical read/rewrite before first paint, recentLogs(100) <=100ms/<=1MiB', async () => {
     vi.resetModules();
+    const probe = installFsSyncProbe();
     const { Logger, markFirstPaint } = await import('../electron/main/logger.js');
     const logsDir = join(tempDir(), 'logs');
     const before = writeLargeLogFixture(logsDir);
+    probe.logsDir = logsDir;
+    probe.enabled = true;
+    resetProbe(probe);
 
     const tStart = performance.now();
     const cpuStart = process.cpuUsage();
@@ -63,7 +137,10 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     await logger.log({ level: 'info', msg: 'first write after startup', ctx: { sessionId: 'kept-session' } });
     const startupMs = performance.now() - tStart;
     const startupCpuMs = cpuMsSince(cpuStart);
-    expect(startupCpuMs, `startupCpu=${startupCpuMs.toFixed(2)}ms wall=${startupMs.toFixed(2)}ms`).toBeLessThanOrEqual(50);
+    expect(startupMs, `startupWall=${startupMs.toFixed(2)}ms cpu=${startupCpuMs.toFixed(2)}ms`).toBeLessThanOrEqual(50);
+    expect(probe.readCalls, 'no historical sync read before first paint').toBe(0);
+    expect(probe.readBytes, 'no historical sync read bytes before first paint').toBe(0);
+    expect(probe.writeCalls + probe.rewriteCalls, 'no historical rewrite before first paint').toBe(0);
 
     // No historical segment was read/rewritten synchronously (bytes/mtime unchanged).
     for (const [file, prev] of Object.entries(before)) {
@@ -72,25 +149,39 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
       expect(now.mtimeMs, file).toBe(prev.mtimeMs);
     }
 
+    await logger.log({ level: 'info', msg: 'postgres://user:abc:def:ghi@db.example.com/app', ctx: { sessionId: 'kept-session' } });
     // Warm once (JIT/first-touch) then take the best of 3 bounded calls to stay stable under loaded CI.
     await logger.recentLogs({ limit: 1 });
     let recentMs = Number.POSITIVE_INFINITY;
     let recent: Awaited<ReturnType<typeof logger.recentLogs>> | null = null;
     for (let trial = 0; trial < 3; trial += 1) {
+      resetProbe(probe);
       const recentStart = performance.now();
       recent = await logger.recentLogs({ limit: 100 });
       recentMs = Math.min(recentMs, performance.now() - recentStart);
+      expect(probe.readBytes, 'recentLogs actual read bytes <= 1MiB').toBeLessThanOrEqual(1024 * 1024);
+      expect(probe.readCalls, 'recentLogs uses bounded tail read').toBeGreaterThan(0);
     }
     expect(recent?.ok).toBe(true);
     if (!recent || !recent.ok) return;
     expect(recent.rows.length).toBeGreaterThan(0);
     expect(recent.rows.length).toBeLessThanOrEqual(100);
+    const rowsText = JSON.stringify(recent.rows);
+    for (const part of ['abc', 'def', 'ghi']) expect(rowsText).not.toContain(part);
     expect(recentMs, `recentLogsBestOf3=${recentMs.toFixed(2)}ms`).toBeLessThanOrEqual(100);
+    // Worst-case from/to filter matches nothing: must still stop at the 1MiB total read budget.
+    resetProbe(probe);
+    const filtered = await logger.recentLogs({ limit: 100, from: 9_999_999_999_999, to: 9_999_999_999_999 });
+    expect(filtered.ok).toBe(true);
+    if (filtered.ok) expect(filtered.rows).toEqual([]);
+    expect(probe.readBytes, 'filtered recentLogs read bytes <= 1MiB').toBeLessThanOrEqual(1024 * 1024);
+    probe.enabled = false;
     markFirstPaint();
   }, 60_000);
 
   it('MemoryService pending startup uses deferred logger sink: <=100ms logger slice, zero historical rewrite before first paint, flush yields and removes target', async () => {
     vi.resetModules();
+    const probe = installFsSyncProbe();
     const { Logger, markFirstPaint } = await import('../electron/main/logger.js');
     const { MemoryService } = await import('../electron/main/memory/service.js');
     const dataDir = tempDir();
@@ -98,6 +189,9 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     const targetSession = 'removed-budget-session';
     const secret = 'BUDGET_SECRET_TARGET_0123456789';
     const before = writeLargeLogFixture(logsDir, { targetSession, secret, msgPad: 50_000 });
+    probe.logsDir = logsDir;
+    probe.enabled = true;
+    resetProbe(probe);
     writeFileSync(join(logsDir, 'sparkii.log.jsonl'), `${JSON.stringify({ ts: 300, level: 'info', msg: `active target ${secret}`, ctx: { sessionId: targetSession } })}\n`, { mode: 0o600 });
 
     const pendingDir = join(dataDir, 'memory', 'privacy-pending');
@@ -136,6 +230,10 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     expect(deferredSyncCpuMs, `deferredSyncCpu=${deferredSyncCpuMs.toFixed(2)}ms wall=${deferredSyncMs.toFixed(2)}ms`).toBeLessThanOrEqual(100);
     expect(loggerConstructMs + deferredSyncCpuMs, `loggerConstructor=${loggerConstructMs.toFixed(2)}ms deferredSyncCpu=${deferredSyncCpuMs.toFixed(2)}ms`).toBeLessThanOrEqual(100);
     expect(memoryStartupMs, `MemoryService startup total (incl. store baseline)=${memoryStartupMs.toFixed(2)}ms`).toBeLessThanOrEqual(2000);
+    expect(probe.readCalls, 'Memory pending startup: no historical sync read before first paint').toBe(0);
+    expect(probe.readBytes, 'Memory pending startup: no historical sync read bytes before first paint').toBe(0);
+    expect(probe.writeCalls + probe.rewriteCalls, 'Memory pending startup: no historical rewrite before first paint').toBe(0);
+    probe.enabled = false;
     expect(logger.privacyHealth().pending).toBe(true);
 
     // Historical 5×16MiB bytes/mtime unchanged before first paint (no eager full rewrite/read).
@@ -201,10 +299,14 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
 
   it('onSecret/registerSecretWithJournal keeps the synchronous slice bounded and removes secret after background flush', async () => {
     vi.resetModules();
+    const probe = installFsSyncProbe();
     const { Logger, markFirstPaint } = await import('../electron/main/logger.js');
     const logsDir = join(tempDir(), 'logs');
     const secret = 'ON_SECRET_BUDGET_SECRET_987654321';
     const before = writeLargeLogFixture(logsDir, { targetSession: 'kept-session', msgPad: 7000 });
+    probe.logsDir = logsDir;
+    probe.enabled = true;
+    resetProbe(probe);
     const logger = new Logger(logsDir, false);
     await logger.log({ level: 'info', msg: `holds ${secret}`, ctx: { sessionId: 'kept-session' } });
 
@@ -215,6 +317,9 @@ describe('B3 logger-budget-16m (5×16MiB fixture, PLAN §9.3)', () => {
     const syncCpuMs = cpuMsSince(c);
     expect(res.ok).toBe(true);
     expect(syncCpuMs, `onSecret syncCpu=${syncCpuMs.toFixed(2)}ms wall=${syncMs.toFixed(2)}ms`).toBeLessThanOrEqual(100);
+    expect(probe.readCalls, 'onSecret: no historical sync read before first paint').toBe(0);
+    expect(probe.writeCalls + probe.rewriteCalls, 'onSecret: no historical rewrite before first paint').toBe(0);
+    probe.enabled = false;
     for (const [file, prev] of Object.entries(before)) {
       const now = statSync(file);
       expect(now.size, file).toBe(prev.size);

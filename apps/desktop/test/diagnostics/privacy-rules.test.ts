@@ -78,6 +78,38 @@ describe('shared diagnostics privacy rules / path fold (W1)', () => {
     expect(findPrivacyViolations(keptPath, { domain: 'sessions', keepFileNames: true })).toEqual([]);
   });
 
+  it('B1/r2 userinfo with colon-containing passwords scrubs the whole credential from the scheme/user start', () => {
+    const inputs = [
+      'postgres://user:abc:def:ghi@db.example.com/app',
+      'user:abc:def@host/path',
+      'https://alice:p:a:s:s@proxy.example.com/x',
+    ];
+    for (const input of inputs) {
+      const scrubbed = scrubCredentialShapes(input, '<REDACTED>');
+      expect(scrubbed, input).toContain('<REDACTED>');
+      for (const part of ['abc', 'def', 'ghi', 'p:a:s:s', 'alice:']) expect(scrubbed, input).not.toContain(part);
+      expect(findPrivacyViolations(input, { domain: 'data' }).some((v) => v.rule === 'credential'), input).toBe(true);
+      expect(findPrivacyViolations(scrubbed, { domain: 'data' }), scrubbed).toEqual([]);
+    }
+  });
+
+  it('B2/r2 JSON closing delimiters do not turn already-redacted assignments into credentials; raw secrets still fail closed', () => {
+    const safe = [
+      'api_key=[已删除]',
+      '{"messageTemplate":"错误 \\"<QUOTED>\\" api_key=[已删除]"}',
+      '{"messageTemplate":"错误 \\"<QUOTED>\\" api_key=<REDACTED>"}',
+      '{"x":"password=[已删除]"}',
+      'token=<REDACTED>"}',
+    ];
+    for (const input of safe) {
+      expect(findPrivacyViolations(input, { domain: 'data' }), input).toEqual([]);
+    }
+    for (const input of ['api_key=supersecret', '{"x":"api_key=supersecret"}', 'password="real secret"', 'token=<REDACTED>real']) {
+      expect(findPrivacyViolations(input, { domain: 'data' }).some((v) => v.rule === 'credential'), input).toBe(true);
+    }
+    expect(scrubCredentialShapes('{"x":"api_key=supersecret"}', '<REDACTED>')).toContain('api_key=<REDACTED>"');
+  });
+
   it('folds known roots, generic paths, and filenames; keepFileNames only applies to sessions text', () => {
     const opts = {
       dataDir: 'C:\\Users\\alice\\AppData\\Local\\SparkiiDesktop\\data',

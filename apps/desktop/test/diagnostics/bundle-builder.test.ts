@@ -332,6 +332,24 @@ describe('W5 bundle-builder + verify-bundle', () => {
     await expect(verifyBundle(leakedPath)).rejects.toThrow();
   });
 
+  it('B2/r2 accepts already-redacted assignment templates in JSONL and verify passes; raw secrets are scrubbed', async () => {
+    const rows = [
+      problemRow(1, { fingerprint: '1'.repeat(64), messageTemplate: '错误 "<QUOTED>" api_key=<REDACTED>' }),
+      problemRow(2, { fingerprint: '2'.repeat(64), messageTemplate: '失败 password=[已删除]' }),
+      problemRow(3, { fingerprint: '3'.repeat(64), messageTemplate: 'token=<REDACTED>' }),
+      problemRow(4, { fingerprint: '4'.repeat(64), messageTemplate: 'api_key=supersecret-raw-token' }),
+    ];
+    const built = await buildBundle(baseInput({
+      problems: { rows, totalGroups: rows.length, totalOccurrences: rows.length },
+    }));
+    expect(built.errorsText).toContain('api_key=[已删除]');
+    expect(built.errorsText).toContain('password=[已删除]');
+    expect(built.errorsText).not.toContain('supersecret-raw-token');
+    const zipPath = join(tempDir(), 'redacted-templates.zip');
+    writeFileSync(zipPath, built.zip);
+    expect((await verifyBundle(zipPath)).ok).toBe(true);
+  });
+
   it('fails closed with DIAG_PRIVACY_VERIFY_FAILED when manifest/snapshot text violates privacy rules', async () => {
     const bad = snapshot({ environment: { ...snapshot().environment, timezone: 'secret sk-spk-1234567890' } });
     await expect(buildBundle(baseInput({ snapshot: bad, problems: { rows: [problemRow(1)], totalGroups: 1, totalOccurrences: 1 } })))
