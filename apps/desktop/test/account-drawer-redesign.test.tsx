@@ -82,7 +82,9 @@ describe('账号抽屉重设计 · §6 文案与结构契约', () => {
     const dialog = openAccountDrawer();
     expect(within(dialog).getByTestId('platform-identity-name').textContent).toBe('陈伟');
     expect(within(dialog).getByTestId('platform-identity-email').textContent).toBe('ch***@company.example');
-    expect(within(dialog).getByTestId('platform-identity-state').textContent).toBe('已连接');
+    const liveBadge = within(dialog).getByTestId('platform-identity-state');
+    expect(liveBadge.textContent).toBe('已连接');
+    expect(liveBadge.className).toContain('is-ok');
     expect(within(dialog).getByTestId('platform-identity-address').textContent).toBe('平台 · platform.company.example');
     for (const visible of ['账号', '外观', '浅色', '深色', '跟随系统', '设置', '反馈问题', '退出登录']) {
       expect(dialog.textContent).toContain(visible);
@@ -133,7 +135,9 @@ describe('账号抽屉重设计 · §6 文案与结构契约', () => {
 
     rerender(<Shell {...shellProps({ platform: MANAGED_EXPIRED, onPlatformLogin, onPlatformLogout: vi.fn() })} />);
     dialog = screen.getByRole('dialog', { name: '账号' });
-    expect(within(dialog).getByTestId('platform-identity-state').textContent).toBe('已过期');
+    const expiredBadge = within(dialog).getByTestId('platform-identity-state');
+    expect(expiredBadge.textContent).toBe('已过期');
+    expect(expiredBadge.className).toContain('is-idle');
     const expiredAddr = within(dialog).getByTestId('platform-identity-address');
     expect(expiredAddr.textContent).toBe('平台 · 10.0.0.12:9380（连接已过期）');
     expect(expiredAddr.parentElement?.getAttribute('title')).toBe('http://10.0.0.12:9380/api');
@@ -146,7 +150,9 @@ describe('账号抽屉重设计 · §6 文案与结构契约', () => {
 
     rerender(<Shell {...shellProps({ platform: UNMANAGED, onPlatformLogin, onPlatformLogout: vi.fn() })} />);
     dialog = screen.getByRole('dialog', { name: '账号' });
-    expect(within(dialog).getByTestId('platform-identity-state').textContent).toBe('未登录');
+    const localBadge = within(dialog).getByTestId('platform-identity-state');
+    expect(localBadge.textContent).toBe('未登录');
+    expect(localBadge.className).toContain('is-idle');
     expect(within(dialog).getByTestId('platform-identity-address').textContent).toBe('未登录到平台');
     expect(within(dialog).getByText('本机账号')).toBeTruthy();
     expect(dialog.querySelector('.ui-account-avatar')?.className).toContain('is-local');

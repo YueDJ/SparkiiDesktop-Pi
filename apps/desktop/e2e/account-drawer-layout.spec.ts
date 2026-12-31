@@ -90,6 +90,32 @@ async function drawerMetrics(page: Page) {
     const relogin = one('.ui-account-ident-acts .ui-btn--ghost');
     const settingsRow = one('[data-testid="account-settings-row"]');
     const feedbackRow = one('[data-testid="account-feedback-open"]');
+    const stateBadge = one('[data-testid="platform-identity-state"]');
+    const parseColor = (value: string) => {
+      const match = value.match(/rgba?\(([^)]+)\)/);
+      if (!match) return null;
+      const parts = match[1].split(',').map((part) => Number(part.trim()));
+      if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) return null;
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+    };
+    const composite = (fg: { r: number; g: number; b: number; a: number }, bg: { r: number; g: number; b: number; a: number }) => ({
+      r: fg.r * fg.a + bg.r * (1 - fg.a),
+      g: fg.g * fg.a + bg.g * (1 - fg.a),
+      b: fg.b * fg.a + bg.b * (1 - fg.a),
+      a: 1,
+    });
+    const luminance = (c: { r: number; g: number; b: number }) => {
+      const channel = (v: number) => {
+        const n = v / 255;
+        return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+    };
+    const contrastRatio = (fg: { r: number; g: number; b: number }, bg: { r: number; g: number; b: number }) => {
+      const l1 = luminance(fg);
+      const l2 = luminance(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
     const root = document.documentElement;
     const riskRaw = getComputedStyle(root).getPropertyValue('--color-risk').trim();
     const textRaw = getComputedStyle(root).getPropertyValue('--color-text').trim();
@@ -103,6 +129,34 @@ async function drawerMetrics(page: Page) {
     };
     const risk = resolve(riskRaw);
     const text = resolve(textRaw);
+    const ok = resolve(getComputedStyle(root).getPropertyValue('--color-ok').trim());
+    const okInk = resolve(getComputedStyle(root).getPropertyValue('--color-okInk').trim());
+    const textMuted = resolve(getComputedStyle(root).getPropertyValue('--color-textMuted').trim());
+    const stateBadgeInfo = (() => {
+      if (!stateBadge) return null;
+      const cs = getComputedStyle(stateBadge);
+      const before = getComputedStyle(stateBadge, '::before');
+      const drawerCs = drawer ? getComputedStyle(drawer) : null;
+      const pageBg = drawerCs ? parseColor(drawerCs.backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+      const badgeBg = parseColor(cs.backgroundColor) ?? { r: 0, g: 0, b: 0, a: 0 };
+      const effectiveBg = badgeBg.a < 1 ? composite(badgeBg, pageBg) : badgeBg;
+      const textColor = parseColor(cs.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+      return {
+        text: stateBadge.textContent ?? '',
+        className: stateBadge.className,
+        color: cs.color,
+        background: cs.backgroundColor,
+        effectiveBackground: `rgb(${Math.round(effectiveBg.r)}, ${Math.round(effectiveBg.g)}, ${Math.round(effectiveBg.b)})`,
+        contrast: contrastRatio(textColor, effectiveBg),
+        dot: {
+          content: before.content,
+          width: before.width,
+          height: before.height,
+          borderRadius: before.borderRadius,
+          background: before.backgroundColor,
+        },
+      };
+    })();
     probe.remove();
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -130,6 +184,10 @@ async function drawerMetrics(page: Page) {
       feedbackRow: feedbackRow ? rectOf(feedbackRow) : null,
       risk,
       text,
+      ok,
+      okInk,
+      textMuted,
+      badge: stateBadgeInfo,
       activeText: (document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent || '').replace(/\s+/g, ' ').trim(),
       primaryButtons: Array.from(document.querySelectorAll('.ui-account-drawer .ui-btn--primary')).map((b) => (b.textContent ?? '').trim()),
       drawerText: one('.ui-account-drawer')?.textContent ?? '',
@@ -186,6 +244,14 @@ test('账号抽屉布局矩阵：live/expired/local × 浅深色 × 1024×700 / 
           expect(m.drawer!.rect.width, 'drawer width 360').toBeLessThanOrEqual(361);
           expectInsideViewport(m.drawer!.rect, m.viewport, 'drawer');
           expectInsideViewport(m.head!.rect, m.viewport, 'drawer header');
+          expect(Math.round(m.head!.rect.height), 'account drawer header height 56').toBe(56);
+          expect(m.badge, 'state badge exists').not.toBeNull();
+          expect(m.badge!.dot.width, 'state badge dot width').toBe('6px');
+          expect(m.badge!.dot.height, 'state badge dot height').toBe('6px');
+          expect(m.badge!.dot.content, 'state badge dot rendered').not.toBe('none');
+          expect(m.badge!.dot.background, 'state badge dot color').toBe(state === 'live' ? m.ok : m.textMuted);
+          expect(m.badge!.contrast, `${state}/${theme} badge contrast >= 4.5 (got ${m.badge!.contrast})`).toBeGreaterThanOrEqual(4.5);
+          if (state === 'live') expect(m.badge!.color, 'live badge uses --color-okInk').toBe(m.okInk);
           expect(m.body!.overflowY, 'account body is the scroll container').toMatch(/auto|scroll/);
 
           for (const phrase of forbidden) {
