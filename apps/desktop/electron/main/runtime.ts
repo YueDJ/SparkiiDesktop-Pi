@@ -27,6 +27,7 @@ import { createUtilityHostHandle, createForkHostHandle } from "../pi-runtime/tra
 import { registerConnectorHandlers } from "./connector-registry.js";
 import { ChatSessionStore } from "./chat-session-store.js";
 import { ErrorStore, recordError } from "./error-store.js";
+import { registerErrorRecordedLoggerSink } from "./diagnostics/error-recorded-sink.js";
 import { MemoryService } from "./memory/service.js";
 import { readWindowsReparseAttributes } from "./memory/truth-path.js";
 import { Keyring } from "./keyring.js";
@@ -307,6 +308,7 @@ export async function assemble(opts: {
   registerConnectorHandlers(executor, installedTools);
   const chatSessions = new ChatSessionStore(join(opts.dataDir, "sessions.db"));
   const errors = new ErrorStore(join(opts.dataDir, "errors.db"));
+  registerErrorRecordedLoggerSink(opts.logger);
   const memory = new MemoryService({
     dataDir: opts.dataDir,
     errors,
